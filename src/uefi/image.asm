@@ -99,9 +99,7 @@ headers_end:
         align   PAGE, db 0
 text_start:
 %define PART_CODE
-%include "uefi/main.asm"
-%include "uefi/console.asm"
-%include "game/demo.asm"
+%include "modules.inc"
 %undef PART_CODE
 text_end:
 text_vsize equ ALIGN_PAGE(text_end - text_start)
@@ -110,9 +108,7 @@ text_vsize equ ALIGN_PAGE(text_end - text_start)
         align   PAGE, db 0
 data_start:
 %define PART_DATA
-%include "uefi/main.asm"
-%include "uefi/console.asm"
-%include "game/demo.asm"
+%include "modules.inc"
 %undef PART_DATA
 data_end:
 data_vsize equ ALIGN_PAGE(data_end - data_start)

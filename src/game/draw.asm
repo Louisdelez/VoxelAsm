@@ -1,0 +1,123 @@
+; draw.asm — primitives de dessin sur une surface BGRX (couleur = 0x00RRGGBB).
+;
+;   draw_rect(rcx = surface, edx = x, r8d = y, r9d = largeur, [pile] hauteur, [pile] couleur)
+;   draw_vgradient(rcx = surface, edx = y, r8d = hauteur, r9d = couleur du haut, [pile] couleur du bas)
+;
+; Coordonnées signées ; tout ce qui sort de la surface est coupé.
+
+%ifdef PART_CODE
+
+draw_rect:
+        push    rbx
+        push    rdi
+        mov     r10d, [rsp + 16 + 40]           ; hauteur
+        mov     eax, [rsp + 16 + 48]            ; couleur
+        lea     r11d, [rdx + r9]                ; x1 = x + largeur
+        add     r10d, r8d                       ; y1 = y + hauteur
+        test    edx, edx
+        jns     .x0
+        xor     edx, edx
+.x0:
+        test    r8d, r8d
+        jns     .y0
+        xor     r8d, r8d
+.y0:
+        cmp     r11d, [rcx + SURF_WIDTH]
+        jle     .x1
+        mov     r11d, [rcx + SURF_WIDTH]
+.x1:
+        cmp     r10d, [rcx + SURF_HEIGHT]
+        jle     .y1
+        mov     r10d, [rcx + SURF_HEIGHT]
+.y1:
+        sub     r11d, edx                       ; largeur visible
+        jle     .done
+        sub     r10d, r8d                       ; hauteur visible
+        jle     .done
+        mov     ebx, [rcx + SURF_PITCH]
+        mov     r9d, r8d
+        imul    r9, rbx
+        add     r9, rdx
+        shl     r9, 2
+        add     r9, [rcx + SURF_BASE]           ; premier pixel
+        shl     rbx, 2                          ; octets par ligne
+.row:
+        mov     rdi, r9
+        mov     ecx, r11d
+        rep     stosd
+        add     r9, rbx
+        dec     r10d
+        jnz     .row
+.done:
+        pop     rdi
+        pop     rbx
+        ret
+
+; Canal %1 (décalage 16, 8 ou 0) : haut + (bas − haut) × ligne / hauteur, ajouté à r10d.
+%macro LERP_CHANNEL 1
+        mov     eax, r15d
+        shr     eax, %1
+        and     eax, 255
+        mov     r8d, eax
+        mov     eax, esi
+        shr     eax, %1
+        and     eax, 255
+        sub     eax, r8d
+        imul    eax, ebx
+        cdq
+        idiv    r14d
+        add     eax, r8d
+        shl     eax, %1
+        or      r10d, eax
+%endmacro
+
+draw_vgradient:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        mov     r12, rcx
+        mov     r13d, edx
+        mov     r14d, r8d
+        mov     r15d, r9d
+        mov     esi, [rsp + 56 + 40]            ; couleur du bas
+        test    r14d, r14d
+        jle     .done
+        xor     ebx, ebx                        ; ligne dans le dégradé
+.row:
+        lea     eax, [r13 + rbx]
+        test    eax, eax
+        js      .next
+        cmp     eax, [r12 + SURF_HEIGHT]
+        jge     .done
+        mov     r11d, eax
+        xor     r10d, r10d
+        LERP_CHANNEL 16
+        LERP_CHANNEL 8
+        LERP_CHANNEL 0
+        mov     ecx, [r12 + SURF_PITCH]
+        imul    rcx, r11
+        shl     rcx, 2
+        mov     rdi, [r12 + SURF_BASE]
+        add     rdi, rcx
+        mov     ecx, [r12 + SURF_WIDTH]
+        mov     eax, r10d
+        rep     stosd
+.next:
+        inc     ebx
+        cmp     ebx, r14d
+        jb      .row
+.done:
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+%endif

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Test automatique dans QEMU + OVMF (vrai firmware UEFI), sans fenêtre :
-# démarre build/voxelasm.img, capture l'écran, appuie sur Échap, vérifie les messages du jeu.
-# Résultats dans build/qemu/ : ecran-jeu.png, ecran-apres-echap.png, console.log.
+# démarre build/voxelasm.img, capture l'écran, bouge et fait sauter le bloc, masque les infos (F3),
+# appuie sur Échap, vérifie les messages du jeu.
+# Résultats dans build/qemu/ : captures ecran-*.png et console.log.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -34,6 +35,14 @@ trap 'kill $QEMU_PID 2>/dev/null || true' EXIT
 echo "QEMU démarré (firmware OVMF), attente du démarrage du jeu…"
 sleep "${WAIT_BOOT:-15}"
 capture ecran-jeu
+# Bouge le bloc à droite (frappes répétées, comme une touche tenue) puis saute.
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do monitor "sendkey d"; sleep 0.1; done
+monitor "sendkey spc"
+sleep 0.25
+capture ecran-saut
+monitor "sendkey f3"
+sleep 1
+capture ecran-sans-infos
 monitor "sendkey esc"
 sleep 3
 capture ecran-apres-echap
@@ -46,7 +55,7 @@ echo "--- console UEFI (port série) ---"
 LC_ALL=C sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//g' "$OUT/console.log" | grep -v '^[[:space:]]*$' | tail -15
 echo "---"
 ok=0
-for msg in "VoxelAsm demarre" "Ecran :" "au revoir"; do
+for msg in "VoxelAsm demarre" "Ecran :" "Rendu :" "au revoir"; do
     if LC_ALL=C grep -q "$msg" "$OUT/console.log"; then echo "OK      « $msg »"; else echo "MANQUE  « $msg »"; ok=1; fi
 done
 exit $ok

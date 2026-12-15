@@ -23,15 +23,21 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Démarrage validé dans QEMU avec le firmware OVMF (`make qemu-test`).
 - Premier test sur vraie machine depuis une clé USB (voir [DEMARRAGE.md](DEMARRAGE.md)).
 
-### Phase 2 — Couche plateforme ⬜
-- Framebuffer logiciel à résolution interne (ex. 640×360), mis à l'échelle vers l'écran.
-- Horloge : `rdtsc` calibré avec `Stall` ; temps par image.
-- Mémoire : `AllocatePages` pour les gros tampons (monde, maillages).
-- Clavier : état des touches enfoncées. ⚠️ L'entrée texte UEFI ne signale pas les relâchements :
-  il faudra soit déduire l'état des répétitions, soit lire le clavier USB directement (`EFI_USB_IO_PROTOCOL`).
+### Phase 2 — Couche plateforme 🚧
+- ✅ Vue interne 640×360 (`src/uefi/video.asm`), agrandie du plus grand facteur entier et centrée ;
+  conversion RGBX/BGRX.
+- ✅ Horloge (`src/uefi/timer.asm`) : `rdtsc` calibré avec `Stall` ; temps par image, ~60 images/s, images/s mesurées.
+- ✅ Mémoire : `platform_alloc` (`AllocatePages`, pages mises à zéro).
+- ✅ Clavier (`src/uefi/input.asm`) : état des touches déduit des frappes et de leurs répétitions
+  (l'entrée texte UEFI ne signale pas les relâchements : un appui bref compte ~½ s).
+  À terme : lire le clavier USB directement (`EFI_USB_IO_PROTOCOL`) pour l'état exact.
+- ✅ Dessin (`src/game/draw.asm`) et police 5×7 propre au jeu (`src/game/font.asm`).
+- ✅ Scène d'essai (`src/game/game.asm`) : bloc qui se déplace et saute, nuages, infos F3 ;
+  validée dans QEMU/OVMF (`make qemu-test` bouge, fait sauter, masque les infos, quitte).
 - Souris : `EFI_SIMPLE_POINTER_PROTOCOL` quand le firmware le fournit, sinon contrôle de la vue au clavier.
 - Fichiers : lecture/écriture sur la partition EFI (Simple File System).
 - Quitter : `ResetSystem` (éteindre ou redémarrer).
+- Choix du mode vidéo (`QueryMode`/`SetMode`) quand le mode par défaut est mal adapté.
 
 ### Phase 3 — Rendu logiciel ⬜
 - Maths 3D en SSE : vecteurs, matrices 4×4, projection perspective.

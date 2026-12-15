@@ -27,7 +27,8 @@ Aucun asset ni nom repris d'un jeu existant.
 - Matériel : tout PC x86-64 avec firmware UEFI (Mac Intel inclus). Pas de BIOS ancien, pas d'Apple Silicon.
 - Assembleur : **NASM** (`tools/nasm/bin/nasm`), syntaxe NASM, fichiers `.asm`.
 - Binaire : `BOOTX64.EFI`, image PE32+ construite à la main par NASM en sortie brute (`-f bin`),
-  en-têtes PE écrits dans `src/uefi/pe.asm`. Pas d'éditeur de liens.
+  en-têtes PE écrits dans `src/uefi/image.asm`. Pas d'éditeur de liens. Les modules sont listés dans
+  `src/modules.inc`, inclus deux fois (code puis données) ; un nouveau module s'ajoute là.
 - Le code doit être **indépendant de la position** : adressage relatif à RIP (`default rel`),
   pas d'adresse absolue en dur dans les données (le firmware peut charger l'image n'importe où).
 - Convention d'appel : **Microsoft x64** (celle de l'UEFI), partout dans le jeu :
@@ -53,7 +54,7 @@ C'est le test à faire avant chaque commit qui touche au démarrage. `make qemu`
 
 ## Arborescence
 
-- `src/uefi/` — en-tête PE, point d'entrée `efi_main`, accès aux services UEFI
+- `src/uefi/` — en-tête PE, point d'entrée `efi_main`, services UEFI (console, horloge, clavier, vidéo, mémoire)
 - `src/game/` — cœur du jeu (monde, rendu logiciel, physique), sans dépendance à la plateforme
 - `src/inc/` — constantes et structures UEFI, macros communes (`.inc`)
 - `host/` — banc d'essai macOS (imitation de l'UEFI)

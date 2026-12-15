@@ -1,0 +1,14 @@
+; modules.inc — liste des modules du jeu, incluse deux fois par uefi/image.asm :
+; une fois avec PART_CODE (le code de chaque module), une fois avec PART_DATA (ses données).
+
+; Plateforme UEFI
+%include "uefi/main.asm"
+%include "uefi/console.asm"
+%include "uefi/timer.asm"
+%include "uefi/input.asm"
+%include "uefi/video.asm"
+
+; Cœur du jeu (indépendant de la plateforme)
+%include "game/draw.asm"
+%include "game/font.asm"
+%include "game/game.asm"

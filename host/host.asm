@@ -21,7 +21,6 @@
 %define FB_HEIGHT       720
 %define KEY_RING        64                      ; puissance de 2
 %define EFI_INVALID_PARAMETER   (EFI_ERROR_BIT | 2)
-%define EFI_OUT_OF_RESOURCES    (EFI_ERROR_BIT | 9)
 %define EFI_LOAD_ERROR          (EFI_ERROR_BIT | 1)
 
 extern _objc_msgSend, _objc_getClass, _sel_registerName
@@ -555,6 +554,9 @@ key_from_event:
         mov     r12d, SCAN_LEFT
         cmp     eax, 123
         je      .push
+        mov     r12d, SCAN_F3
+        cmp     eax, 99
+        je      .push
         MSG     rbx, sel_characters
         test    rax, rax
         jz      .done
@@ -684,13 +686,26 @@ conin_read_key_stroke:
         mov     rax, EFI_NOT_READY
         MSABI_LEAVE
 
-; EFI_STATUS Stall(UINTN Microsecondes)
+; EFI_STATUS Stall(UINTN Microsecondes) : la durée inclut le temps passé à traiter la fenêtre,
+; comme sur une vraie machine où Stall dure exactement ce qu'on demande.
 bs_stall:
         MSABI_ENTER
         mov     rbx, rcx
+        mov     edi, 4                          ; CLOCK_MONOTONIC_RAW
+        call    _clock_gettime_nsec_np
+        mov     r12, rax
         call    host_pump
+        mov     edi, 4
+        call    _clock_gettime_nsec_np
+        sub     rax, r12
+        xor     edx, edx
+        mov     ecx, 1000
+        div     rcx                             ; µs déjà écoulées
+        sub     rbx, rax
+        jbe     .done
         mov     rdi, rbx
         call    _usleep
+.done:
         xor     eax, eax
         MSABI_LEAVE
 

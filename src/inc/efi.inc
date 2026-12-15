@@ -9,6 +9,7 @@
 %define EFI_ERROR_BIT           0x8000000000000000
 %define EFI_UNSUPPORTED         (EFI_ERROR_BIT | 3)
 %define EFI_NOT_READY           (EFI_ERROR_BIT | 6)
+%define EFI_OUT_OF_RESOURCES    (EFI_ERROR_BIT | 9)
 %define EFI_NOT_FOUND           (EFI_ERROR_BIT | 14)
 
 ; --- EFI_SYSTEM_TABLE -----------------------------------------------------------------------
@@ -35,6 +36,7 @@
 %define SCAN_DOWN               0x02
 %define SCAN_RIGHT              0x03
 %define SCAN_LEFT               0x04
+%define SCAN_F3                 0x0D
 %define SCAN_ESC                0x17
 
 ; --- EFI_BOOT_SERVICES ----------------------------------------------------------------------
@@ -48,6 +50,9 @@
 %define BS_SET_WATCHDOG_TIMER   256
 %define BS_LOCATE_PROTOCOL      320
 %define BS_SIZE                 376
+; AllocatePages : type d'allocation et type de mémoire
+%define ALLOCATE_ANY_PAGES      0
+%define EFI_LOADER_DATA         2
 
 ; --- EFI_RUNTIME_SERVICES -------------------------------------------------------------------
 %define RS_GET_TIME             24
