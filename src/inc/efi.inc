@@ -46,6 +46,9 @@
 %define BS_FREE_PAGES           48
 %define BS_ALLOCATE_POOL        64
 %define BS_FREE_POOL            72
+%define BS_CREATE_EVENT         80
+%define BS_CLOSE_EVENT          112
+%define BS_CHECK_EVENT          120
 %define BS_HANDLE_PROTOCOL      152
 %define BS_EXIT                 216
 %define BS_STALL                248
@@ -136,6 +139,12 @@
 %define POINTER_GUID_VALUE      0x31878c87, 0x0b75, 0x11d5, 0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
 %define LOADED_IMAGE_GUID_VALUE 0x5b1b31a1, 0x9562, 0x11d2, 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
 %define SIMPLE_FS_GUID_VALUE    0x964e5b22, 0x6459, 0x11d2, 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+%define MP_SERVICES_GUID_VALUE  0x3fdda605, 0xa76e, 0x4f46, 0xad, 0x29, 0x12, 0xf4, 0x53, 0x1b, 0x3d, 0x08
+
+; --- EFI_MP_SERVICES_PROTOCOL ---------------------------------------------------------------
+%define MP_GET_NUMBER_OF_PROCESSORS     0
+%define MP_STARTUP_ALL_APS              16
+%define TPL_CALLBACK                    8
 
 ; --- Chaînes UTF-16 (CHAR16) ----------------------------------------------------------------
 %macro WSTR 1

@@ -4,6 +4,7 @@
 ; 2. Prépare de fausses tables UEFI : console (texte vers le terminal), clavier (touches de la fenêtre),
 ;    souris (mouvements dans la fenêtre), écran GOP (framebuffer affiché dans la fenêtre), mémoire,
 ;    Stall, ResetSystem, et fichiers : le volume de démarrage imité est le dossier build/esp/.
+;    Plusieurs cœurs : services MP imités par des fils d'exécution (pthreads), un par cœur secondaire.
 ; 3. Appelle efi_main(ImageHandle, SystemTable) avec la convention Microsoft x64.
 ;
 ; Le code macOS suit la convention System V ; chaque service appelé par le jeu (convention Microsoft)
@@ -30,6 +31,8 @@
 %define O_RDONLY                0
 %define O_RDWR                  2
 %define O_CREAT                 0x200
+%define SC_NPROCESSORS_ONLN     58              ; sysconf (macOS)
+%define HOST_MAX_CORES          8               ; cœurs annoncés au plus (le banc partage la machine)
 
 extern _objc_msgSend, _objc_getClass, _sel_registerName
 extern _objc_autoreleasePoolPush, _objc_autoreleasePoolPop
@@ -38,6 +41,7 @@ extern _CGColorSpaceCreateDeviceRGB, _CGBitmapContextCreate, _CGBitmapContextCre
 extern _fopen, _fseek, _ftell, _fread, _fclose, _malloc, _calloc, _free, _memcpy
 extern _mmap, _munmap, _usleep, _write, _printf, _fflush, _exit, _clock_gettime_nsec_np
 extern _open, _close, _read, _mkdir, _unlink
+extern _pthread_create, _sysconf, _getenv, _atoi
 
 global _main
 
@@ -753,6 +757,93 @@ bs_stall:
         xor     eax, eax
         MSABI_LEAVE
 
+; --- Plusieurs cœurs (EFI_MP_SERVICES_PROTOCOL) ----------------------------------------------
+
+; rax = host_cores() (System V) : cœurs annoncés : UEFI_HOST_CORES s'il est donné (pour comparer), sinon
+; les processeurs logiques de la machine ; entre 1 et HOST_MAX_CORES.
+host_cores:
+        sub     rsp, 8
+        lea     rdi, [env_cores]
+        call    _getenv
+        test    rax, rax
+        jz      .machine
+        mov     rdi, rax
+        call    _atoi
+        movsxd  rax, eax
+        jmp     .bounds
+.machine:
+        mov     edi, SC_NPROCESSORS_ONLN
+        call    _sysconf
+.bounds:
+        cmp     rax, 1
+        jge     .some
+        mov     eax, 1
+.some:
+        cmp     rax, HOST_MAX_CORES
+        jle     .done
+        mov     eax, HOST_MAX_CORES
+.done:
+        add     rsp, 8
+        ret
+
+; EFI_STATUS GetNumberOfProcessors(This, UINTN *Total, UINTN *Actifs) : voir host_cores (cœur principal compris).
+mp_get_number:
+        MSABI_ENTER
+        mov     rbx, rdx
+        mov     r12, r8
+        call    host_cores
+        mov     [rbx], rax
+        mov     [r12], rax
+        xor     eax, eax
+        MSABI_LEAVE
+
+; EFI_STATUS StartupAllAPs(This, Procédure, SingleThread, WaitEvent, Durée, Argument, Échecs) : un fil
+; d'exécution par cœur secondaire, qui appelle Procédure(Argument) (convention Microsoft). Seul le mode
+; non bloquant (WaitEvent fourni) est imité ; l'événement n'est pas suivi (CheckEvent répond toujours oui).
+mp_startup_all_aps:
+        MSABI_ENTER
+        mov     [ap_proc], rdx
+        mov     rax, [rbp + 56]
+        mov     [ap_arg], rax
+        call    host_cores
+        lea     rbx, [rax - 1]                  ; cœurs secondaires
+        test    rbx, rbx
+        jle     .done
+.thread:
+        lea     rdi, [ap_thread_id]
+        xor     esi, esi
+        lea     rdx, [ap_thread]
+        xor     ecx, ecx
+        call    _pthread_create
+        dec     rbx
+        jnz     .thread
+.done:
+        xor     eax, eax
+        MSABI_LEAVE
+
+; void *ap_thread(void *) (System V) : appelle la procédure du jeu (Microsoft x64 : rcx, espace fantôme).
+ap_thread:
+        push    rbp
+        mov     rbp, rsp
+        sub     rsp, 32
+        mov     rcx, [ap_arg]
+        call    [ap_proc]
+        xor     eax, eax
+        leave
+        ret
+
+mp_unsupported:
+        mov     rax, EFI_UNSUPPORTED
+        ret
+
+; EFI_STATUS CreateEvent(Type, Tpl, Notification, Contexte, EFI_EVENT *Événement) : un événement factice.
+bs_create_event:
+        mov     rax, [rsp + 40]
+        lea     rcx, [fake_event]
+        mov     [rax], rcx
+        xor     eax, eax
+        ret
+
 ; GUID_IS guid : ZF = 1 si le GUID pointé par rcx est celui-là (utilise rax).
 %macro GUID_IS 1
         mov     rax, [rcx]
@@ -767,6 +858,9 @@ bs_stall:
 bs_locate_protocol:
         lea     rdx, [fake_gop]
         GUID_IS gop_guid
+        je      .found
+        lea     rdx, [fake_mp]
+        GUID_IS mp_guid
         je      .found
         lea     rdx, [fake_pointer]
         GUID_IS pointer_guid
@@ -1242,6 +1336,8 @@ gop_guid:               GUID GOP_GUID_VALUE
 pointer_guid:           GUID POINTER_GUID_VALUE
 loaded_image_guid:      GUID LOADED_IMAGE_GUID_VALUE
 simple_fs_guid:         GUID SIMPLE_FS_GUID_VALUE
+mp_guid:                GUID MP_SERVICES_GUID_VALUE
+env_cores:              db "UEFI_HOST_CORES", 0
 
         align   8
 system_table:
@@ -1295,6 +1391,12 @@ fake_bs:
         dq svc_success
   %elif off == BS_LOCATE_PROTOCOL
         dq bs_locate_protocol
+  %elif off == BS_CREATE_EVENT
+        dq bs_create_event
+  %elif off == BS_CHECK_EVENT
+        dq svc_success
+  %elif off == BS_CLOSE_EVENT
+        dq svc_success
   %elif off == BS_HANDLE_PROTOCOL
         dq bs_handle_protocol
   %elif off == BS_LOCATE_HANDLE_BUFFER
@@ -1346,6 +1448,20 @@ gop_info:
         dd PIXEL_BGRX
         dd 0, 0, 0, 0                           ; PixelInformation
         dd FB_WIDTH                             ; PixelsPerScanLine
+
+        align   8
+fake_mp:
+        dq mp_get_number                        ; GetNumberOfProcessors
+        dq mp_unsupported                       ; GetProcessorInfo
+        dq mp_startup_all_aps                   ; StartupAllAPs
+        dq mp_unsupported                       ; StartupThisAP
+        dq mp_unsupported                       ; SwitchBSP
+        dq mp_unsupported                       ; EnableDisableAP
+        dq mp_unsupported                       ; WhoAmI
+ap_proc:                dq 0
+ap_arg:                 dq 0
+ap_thread_id:           dq 0
+fake_event:             dq 0
 
         align   8
 fake_pointer:

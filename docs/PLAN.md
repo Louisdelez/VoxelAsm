@@ -104,7 +104,7 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Nouveaux blocs et textures : neige, gravier, trois minerais. Le joueur apparaît sur la terre ferme la plus
   proche du centre. Génération : ~0,2 s sur le banc d'essai, ~0,4 s dans QEMU.
 
-### Phase 7 — Monde infini et performances (premier volet ✅, plusieurs cœurs ⬜)
+### Phase 7 — Monde infini et performances ✅
 - ✅ Monde infini à l'horizontale : fenêtre de 32 × 32 colonnes de tronçons en mémoire (16 Mio), où la colonne
   (cx, cz) occupe la case (cx mod 32, cz mod 32). Les colonnes sont générées (rayon distance + 1), maillées
   (rayon distance, il faut les 4 voisines) puis dessinées autour du joueur, les plus proches d'abord, avec
@@ -114,7 +114,14 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - ✅ Faces rangées dans des pages de 4 Kio chaînées (réserve de 4096 pages), rendues à la réserve.
 - ✅ Distance de vue réglable (touches + et −, de 2 à 12 tronçons), gardée dans la sauvegarde.
 - ✅ Dessin relatif à la caméra (entiers des tronçons − position) : précis loin de l'origine (testé à x = −5000).
-- ⬜ **Plusieurs cœurs** via `EFI_MP_SERVICES_PROTOCOL` : génération et rendu répartis par tuiles d'écran.
+- ✅ **Plusieurs cœurs** via `EFI_MP_SERVICES_PROTOCOL` (16 au plus) : les cœurs secondaires sont lancés une fois
+  au démarrage (StartupAllAPs non bloquant) et attendent du travail en boucle. Chaque cœur a son contexte
+  (variables de dessin, de maillage et de génération, adressé par rbp).
+  - Rendu par bandes horizontales de l'écran (2 par cœur, distribuées au fil de l'eau) : chaque cœur peint
+    le ciel, vide la profondeur, puis découpe et dessine les faces qui touchent sa bande.
+  - Génération et maillage par lots d'une colonne par cœur (réserve de pages protégée par un verrou).
+  - Mesure dans QEMU, 4 cœurs contre 1 : génération 125 ms au lieu de 353, dessin 13 ms au lieu de 22.
+  - Sans services MP (ou un seul cœur), tout tourne sur le cœur principal comme avant.
 
 ## Gameplay
 

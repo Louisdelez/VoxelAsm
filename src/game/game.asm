@@ -108,6 +108,9 @@ game_init:
         call    tex_init
         test    eax, eax
         jz      .return
+        call    context_init                    ; un contexte de travail par cœur
+        test    eax, eax
+        jz      .return
         call    world_init
         test    eax, eax
         jz      .return
@@ -442,14 +445,10 @@ game_draw:
         mov     r12, rcx                        ; surface
         mov     rbx, rdx                        ; FRAME
 
-        ; Ciel, puis la scène par-dessus
+        ; La scène, sur un ciel en dégradé (peint par bandes, avec la profondeur, par les cœurs qui dessinent)
         mov     rcx, r12
-        xor     edx, edx
-        mov     r8d, VIEW_H
-        mov     r9d, SKY_TOP
-        mov     dword [rsp + 32], SKY_BOTTOM
-        call    draw_vgradient
-        mov     rcx, r12
+        mov     edx, SKY_TOP
+        mov     r8d, SKY_BOTTOM
         call    raster_begin
 
         ; Vue = Rx(−tangage) × Ry(−lacet) ; vue-projection = P × vue. La translation de la caméra n'y est pas :
@@ -713,5 +712,5 @@ str_pause_menu:         db "Entree ou Echap : reprendre", 10
                         db "R : redemarrer", 10
                         db "F : revenir au firmware", 10, 10
                         db "La partie est sauvegardee en quittant.", 0
-hud_buffer:             times 256 db 0
+hud_buffer:             times 1024 db 0       ; (infos F3 : environ 450 caractères)
 %endif

@@ -9,6 +9,7 @@ Le jeu est un fichier `BOOTX64.EFI`. Le firmware UEFI d'un PC le lance automatiq
 OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les captures dans `build/qemu/`.
 Sur un Mac Intel, QEMU utilise la virtualisation du processeur (hvf) : le jeu tourne à sa vitesse réelle.
 Sans elle (`make qemu ACCEL=tcg`), le processeur est émulé et le rendu environ dix fois plus lent.
+La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
 
 ## Préparer une clé USB (méthode simple, sans effacer autre chose que la clé)
 
@@ -31,13 +32,14 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 7, premier volet)
+## Ce que fait la version actuelle (phase 7)
 
 Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
 au démarrage et dans les infos F3) : îles et continents, collines,
 montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est dessiné par le processeur avec des
-textures que le jeu dessine lui-même au démarrage. Une nouvelle partie donne un nouveau monde ; une partie
+textures que le jeu dessine lui-même au démarrage, en se servant de tous les cœurs du processeur
+(16 au plus ; le nombre est affiché au démarrage). Une nouvelle partie donne un nouveau monde ; une partie
 reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` sur la clé (ou dans `build/esp/` sur le
 banc d'essai). On vole librement au-dessus ; il n'y a pas encore de collisions. Commandes :
 

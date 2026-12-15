@@ -40,8 +40,9 @@ wait_console() {
 if [ -z "${ACCEL:-}" ]; then
     if [ "$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ]; then ACCEL=hvf; else ACCEL=tcg; fi
 fi
-echo "Processeur : $ACCEL"
-"$QEMU" -machine q35 -accel "$ACCEL" -m 256 -net none -display none \
+SMP=${SMP:-4}                                   # cœurs de la machine virtuelle
+echo "Processeur : $ACCEL, $SMP cœur(s)"
+"$QEMU" -machine q35 -accel "$ACCEL" -smp "$SMP" -m 256 -net none -display none \
     -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
     -drive format=raw,file=build/voxelasm.img,snapshot=on \
     -serial file:"$OUT/console.log" \

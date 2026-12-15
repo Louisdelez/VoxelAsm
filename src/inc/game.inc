@@ -57,6 +57,9 @@
 %define GAME_SHUTDOWN   2               ; éteindre la machine
 %define GAME_REBOOT     3               ; redémarrer
 
+; Plusieurs cœurs : la plateforme en utilise au plus MAX_CORES (parallel_run, platform_cores).
+%define MAX_CORES       16
+
 ; Sauvegarde : game_save remplit au plus SAVE_MAX octets ; la plateforme les écrit sur le volume de démarrage.
 %define SAVE_MAX        256
 

@@ -1,9 +1,12 @@
 ; mesh.asm — maillage des tronçons et leur dessin.
 ;
 ;   eax = mesh_init()           alloue la réserve de faces ; 1 = réussi
-;   mesh_column(ecx = case, edx = cx, r8d = cz)   maille les WORLD_CY tronçons d'une colonne générée
+;   mesh_column(ecx = case, edx = cx, r8d = cz)   [rbp : contexte] maille les WORLD_CY tronçons d'une
+;                               colonne générée et pas encore maillée (plusieurs cœurs à la fois possible)
 ;   mesh_free_column(ecx = case)                  rend leurs pages à la réserve
 ;   world_draw(rcx = matrice vue-projection sans la translation de la caméra, rdx = position de la caméra)
+;                               dessine sur tous les cœurs (parallel_run) : l'écran est découpé en bandes
+;                               de lignes, que les cœurs se partagent au fur et à mesure (draw_job)
 ;
 ; Maillage : seules les faces visibles (bloc plein contre de l'air) sont gardées, et les faces voisines de
 ; même orientation et de même texture sont fusionnées en rectangles (« maillage glouton ») : pour chaque
@@ -21,6 +24,8 @@
 ; Dessin : les colonnes sont parcourues du plus proche au plus lointain (table ring de world.asm), ce qui
 ; fait rejeter les pixels cachés par le test de profondeur avant qu'ils soient texturés ; un tronçon est
 ; éliminé si ses 8 coins sont du mauvais côté d'un même plan du champ de vision.
+; Chaque cœur parcourt tous les tronçons pour sa bande, avec un champ de vision réduit à la bande : les
+; tronçons et les triangles hors de la bande sont éliminés tôt.
 ; Les positions sont relatives à la caméra (coordonnées entières des tronçons moins la position de la
 ; caméra) : les flottants restent précis même loin de l'origine ;
 ; une face est éliminée si la caméra est derrière son plan (avant toute transformation). Les coins d'une
@@ -44,6 +49,22 @@
 %define CH_PAGES        0                       ; u64 première page (0 : aucune face)
 %define CH_COUNT        8                       ; u32 nombre de faces
 %define CH_SIZE         16
+%define BANDS_PER_CORE  2                       ; bandes d'écran par cœur (partage du travail)
+%define BANDS_MAX       24
+
+%ifdef PART_CODE                                ; macros : définies une seule fois
+; PAGE_LOCK : prend le verrou de la réserve de pages (utilise r10)
+%macro PAGE_LOCK 0
+%%try:
+        mov     r10d, 1
+        xchg    r10d, [page_lock]               ; (xchg avec la mémoire est verrouillé)
+        test    r10d, r10d
+        jz      %%taken
+        pause
+        jmp     %%try
+%%taken:
+%endmacro
+%endif
 
 %ifdef PART_CODE
 
@@ -84,10 +105,9 @@ mesh_column:
         sub     rsp, 40
         mov     ebx, ecx
         shl     edx, CHUNK_SHIFT
-        mov     [mesh_ox], edx
+        mov     [rbp + C_mesh_ox], edx
         shl     r8d, CHUNK_SHIFT
-        mov     [mesh_oz], r8d
-        call    mesh_free_column                ; (ecx = case)
+        mov     [rbp + C_mesh_oz], r8d
         mov     rdi, [chunk_desc]
         mov     eax, ebx
         shl     eax, 6                          ; × WORLD_CY × CH_SIZE
@@ -96,16 +116,16 @@ mesh_column:
 .chunk:
         mov     eax, esi
         shl     eax, CHUNK_SHIFT
-        mov     [mesh_oy], eax
+        mov     [rbp + C_mesh_oy], eax
         lea     rax, [rdi + CH_PAGES]           ; la première page s'accrochera ici
-        mov     [mesh_link], rax
+        mov     [rbp + C_mesh_link], rax
         mov     qword [rdi + CH_PAGES], 0
-        mov     dword [mesh_left], 0
-        mov     dword [mesh_count], 0
+        mov     dword [rbp + C_mesh_left], 0
+        mov     dword [rbp + C_mesh_count], 0
         call    mesh_chunk
-        mov     eax, [mesh_count]
+        mov     eax, [rbp + C_mesh_count]
         mov     [rdi + CH_COUNT], eax
-        add     [mesh_quads], eax
+        lock add [mesh_quads], eax
         add     rdi, CH_SIZE
         inc     esi
         cmp     esi, WORLD_CY
@@ -120,7 +140,8 @@ mesh_column:
         pop     rbx
         ret
 
-; Feuille : utilise eax, ecx, edx, r8, r9.
+; Feuille : utilise eax, ecx, edx, r8, r9, r10. (Cœur principal seulement, mais sous verrou comme
+; l'allocation.)
 mesh_free_column:
         mov     rax, [col_info]
         mov     edx, ecx
@@ -133,20 +154,23 @@ mesh_free_column:
         mov     ecx, WORLD_CY
 .chunk:
         mov     eax, [rdx + CH_COUNT]
-        sub     [mesh_quads], eax
+        lock sub [mesh_quads], eax
         mov     dword [rdx + CH_COUNT], 0
         mov     rax, [rdx + CH_PAGES]
         mov     qword [rdx + CH_PAGES], 0
-.page:
         test    rax, rax
         jz      .next
+        PAGE_LOCK
+.page:
         mov     r8, [rax]                       ; page suivante
         mov     r9, [page_free]
         mov     [rax], r9
         mov     [page_free], rax
         dec     dword [pages_used]
         mov     rax, r8
-        jmp     .page
+        test    rax, rax
+        jnz     .page
+        mov     dword [page_lock], 0
 .next:
         add     rdx, CH_SIZE
         dec     ecx
@@ -169,57 +193,57 @@ mesh_chunk:
         lea     rax, [dir_axes]
         lea     rax, [rax + r12*4]
         movzx   ecx, byte [rax]
-        mov     [axis_n], ecx
+        mov     [rbp + C_axis_n], ecx
         movzx   ecx, byte [rax + 1]
-        mov     [axis_a], ecx
+        mov     [rbp + C_axis_a], ecx
         movzx   ecx, byte [rax + 2]
-        mov     [axis_b], ecx
+        mov     [rbp + C_axis_b], ecx
         lea     rax, [dir_normal]
         lea     rax, [rax + r12*4]
         movsx   ecx, byte [rax]
-        mov     [normal_x], ecx
+        mov     [rbp + C_normal_x], ecx
         movsx   ecx, byte [rax + 1]
-        mov     [normal_y], ecx
+        mov     [rbp + C_normal_y], ecx
         movsx   ecx, byte [rax + 2]
-        mov     [normal_z], ecx
+        mov     [rbp + C_normal_z], ecx
         lea     rax, [dir_slot]
         movzx   eax, byte [rax + r12]
-        mov     [face_slot_cur], eax
+        mov     [rbp + C_face_slot_cur], eax
         xor     r13d, r13d                      ; tranche
 .slice:
         ; 1. Masque 16 × 16 : texture + 1 des faces visibles de la tranche, 0 sinon
-        lea     rdi, [mesh_mask]
+        lea     rdi, [rbp + C_mesh_mask]
         xor     r15d, r15d                      ; j (axe b)
 .mask_row:
         xor     r14d, r14d                      ; i (axe a)
 .mask_cell:
-        lea     rsi, [mesh_pos]
-        mov     eax, [axis_n]
+        lea     rsi, [rbp + C_mesh_pos]
+        mov     eax, [rbp + C_axis_n]
         mov     [rsi + rax*4], r13d
-        mov     eax, [axis_a]
+        mov     eax, [rbp + C_axis_a]
         mov     [rsi + rax*4], r14d
-        mov     eax, [axis_b]
+        mov     eax, [rbp + C_axis_b]
         mov     [rsi + rax*4], r15d
-        mov     ecx, [mesh_pos]
-        add     ecx, [mesh_ox]
-        mov     edx, [mesh_pos + 4]
-        add     edx, [mesh_oy]
-        mov     r8d, [mesh_pos + 8]
-        add     r8d, [mesh_oz]
+        mov     ecx, [rbp + C_mesh_pos]
+        add     ecx, [rbp + C_mesh_ox]
+        mov     edx, [rbp + C_mesh_pos + 4]
+        add     edx, [rbp + C_mesh_oy]
+        mov     r8d, [rbp + C_mesh_pos + 8]
+        add     r8d, [rbp + C_mesh_oz]
         call    world_get
         xor     ebx, ebx
         test    eax, eax
         jz      .store
         mov     esi, eax                        ; bloc
-        add     ecx, [normal_x]
-        add     edx, [normal_y]
-        add     r8d, [normal_z]
+        add     ecx, [rbp + C_normal_x]
+        add     edx, [rbp + C_normal_y]
+        add     r8d, [rbp + C_normal_z]
         call    world_get                       ; voisin dans la direction de la face
         test    eax, eax
         jnz     .store                          ; couvert : face invisible
         lea     rax, [block_textures]
         lea     rax, [rax + rsi*4]
-        mov     ecx, [face_slot_cur]
+        mov     ecx, [rbp + C_face_slot_cur]
         movzx   ebx, byte [rax + rcx]
         inc     ebx
 .store:
@@ -233,7 +257,7 @@ mesh_chunk:
         jb      .mask_row
 
         ; 2. Rectangles : première case non vide, étendue en largeur puis en hauteur
-        lea     rsi, [mesh_mask]
+        lea     rsi, [rbp + C_mesh_mask]
         xor     r15d, r15d                      ; j
 .greedy_row:
         xor     r14d, r14d                      ; i
@@ -290,57 +314,60 @@ mesh_chunk:
         cmp     r8d, edi
         jb      .clear_row
         ; écrit la face (dans une nouvelle page si la page en cours est pleine)
-        cmp     dword [mesh_left], 0
+        cmp     dword [rbp + C_mesh_left], 0
         jne     .room
+        PAGE_LOCK
         mov     rdx, [page_free]
         test    rdx, rdx
         jz      .pool_full
         mov     r8, [rdx]
         mov     [page_free], r8
-        mov     qword [rdx], 0
-        mov     r8, [mesh_link]
-        mov     [r8], rdx                       ; accrochée à la fin de la chaîne
-        mov     [mesh_link], rdx
-        add     rdx, 8
-        mov     [mesh_write], rdx
-        mov     dword [mesh_left], PAGE_QUADS
         inc     dword [pages_used]
+        mov     dword [page_lock], 0
+        mov     qword [rdx], 0
+        mov     r8, [rbp + C_mesh_link]
+        mov     [r8], rdx                       ; accrochée à la fin de la chaîne
+        mov     [rbp + C_mesh_link], rdx
+        add     rdx, 8
+        mov     [rbp + C_mesh_write], rdx
+        mov     dword [rbp + C_mesh_left], PAGE_QUADS
 .room:
-        mov     rdx, [mesh_write]
-        lea     r9, [mesh_pos]                  ; coin de départ : (n = tranche, a = i, b = j)
-        mov     eax, [axis_n]
+        mov     rdx, [rbp + C_mesh_write]
+        lea     r9, [rbp + C_mesh_pos]                  ; coin de départ : (n = tranche, a = i, b = j)
+        mov     eax, [rbp + C_axis_n]
         mov     [r9 + rax*4], r13d
-        mov     eax, [axis_a]
+        mov     eax, [rbp + C_axis_a]
         mov     [r9 + rax*4], r14d
-        mov     eax, [axis_b]
+        mov     eax, [rbp + C_axis_b]
         mov     [r9 + rax*4], r15d
-        lea     r9, [mesh_ext]                  ; étendue : (n = 1, a = largeur, b = hauteur)
-        mov     eax, [axis_n]
+        lea     r9, [rbp + C_mesh_ext]                  ; étendue : (n = 1, a = largeur, b = hauteur)
+        mov     eax, [rbp + C_axis_n]
         mov     dword [r9 + rax*4], 1
-        mov     eax, [axis_a]
+        mov     eax, [rbp + C_axis_a]
         mov     [r9 + rax*4], ecx
-        mov     eax, [axis_b]
+        mov     eax, [rbp + C_axis_b]
         mov     [r9 + rax*4], edi
-        mov     al, [mesh_pos]
+        mov     al, [rbp + C_mesh_pos]
         mov     [rdx + Q_X], al
-        mov     al, [mesh_pos + 4]
+        mov     al, [rbp + C_mesh_pos + 4]
         mov     [rdx + Q_Y], al
-        mov     al, [mesh_pos + 8]
+        mov     al, [rbp + C_mesh_pos + 8]
         mov     [rdx + Q_Z], al
-        mov     al, [mesh_ext]
+        mov     al, [rbp + C_mesh_ext]
         mov     [rdx + Q_SX], al
-        mov     al, [mesh_ext + 4]
+        mov     al, [rbp + C_mesh_ext + 4]
         mov     [rdx + Q_SY], al
-        mov     al, [mesh_ext + 8]
+        mov     al, [rbp + C_mesh_ext + 8]
         mov     [rdx + Q_SZ], al
         mov     [rdx + Q_DIR], r12b
         lea     eax, [rbx - 1]
         mov     [rdx + Q_TEX], al
-        add     qword [mesh_write], QUAD_SIZE
-        dec     dword [mesh_left]
-        inc     dword [mesh_count]
+        add     qword [rbp + C_mesh_write], QUAD_SIZE
+        dec     dword [rbp + C_mesh_left]
+        inc     dword [rbp + C_mesh_count]
         jmp     .greedy_next
 .pool_full:
+        mov     dword [page_lock], 0
         mov     byte [mesh_full], 1             ; réserve pleine : face abandonnée
 .greedy_next:
         inc     r14d
@@ -376,7 +403,7 @@ mesh_chunk:
         mulps   xmm2, [vp_col1]
         shufps  xmm3, xmm3, 0
         mulps   xmm3, [vp_col2]
-        movaps  xmm0, [chunk_base]
+        movaps  xmm0, [rbp + C_chunk_base]
         addps   xmm0, xmm1
         addps   xmm0, xmm2
         addps   xmm0, xmm3
@@ -385,13 +412,8 @@ mesh_chunk:
 world_draw:
         push    rbx
         push    rsi
-        push    rdi
-        push    r12
-        push    r13
-        push    r14
-        push    r15
-        sub     rsp, 32
-        ; colonnes de la matrice (rangée par colonnes)
+        sub     rsp, 40
+        ; données communes à tous les cœurs : matrice, caméra, ordre des tronçons, bandes
         movups  xmm0, [rcx]
         movaps  [vp_col0], xmm0
         movups  xmm0, [rcx + 16]
@@ -400,8 +422,7 @@ world_draw:
         movaps  [vp_col2], xmm0
         movups  xmm0, [rcx + 48]
         movaps  [vp_col3], xmm0
-        ; caméra : parties entière et fractionnaire
-        movss   xmm0, [rdx]
+        movss   xmm0, [rdx]                     ; caméra : parties entière et fractionnaire
         FLOOR   xmm0, eax, xmm1
         mov     [cam_int], eax
         movss   [cam_frac], xmm0
@@ -413,8 +434,6 @@ world_draw:
         FLOOR   xmm0, eax, xmm1
         mov     [cam_int + 8], eax
         movss   [cam_frac + 8], xmm0
-        mov     dword [quads_drawn], 0
-        mov     dword [chunks_drawn], 0
         mov     eax, [cam_int]
         sar     eax, CHUNK_SHIFT
         mov     [center_cx], eax
@@ -429,10 +448,127 @@ world_draw:
 .order:
         mov     [draw_flip], eax
         mov     eax, [view_distance]
-        mov     r12d, eax
-        imul    r12d, eax
-        add     r12d, eax                       ; distance² limite
+        mov     ecx, eax
+        imul    ecx, eax
+        add     ecx, eax
+        mov     [draw_limit], ecx               ; distance² limite
+        call    platform_cores
+        mov     ebx, eax
+        cmp     eax, 1
+        je      .bands                          ; un seul cœur : une seule bande
+        imul    eax, eax, BANDS_PER_CORE
+        mov     ecx, BANDS_MAX
+        cmp     eax, ecx
+        cmova   eax, ecx
+.bands:
+        mov     [band_count], eax
+        mov     ecx, eax
+        mov     eax, VIEW_H + 0
+        add     eax, ecx
+        dec     eax
+        xor     edx, edx
+        div     ecx
+        mov     [band_rows], eax                ; ⌈VIEW_H / bandes⌉
+        mov     dword [band_next], 0
+        lea     rcx, [draw_job]
+        xor     edx, edx
+        call    parallel_run
+        ; sommes des compteurs des cœurs (affichage)
+        xor     eax, eax
+        mov     [raster_drawn], eax
+        mov     [raster_culled], eax
+        mov     [raster_clipped], eax
+        mov     [chunks_drawn], eax
+        mov     [quads_drawn], eax
+        xor     esi, esi
+.sum:
+        mov     ecx, esi
+        call    context_of
+        mov     ecx, [rax + C_raster_drawn]
+        add     [raster_drawn], ecx
+        mov     ecx, [rax + C_raster_culled]
+        add     [raster_culled], ecx
+        mov     ecx, [rax + C_raster_clipped]
+        add     [raster_clipped], ecx
+        mov     ecx, [rax + C_chunks_drawn]
+        add     [chunks_drawn], ecx
+        mov     ecx, [rax + C_quads_drawn]
+        add     [quads_drawn], ecx
+        inc     esi
+        cmp     esi, ebx
+        jb      .sum
+        add     rsp, 40
+        pop     rsi
+        pop     rbx
+        ret
 
+; draw_job(rcx = inutilisé, edx = numéro du cœur) : prend des bandes d'écran tant qu'il en reste et y
+; dessine les tronçons visibles, du plus proche au plus lointain.
+draw_job:
+        push    rbx
+        push    rbp
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        sub     rsp, 40
+        mov     ecx, edx
+        call    context_of
+        mov     rbp, rax
+        xor     eax, eax
+        mov     [rbp + C_chunks_drawn], eax     ; compteurs de ce cœur, cumulés sur ses bandes
+        mov     [rbp + C_quads_drawn], eax
+        mov     [rbp + C_raster_drawn], eax
+        mov     [rbp + C_raster_culled], eax
+        mov     [rbp + C_raster_clipped], eax
+.band:
+        mov     eax, 1
+        lock xadd [band_next], eax
+        cmp     eax, [band_count]
+        jae     .finished
+        mov     ecx, eax
+        imul    ecx, [band_rows]                ; première ligne
+        lea     edx, [rcx - 1]
+        add     edx, [band_rows]
+        mov     eax, VIEW_H - 1
+        cmp     edx, eax
+        cmova   edx, eax                        ; dernière ligne
+        ; (raster_band remet les compteurs du rasteriseur à zéro : on garde ceux des bandes précédentes)
+        mov     r12d, [rbp + C_raster_drawn]
+        mov     r13d, [rbp + C_raster_culled]
+        mov     r14d, [rbp + C_raster_clipped]
+        call    raster_band
+        add     [rbp + C_raster_drawn], r12d
+        add     [rbp + C_raster_culled], r13d
+        add     [rbp + C_raster_clipped], r14d
+        call    draw_band
+        jmp     .band
+.finished:
+        add     rsp, 40
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbp
+        pop     rbx
+        ret
+
+; draw_band() [rbp : contexte, bande déjà choisie] : les tronçons maillés à moins de la distance de vue,
+; colonne par colonne en s'éloignant de la caméra.
+draw_band:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        sub     rsp, 32
+        mov     r12d, [draw_limit]
         xor     ebx, ebx                        ; entrée de ring
 .column:
         cmp     ebx, [ring_count]
@@ -442,8 +578,8 @@ world_draw:
         RING_ENTRY r8d
         cmp     r8d, r12d
         ja      .done
-        mov     [draw_cx], ecx
-        mov     [draw_cz], edx
+        mov     [rbp + C_draw_cx], ecx
+        mov     [rbp + C_draw_cz], edx
         call    column_state
         test    eax, COL_MESHED
         jz      .next_column
@@ -460,10 +596,10 @@ world_draw:
         add     rdi, rax
         cmp     dword [rdi + CH_COUNT], 0
         je      .next_chunk
-        mov     ecx, [draw_cx]
-        mov     r8d, [draw_cz]
+        mov     ecx, [rbp + C_draw_cx]
+        mov     r8d, [rbp + C_draw_cz]
         call    chunk_setup
-        ; élimination : les 8 coins du tronçon hors d'un même plan du champ de vision
+        ; élimination : les 8 coins du tronçon hors d'un même plan du champ de vision (de la bande)
         mov     r15d, 0xFFFF                    ; ET des codes de sortie des coins
         xor     esi, esi                        ; coin
 .box_corner:
@@ -483,10 +619,10 @@ world_draw:
         movss   xmm3, [f16]
 .box_clip:
         CORNER_CLIP
-        movaps  [box_vertex], xmm0
+        movaps  [rbp + C_box_vertex], xmm0
         push    rsi
         sub     rsp, 8
-        lea     rsi, [box_vertex]
+        lea     rsi, [rbp + C_box_vertex]
         call    outcode
         add     rsp, 8
         pop     rsi
@@ -497,10 +633,10 @@ world_draw:
         jb      .box_corner
         jmp     .next_chunk
 .visible:
-        inc     dword [chunks_drawn]
-        movaps  xmm0, [chunk_origin]            ; caméra vue depuis le coin du tronçon
+        inc     dword [rbp + C_chunks_drawn]
+        movaps  xmm0, [rbp + C_chunk_origin]    ; caméra vue depuis le coin du tronçon
         xorps   xmm0, [sign_all]
-        movaps  [camera_local], xmm0
+        movaps  [rbp + C_camera_local], xmm0
         mov     r15d, [rdi + CH_COUNT]          ; faces restantes
         mov     rdi, [rdi + CH_PAGES]
 .page:
@@ -509,11 +645,11 @@ world_draw:
         cmp     r15d, eax
         cmovb   eax, r15d
         sub     r15d, eax
-        mov     [draw_left], eax
+        mov     [rbp + C_draw_left], eax
 .quad:
         call    draw_quad
         add     rsi, QUAD_SIZE
-        dec     dword [draw_left]
+        dec     dword [rbp + C_draw_left]
         jnz     .quad
         mov     rdi, [rdi]
         test    r15d, r15d
@@ -551,10 +687,10 @@ chunk_setup:
         sub     r8d, [cam_int + 8]
         cvtsi2ss xmm3, r8d
         subss   xmm3, [cam_frac + 8]
-        movss   [chunk_origin], xmm1
-        movss   [chunk_origin + 4], xmm2
-        movss   [chunk_origin + 8], xmm3
-        mov     dword [chunk_origin + 12], 0
+        movss   [rbp + C_chunk_origin], xmm1
+        movss   [rbp + C_chunk_origin + 4], xmm2
+        movss   [rbp + C_chunk_origin + 8], xmm3
+        mov     dword [rbp + C_chunk_origin + 12], 0
         shufps  xmm1, xmm1, 0
         mulps   xmm1, [vp_col0]
         shufps  xmm2, xmm2, 0
@@ -565,7 +701,7 @@ chunk_setup:
         addps   xmm0, xmm1
         addps   xmm0, xmm2
         addps   xmm0, xmm3
-        movaps  [chunk_base], xmm0
+        movaps  [rbp + C_chunk_base], xmm0
         ret
 
 ; draw_quad(rsi = face) : appelée par world_draw (préserve rbx, rsi, r12, r13 ; utilise rdi, r14, r15).
@@ -584,7 +720,7 @@ draw_quad:
         xor     edx, 1
         add     eax, edx
         cvtsi2ss xmm0, eax
-        lea     rax, [camera_local]
+        lea     rax, [rbp + C_camera_local]
         movss   xmm1, [rax + rcx*4]
         subss   xmm1, xmm0
         test    r14d, 1
@@ -594,9 +730,9 @@ draw_quad:
         xorps   xmm0, xmm0
         comiss  xmm1, xmm0
         jbe     .done                           ; caméra derrière (ou dans) le plan
-        inc     dword [quads_drawn]
         ; les 4 coins : position projetée et coordonnées de texture
-        lea     rdi, [quad_vertices]
+        mov     dword [rbp + C_quad_out], 0xFFFF
+        lea     rdi, [rbp + C_quad_vertices]
         xor     r15d, r15d
 .corner:
         lea     rax, [cube_faces]
@@ -625,6 +761,11 @@ draw_quad:
         cvtsi2ss xmm3, ecx
         CORNER_CLIP
         movups  [rdi + CV_X], xmm0
+        push    rsi
+        mov     rsi, rdi
+        call    outcode                         ; (hors de la bande de ce cœur ?)
+        pop     rsi
+        and     [rbp + C_quad_out], eax
         ; texture : 0 → bord (0.02), 1 → 16 × étendue − 0.02, selon les axes u et v de l'orientation
         lea     rax, [face_uv01]
         lea     rax, [rax + r14*8]
@@ -645,17 +786,20 @@ draw_quad:
         inc     r15d
         cmp     r15d, 4
         jb      .corner
+        cmp     dword [rbp + C_quad_out], 0
+        jne     .done                           ; les 4 coins hors d'un même plan : rien à dessiner
+        inc     dword [rbp + C_quads_drawn]
         ; deux triangles : (0, 1, 2) et (0, 2, 3)
         lea     rax, [dir_shade]
         movzx   r15d, word [rax + r14*2]        ; luminosité de l'orientation
         movzx   ecx, byte [rsi + Q_TEX]
         call    tex_address
         mov     r14, rax
-        lea     rcx, [quad_vertices]
+        lea     rcx, [rbp + C_quad_vertices]
         mov     rdx, r14
         mov     r8d, r15d
         call    raster_triangle
-        lea     rdi, [quad_vertices]            ; (2, 3, 0) : le sommet 0 est recopié après le 3
+        lea     rdi, [rbp + C_quad_vertices]            ; (2, 3, 0) : le sommet 0 est recopié après le 3
         movups  xmm0, [rdi]
         movups  xmm1, [rdi + 16]
         movups  [rdi + 4*CV_SIZE], xmm0
@@ -690,20 +834,17 @@ vp_col0:                times 4 dd 0
 vp_col1:                times 4 dd 0
 vp_col2:                times 4 dd 0
 vp_col3:                times 4 dd 0
-chunk_base:             times 4 dd 0
-box_vertex:             times 4 dd 0
 sign_mask:              dd 0x80000000, 0, 0, 0
 sign_all:               times 4 dd 0x80000000
 ; 4 sommets de découpage, plus un 5e : le sommet 0 y est recopié pour former (2, 3, 0)
-quad_vertices:          times 5 * CV_SIZE db 0
-camera_local:           times 4 dd 0
-chunk_origin:           times 4 dd 0
 cam_int:                dd 0, 0, 0              ; position de la caméra : partie entière
 cam_frac:               dd 0, 0, 0              ; … et fractionnaire
-draw_cx:                dd 0
-draw_cz:                dd 0
 draw_flip:              dd 0
-draw_left:              dd 0
+draw_limit:             dd 0                    ; distance² des colonnes dessinées
+band_count:             dd 0
+band_rows:              dd 0
+band_next:              dd 0                    ; prochaine bande à prendre (lock xadd)
+page_lock:              dd 0
 f16:                    dd 16.0
 uv_inset:               dd 0.02
 
@@ -726,24 +867,7 @@ face_uv01:              db 1,1, 1,0, 0,0, 0,1       ; +X
                         db 1,1, 1,0, 0,0, 0,1       ; −Z
 
 ; Maillage
-mesh_ox:                dd 0
-mesh_oy:                dd 0
-mesh_oz:                dd 0
-mesh_pos:               dd 0, 0, 0
-mesh_ext:               dd 0, 0, 0
-axis_n:                 dd 0
-axis_a:                 dd 0
-axis_b:                 dd 0
-normal_x:               dd 0
-normal_y:               dd 0
-normal_z:               dd 0
-face_slot_cur:          dd 0
-mesh_mask:              times CHUNK_SIZE * CHUNK_SIZE db 0
-mesh_left:              dd 0                    ; places restantes dans la page en cours
-mesh_count:             dd 0                    ; faces du tronçon en cours
         align   8
-mesh_write:             dq 0                    ; prochaine face dans la page en cours
-mesh_link:              dq 0                    ; où accrocher la prochaine page
 page_free:              dq 0                    ; liste des pages libres
 chunk_desc:             dq 0                    ; WORLD_CHUNKS descripteurs
 

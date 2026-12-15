@@ -81,6 +81,14 @@ efi_main:
 
         ; --- Horloge, souris, fichiers ---
         call    timer_init
+        call    mp_init                         ; « Processeur : N coeurs utilises »
+        mov     ebx, eax
+        lea     rcx, [msg_cores]
+        call    console_print
+        mov     ecx, ebx
+        call    console_print_u32
+        lea     rcx, [msg_cores_end]
+        call    console_print
         call    input_init
         mov     ebx, eax
         lea     rcx, [msg_mouse]                ; « Souris : N peripherique(s) de pointage »
@@ -241,6 +249,7 @@ efi_main:
         mov     rax, [runtime_services]
         call    [rax + RS_RESET_SYSTEM]         ; ne revient pas… sauf firmware défaillant
 .exit:
+        call    mp_stop                         ; les autres cœurs exécutent le code de cette image : à arrêter
         lea     rcx, [msg_bye]
         call    console_print
         xor     eax, eax                        ; EFI_SUCCESS : retour au firmware
@@ -289,6 +298,8 @@ msg_screen:             WSTR `Ecran : `
 msg_times:              WSTR ` x `
 msg_newline:            WSTR `\r\n`
 msg_render:             WSTR `Rendu : 640 x 360, agrandi x `
+msg_cores:              WSTR `Processeur : `
+msg_cores_end:          WSTR ` coeur(s) utilise(s)\r\n`
 msg_mouse:              WSTR `Souris : `
 msg_mouse_end:          WSTR ` peripherique(s) de pointage\r\n`
 msg_fs_yes:             WSTR `Sauvegarde : sur le volume de demarrage\r\n`

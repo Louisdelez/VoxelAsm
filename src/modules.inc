@@ -8,6 +8,7 @@
 %include "uefi/input.asm"
 %include "uefi/video.asm"
 %include "uefi/file.asm"
+%include "uefi/mp.asm"
 
 ; Cœur du jeu (indépendant de la plateforme)
 %include "game/draw.asm"
@@ -19,3 +20,4 @@
 %include "game/world.asm"
 %include "game/mesh.asm"
 %include "game/game.asm"
+%include "game/context.asm"

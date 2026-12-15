@@ -72,16 +72,16 @@ noise3:
         FLOOR   xmm1, ebx, xmm0                 ; ebx = ⌊x⌋, xmm1 = x − ⌊x⌋
         FLOOR   xmm2, esi, xmm0
         FLOOR   xmm3, edi, xmm0
-        movss   [noise_f], xmm1
-        movss   [noise_f + 4], xmm2
-        movss   [noise_f + 8], xmm3
-        mov     dword [noise_f + 12], 0
+        movss   [rbp + C_noise_f], xmm1
+        movss   [rbp + C_noise_f + 4], xmm2
+        movss   [rbp + C_noise_f + 8], xmm3
+        mov     dword [rbp + C_noise_f + 12], 0
         FADE    xmm1, xmm0
-        movss   [noise_fade], xmm1              ; u
+        movss   [rbp + C_noise_fade], xmm1              ; u
         FADE    xmm2, xmm0
-        movss   [noise_fade + 4], xmm2          ; v
+        movss   [rbp + C_noise_fade + 4], xmm2          ; v
         FADE    xmm3, xmm0
-        movss   [noise_fade + 8], xmm3          ; w
+        movss   [rbp + C_noise_fade + 8], xmm3          ; w
 
         ; produit scalaire gradient · (point − coin) pour chacun des 8 coins
         xor     r12d, r12d
@@ -105,7 +105,7 @@ noise3:
         mov     eax, r12d
         shl     eax, 4
         lea     rcx, [noise_corners]
-        movaps  xmm0, [noise_f]
+        movaps  xmm0, [rbp + C_noise_f]
         subps   xmm0, [rcx + rax]
         mulps   xmm0, xmm1
         movaps  xmm1, xmm0
@@ -113,20 +113,20 @@ noise3:
         addss   xmm1, xmm0
         movhlps xmm0, xmm0
         addss   xmm0, xmm1                      ; (4e composante nulle)
-        lea     rcx, [noise_dots]
+        lea     rcx, [rbp + C_noise_dots]
         movss   [rcx + r12*4], xmm0
         inc     r12d
         cmp     r12d, 8
         jb      .corner
 
         ; interpolations : en x (4 paires d'un coup), puis en y, puis en z
-        movaps  xmm0, [noise_dots]              ; d0 d1 d2 d3
-        movaps  xmm1, [noise_dots + 16]         ; d4 d5 d6 d7
+        movaps  xmm0, [rbp + C_noise_dots]              ; d0 d1 d2 d3
+        movaps  xmm1, [rbp + C_noise_dots + 16]         ; d4 d5 d6 d7
         movaps  xmm2, xmm0
         shufps  xmm2, xmm1, 0x88                ; d0 d2 d4 d6 (x = 0)
         shufps  xmm0, xmm1, 0xDD                ; d1 d3 d5 d7 (x = 1)
         subps   xmm0, xmm2
-        movss   xmm3, [noise_fade]
+        movss   xmm3, [rbp + C_noise_fade]
         shufps  xmm3, xmm3, 0
         mulps   xmm0, xmm3
         addps   xmm0, xmm2                      ; a0 a1 a2 a3 : (y, z) = (0,0) (1,0) (0,1) (1,1)
@@ -134,14 +134,14 @@ noise3:
         shufps  xmm2, xmm2, 0x08                ; a0 a2 (y = 0)
         shufps  xmm0, xmm0, 0x0D                ; a1 a3 (y = 1)
         subps   xmm0, xmm2
-        movss   xmm3, [noise_fade + 4]
+        movss   xmm3, [rbp + C_noise_fade + 4]
         shufps  xmm3, xmm3, 0
         mulps   xmm0, xmm3
         addps   xmm0, xmm2                      ; b0 b1 : z = 0, z = 1
         movaps  xmm1, xmm0
         shufps  xmm1, xmm1, 0x55
         subss   xmm1, xmm0
-        mulss   xmm1, [noise_fade + 8]
+        mulss   xmm1, [rbp + C_noise_fade + 8]
         addss   xmm0, xmm1
         pop     r15
         pop     r12
@@ -157,43 +157,43 @@ fbm3:
         mov     ebx, ecx                        ; canal (un par octave : canal × 16 + octave)
         shl     ebx, 4
         mov     esi, [rsp + 56 + 16 + 40]       ; octaves
-        movss   [fbm_x], xmm1
-        movss   [fbm_y], xmm2
-        movss   [fbm_z], xmm3
+        movss   [rbp + C_fbm_x], xmm1
+        movss   [rbp + C_fbm_y], xmm2
+        movss   [rbp + C_fbm_z], xmm3
         xorps   xmm0, xmm0
-        movss   [fbm_sum], xmm0
-        movss   [fbm_norm], xmm0
+        movss   [rbp + C_fbm_sum], xmm0
+        movss   [rbp + C_fbm_norm], xmm0
         mov     eax, [one]
-        mov     [fbm_amp], eax
+        mov     [rbp + C_fbm_amp], eax
 .octave:
         mov     ecx, ebx
-        movss   xmm1, [fbm_x]
-        movss   xmm2, [fbm_y]
-        movss   xmm3, [fbm_z]
+        movss   xmm1, [rbp + C_fbm_x]
+        movss   xmm2, [rbp + C_fbm_y]
+        movss   xmm3, [rbp + C_fbm_z]
         call    noise3
-        mulss   xmm0, [fbm_amp]
-        addss   xmm0, [fbm_sum]
-        movss   [fbm_sum], xmm0
-        movss   xmm0, [fbm_amp]
-        addss   xmm0, [fbm_norm]
-        movss   [fbm_norm], xmm0
-        movss   xmm0, [fbm_amp]
+        mulss   xmm0, [rbp + C_fbm_amp]
+        addss   xmm0, [rbp + C_fbm_sum]
+        movss   [rbp + C_fbm_sum], xmm0
+        movss   xmm0, [rbp + C_fbm_amp]
+        addss   xmm0, [rbp + C_fbm_norm]
+        movss   [rbp + C_fbm_norm], xmm0
+        movss   xmm0, [rbp + C_fbm_amp]
         mulss   xmm0, [noise_half]
-        movss   [fbm_amp], xmm0
-        movss   xmm0, [fbm_x]                   ; fréquence × 2
+        movss   [rbp + C_fbm_amp], xmm0
+        movss   xmm0, [rbp + C_fbm_x]                   ; fréquence × 2
         addss   xmm0, xmm0
-        movss   [fbm_x], xmm0
-        movss   xmm0, [fbm_y]
+        movss   [rbp + C_fbm_x], xmm0
+        movss   xmm0, [rbp + C_fbm_y]
         addss   xmm0, xmm0
-        movss   [fbm_y], xmm0
-        movss   xmm0, [fbm_z]
+        movss   [rbp + C_fbm_y], xmm0
+        movss   xmm0, [rbp + C_fbm_z]
         addss   xmm0, xmm0
-        movss   [fbm_z], xmm0
+        movss   [rbp + C_fbm_z], xmm0
         inc     ebx
         dec     esi
         jnz     .octave
-        movss   xmm0, [fbm_sum]
-        divss   xmm0, [fbm_norm]
+        movss   xmm0, [rbp + C_fbm_sum]
+        divss   xmm0, [rbp + C_fbm_norm]
         add     rsp, 56
         pop     rsi
         pop     rbx
@@ -245,18 +245,9 @@ noise_corners:
         dd 0.0
   %assign c c+1
 %endrep
-noise_f:                times 4 dd 0            ; partie fractionnaire du point (x, y, z, 0)
-noise_dots:             times 8 dd 0
-noise_fade:             times 4 dd 0
 noise_six:              dd 6.0
 noise_fifteen:          dd 15.0
 noise_ten:              dd 10.0
 noise_half:             dd 0.5
 noise_seed:             dd 0
-fbm_x:                  dd 0
-fbm_y:                  dd 0
-fbm_z:                  dd 0
-fbm_sum:                dd 0
-fbm_norm:               dd 0
-fbm_amp:                dd 0
 %endif

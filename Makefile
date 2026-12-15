@@ -26,17 +26,19 @@ qemu-deps:
 
 # Processeur virtualisé par macOS (hvf) si le Mac le permet, sinon émulé (tcg) ; ACCEL=tcg pour forcer l'émulation.
 ACCEL ?= $(shell [ "$$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && echo hvf || echo tcg)
+# Nombre de cœurs de la machine virtuelle (SMP=1 : un seul cœur).
+SMP ?= 4
 
 # Démarre la clé USB virtuelle dans QEMU avec un vrai firmware UEFI, dans une fenêtre.
 qemu: image
 	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
-	$(QEMU) -machine q35 -accel $(ACCEL) -m 256 -net none -display cocoa \
+	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa \
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
 		-drive format=raw,file=$(IMAGE),snapshot=on
 
 # Test automatique dans QEMU (sans fenêtre) : captures dans build/qemu/.
 qemu-test: image
-	ACCEL=$(ACCEL) ./tools/qemu-test.sh
+	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Le jeu : image PE32+ construite par NASM en sortie brute.
 $(EFI): $(GAME_SRCS) | $(BUILD) $(NASM)

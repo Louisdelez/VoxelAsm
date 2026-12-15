@@ -36,10 +36,13 @@ Aucun asset ni nom repris d'un jeu existant.
 - Convention d'appel : **Microsoft x64** (celle de l'UEFI), partout dans le jeu :
   arguments rcx, rdx, r8, r9 puis pile ; 32 octets d'« espace fantôme » réservés par l'appelant ;
   pile alignée sur 16 octets avant `call` ; rbx, rbp, rdi, rsi, r12–r15, xmm6–xmm15 préservés.
+- Plusieurs cœurs : tout état modifiable du dessin, du maillage et de la génération vit dans le contexte du cœur
+  (`struc CTX`, `src/game/context.asm`), adressé par **rbp** (`[rbp + C_…]`) ; une variable globale n'y est
+  écrite que par le cœur principal, hors des travaux parallèles (`parallel_run`), ou avec `lock`/un verrou.
 - Pas de GPU : le rendu est **logiciel** (le processeur calcule chaque pixel) puis copié dans le framebuffer
   fourni par l'UEFI (Graphics Output Protocol).
 - Services UEFI utilisés : GOP (écran), Simple Text Input (clavier), Simple File System (sauvegardes),
-  AllocatePages (mémoire), Stall (temps), ResetSystem (éteindre), MP Services (plusieurs cœurs, plus tard).
+  AllocatePages (mémoire), Stall (temps), ResetSystem (éteindre), MP Services (plusieurs cœurs).
 
 ## Banc d'essai macOS
 
@@ -55,6 +58,8 @@ de référence (EDK2), sans fenêtre : captures d'écran et texte de la console 
 C'est le test à faire avant chaque commit qui touche au démarrage. `make qemu` fait la même chose dans une fenêtre.
 Le processeur est virtualisé par macOS (`-accel hvf`, vitesse réelle) quand le Mac le permet ; `ACCEL=tcg` force
 l'émulation (environ dix fois plus lente pour le rendu, utile pour vérifier qu'il ne dépend pas de la machine).
+La machine virtuelle a 4 cœurs (`SMP=1` pour un seul). Le banc d'essai imite les services MP avec des fils
+d'exécution (autant que de processeurs logiques, 8 au plus ; `UEFI_HOST_CORES=n` pour en imposer n).
 Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s sous-estiment le jeu.
 
 ## Arborescence

@@ -4,7 +4,8 @@
 ;   world_start(ecx = graine)              oublie le monde chargé ; les colonnes seront générées avec cette graine
 ;   eax = world_update(ecx = x, edx = z, r8d = budget en µs)
 ;                                          génère, maille et libère les tronçons autour du point (x, z) (en blocs),
-;                                          les plus proches d'abord ; budget 0 = sans limite ;
+;                                          les plus proches d'abord, par lots d'une colonne par cœur
+;                                          (parallel_run) ; budget 0 = sans limite ;
 ;                                          rend 1 si tout est prêt, 0 s'il reste du travail (pour l'image suivante)
 ;   eax = world_get(ecx = x, edx = y, r8d = z)  bloc à ces coordonnées (n'utilise que eax, r9, r10, r11)
 ;   eax = world_top(ecx = x, edx = z)           hauteur du dessus de la colonne (y du premier bloc d'air)
@@ -22,7 +23,9 @@
 ; sont visibles) et dessinées ; les maillages au-delà de view_distance + 2 sont libérés. Une colonne se
 ; génère sans rien savoir des autres : c'est une fonction de la graine et de sa position (les arbres des
 ; colonnes voisines qui débordent sur elle sont recalculés), si bien qu'une colonne jetée puis regénérée
-; revient à l'identique.
+; revient à l'identique ; plusieurs colonnes se génèrent donc en même temps sur plusieurs cœurs (chacune
+; écrit dans sa case ; ce qui touche aux autres cases et à la réserve de pages est fait avant, par le cœur
+; principal : column_prepare). De même pour le maillage, qui ne fait que lire les blocs.
 ;
 ; Génération (bruits de gradient, noise.asm) :
 ;  1. Colonnes de blocs : relief = 30 + continent × 30 + collines × (6 + 16 × max(continent, 0)) ; biome selon
@@ -64,6 +67,12 @@
 %define COL_GENERATED   1
 %define COL_MESHED      2
 
+; Colonne d'un lot de travail (JOB_SIZE octets), dans job_list
+%define JOB_CX          0
+%define JOB_CZ          4
+%define JOB_SLOT        8
+%define JOB_SIZE        16
+
 ; Blocs (0 = air). La table block_textures donne leurs textures.
 %define BLOCK_AIR       0
 %define BLOCK_GRASS     1
@@ -104,10 +113,10 @@
 ; les flottants gen_fx, gen_fz (utilise xmm1..3, rcx et [rsp + 32]).
 %macro FBM2 3
         mov     ecx, %1
-        movss   xmm1, [gen_fx]
+        movss   xmm1, [rbp + C_gen_fx]
         mulss   xmm1, [%2]
         xorps   xmm2, xmm2
-        movss   xmm3, [gen_fz]
+        movss   xmm3, [rbp + C_gen_fz]
         mulss   xmm3, [%2]
         mov     dword [rsp + 32], %3
         call    fbm3
@@ -380,6 +389,9 @@ world_update:
         cmp     ebx, WIN_COLUMNS
         jb      .sweep
 
+        call    platform_cores
+        mov     r13d, eax                       ; taille des lots : une colonne par cœur
+
         ; 2. Génère les colonnes manquantes à moins de view_distance + 1, les plus proches d'abord
         mov     eax, [view_distance]
         inc     eax
@@ -387,27 +399,60 @@ world_update:
         imul    eax, eax
         add     eax, ecx
         mov     r12d, eax
+.generate_round:
+        xor     edi, edi                        ; colonnes du lot
         xor     ebx, ebx                        ; entrée de ring
-.generate:
+.generate_scan:
         cmp     ebx, [ring_count]
-        jae     .mesh_pass
+        jae     .generate_batch
         lea     rax, [ring]
         mov     eax, [rax + rbx*4]
         RING_ENTRY r8d
         cmp     r8d, r12d
-        ja      .mesh_pass
-        mov     esi, ecx
-        mov     edi, edx
+        ja      .generate_batch
+        mov     [rsp + 32], ecx
+        mov     [rsp + 36], edx
         call    column_state
         test    eax, COL_GENERATED
         jnz     .generate_next
-        mov     ecx, esi
-        mov     edx, edi
-        call    generate_column
-        BUDGET  .unfinished
+        mov     ecx, [rsp + 32]
+        mov     edx, [rsp + 36]
+        call    column_prepare                  ; eax = case
+        lea     rsi, [job_list]
+        mov     ecx, edi
+        shl     ecx, 4
+        add     rsi, rcx
+        mov     ecx, [rsp + 32]
+        mov     [rsi + JOB_CX], ecx
+        mov     ecx, [rsp + 36]
+        mov     [rsi + JOB_CZ], ecx
+        mov     [rsi + JOB_SLOT], eax
+        inc     edi
+        cmp     edi, r13d
+        jae     .generate_batch
 .generate_next:
         inc     ebx
-        jmp     .generate
+        jmp     .generate_scan
+.generate_batch:
+        test    edi, edi
+        jz      .mesh_pass
+        mov     [job_count], edi
+        mov     dword [job_next], 0
+        lea     rcx, [generate_job]
+        xor     edx, edx
+        call    parallel_run
+        lea     rsi, [job_list]                 ; colonnes prêtes
+.generated:
+        mov     ecx, [rsi + JOB_SLOT]
+        shl     ecx, 4
+        add     rcx, [col_info]
+        or      byte [rcx + CO_STATE], COL_GENERATED
+        inc     dword [gen_columns]
+        add     rsi, JOB_SIZE
+        dec     edi
+        jnz     .generated
+        BUDGET  .unfinished
+        jmp     .generate_round
 
         ; 3. Maille les colonnes à moins de view_distance dont les 4 voisines sont générées
 .mesh_pass:
@@ -416,44 +461,62 @@ world_update:
         imul    eax, eax
         add     eax, ecx
         mov     r12d, eax
+.mesh_round:
+        xor     edi, edi
         xor     ebx, ebx
-.mesh:
+.mesh_scan:
         cmp     ebx, [ring_count]
-        jae     .finished
+        jae     .mesh_batch
         lea     rax, [ring]
         mov     eax, [rax + rbx*4]
         RING_ENTRY r8d
         cmp     r8d, r12d
-        ja      .finished
-        mov     esi, ecx
-        mov     edi, edx
+        ja      .mesh_batch
+        mov     [rsp + 32], ecx
+        mov     [rsp + 36], edx
         call    column_state
         cmp     eax, COL_GENERATED              ; générée et pas encore maillée
         jne     .mesh_next
-        xor     r13d, r13d                      ; voisine
+        mov     [rsp + 40], r10d                ; case
+        xor     esi, esi                        ; voisine (r14 : début, pour le budget)
 .neighbor:
         lea     rax, [neighbor_offsets]
-        movsx   ecx, byte [rax + r13*2]
-        add     ecx, esi
-        movsx   edx, byte [rax + r13*2 + 1]
-        add     edx, edi
+        movsx   ecx, byte [rax + rsi*2]
+        add     ecx, [rsp + 32]
+        movsx   edx, byte [rax + rsi*2 + 1]
+        add     edx, [rsp + 36]
         call    column_state
         test    eax, COL_GENERATED
         jz      .mesh_next
-        inc     r13d
-        cmp     r13d, 4
+        inc     esi
+        cmp     esi, 4
         jb      .neighbor
-        mov     ecx, esi
-        mov     edx, edi
-        call    column_state                    ; r10d = case
-        mov     ecx, r10d
-        mov     edx, esi
-        mov     r8d, edi
-        call    mesh_column
-        BUDGET  .unfinished
+        lea     rsi, [job_list]
+        mov     ecx, edi
+        shl     ecx, 4
+        add     rsi, rcx
+        mov     ecx, [rsp + 32]
+        mov     [rsi + JOB_CX], ecx
+        mov     ecx, [rsp + 36]
+        mov     [rsi + JOB_CZ], ecx
+        mov     ecx, [rsp + 40]
+        mov     [rsi + JOB_SLOT], ecx
+        inc     edi
+        cmp     edi, r13d
+        jae     .mesh_batch
 .mesh_next:
         inc     ebx
-        jmp     .mesh
+        jmp     .mesh_scan
+.mesh_batch:
+        test    edi, edi
+        jz      .finished
+        mov     [job_count], edi
+        mov     dword [job_next], 0
+        lea     rcx, [mesh_job]
+        xor     edx, edx
+        call    parallel_run
+        BUDGET  .unfinished
+        jmp     .mesh_round
 .finished:
         mov     eax, 1
         jmp     .return
@@ -470,24 +533,75 @@ world_update:
         pop     rbx
         ret
 
-; --- Génération d'une colonne ----------------------------------------------------------------
+; generate_job / mesh_job(rcx = inutilisé, edx = numéro du cœur) : prennent les colonnes de job_list une à
+; une (job_next) et les génèrent ou les maillent.
+generate_job:
+        push    rbp
+        push    rbx
+        sub     rsp, 40
+        mov     ecx, edx
+        call    context_of
+        mov     rbp, rax
+.next:
+        mov     eax, 1
+        lock xadd [job_next], eax
+        cmp     eax, [job_count]
+        jae     .done
+        lea     rbx, [job_list]
+        shl     eax, 4
+        add     rbx, rax
+        mov     ecx, [rbx + JOB_CX]
+        mov     edx, [rbx + JOB_CZ]
+        mov     r8d, [rbx + JOB_SLOT]
+        call    generate_column
+        jmp     .next
+.done:
+        add     rsp, 40
+        pop     rbx
+        pop     rbp
+        ret
 
-; generate_column(ecx = cx, edx = cz) : génère la colonne dans sa case (en remplaçant celle qui s'y trouvait).
-generate_column:
+mesh_job:
+        push    rbp
+        push    rbx
+        sub     rsp, 40
+        mov     ecx, edx
+        call    context_of
+        mov     rbp, rax
+.next:
+        mov     eax, 1
+        lock xadd [job_next], eax
+        cmp     eax, [job_count]
+        jae     .done
+        lea     rbx, [job_list]
+        shl     eax, 4
+        add     rbx, rax
+        mov     ecx, [rbx + JOB_SLOT]
+        mov     edx, [rbx + JOB_CX]
+        mov     r8d, [rbx + JOB_CZ]
+        call    mesh_column
+        jmp     .next
+.done:
+        add     rsp, 40
+        pop     rbx
+        pop     rbp
+        ret
+
+; eax = column_prepare(ecx = cx, edx = cz) : la case de la colonne, prête à être remplie (cœur principal).
+; La colonne qui l'occupait est oubliée : ses maillages et ceux de ses voisines (qui comptaient sur elle)
+; sont libérés.
+column_prepare:
         push    rbx
         push    rsi
         push    rdi
         push    r12
         push    r13
-        push    r14
-        push    r15
-        sub     rsp, 48
+        sub     rsp, 32
         mov     r12d, ecx
         mov     r13d, edx
         call    column_state
         mov     ebx, r10d                       ; case
         mov     rsi, r11
-        ; la colonne remplacée : ses maillages et ceux de ses voisines (qui comptaient sur elle) sont faux
         test    byte [rsi + CO_STATE], COL_GENERATED
         jz      .fresh
         mov     ecx, ebx
@@ -513,35 +627,59 @@ generate_column:
         mov     [rsi + CO_CZ], r13d
         mov     byte [rsi + CO_STATE], 0
         mov     eax, ebx
+        add     rsp, 32
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; --- Génération d'une colonne ----------------------------------------------------------------
+
+; generate_column(ecx = cx, edx = cz, r8d = case) [rbp : contexte] : remplit les blocs de la colonne dans sa
+; case (préparée par column_prepare). Ne touche à rien d'autre : plusieurs cœurs à la fois possible.
+generate_column:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        sub     rsp, 48
+        mov     r12d, ecx
+        mov     r13d, edx
+        mov     eax, r8d
         shl     rax, COLUMN_SHIFT
         add     rax, [world_blocks]
-        mov     [gen_base], rax
+        mov     [rbp + C_gen_base], rax
         mov     rdi, rax
         mov     ecx, (1 << COLUMN_SHIFT) / 8
         xor     eax, eax
         rep     stosq                           ; tout en air
         shl     r12d, CHUNK_SHIFT
-        mov     [gen_ox], r12d
+        mov     [rbp + C_gen_ox], r12d
         shl     r13d, CHUNK_SHIFT
-        mov     [gen_oz], r13d
+        mov     [rbp + C_gen_oz], r13d
 
         ; 1. Colonnes de blocs
         xor     r13d, r13d                      ; z dans le tronçon
 .fill_z:
         xor     r12d, r12d                      ; x
 .fill_x:
-        mov     ecx, [gen_ox]
+        mov     ecx, [rbp + C_gen_ox]
         add     ecx, r12d
-        mov     edx, [gen_oz]
+        mov     edx, [rbp + C_gen_oz]
         add     edx, r13d
         call    column_info
         mov     r14d, eax                       ; h = nombre de blocs pleins
         mov     eax, r13d
         shl     eax, 4
         add     eax, r12d
-        lea     rcx, [gen_heights]
+        lea     rcx, [rbp + C_gen_heights]
         mov     [rcx + rax], r14b
-        mov     rdi, [gen_base]
+        mov     rdi, [rbp + C_gen_base]
         add     rdi, rax                        ; bloc (x, 0, z) ; y avance de 256 octets
         xor     r15d, r15d                      ; y
 .fill:
@@ -549,11 +687,11 @@ generate_column:
         lea     ecx, [r14 - 4]
         cmp     r15d, ecx
         jl      .put
-        movzx   eax, byte [ci_under]
+        movzx   eax, byte [rbp + C_ci_under]
         lea     ecx, [r14 - 1]
         cmp     r15d, ecx
         jl      .put
-        movzx   eax, byte [ci_top]
+        movzx   eax, byte [rbp + C_ci_top]
         je      .put
         mov     eax, BLOCK_WATER                ; au-dessus du sol : eau sous le niveau de la mer
         cmp     r15d, SEA_LEVEL
@@ -580,11 +718,11 @@ generate_column:
         mov     eax, r13d
         shl     eax, 4
         add     eax, r12d
-        lea     rcx, [gen_heights]
+        lea     rcx, [rbp + C_gen_heights]
         movzx   r14d, byte [rcx + rax]
-        mov     rdi, [gen_base]
+        mov     rdi, [rbp + C_gen_base]
         add     rdi, rax
-        mov     ebx, r14d                       ; plus haut y creusable (exclu) ; (rsi : la case)
+        mov     ebx, r14d                       ; plus haut y creusable (exclu)
         cmp     r14d, SEA_LEVEL + 1
         jg      .cave_column
         sub     ebx, 4
@@ -593,10 +731,10 @@ generate_column:
 .cave_y:
         cmp     r15d, ebx
         jge     .cave_next
-        mov     ecx, [gen_ox]
+        mov     ecx, [rbp + C_gen_ox]
         add     ecx, r12d
         mov     edx, r15d
-        mov     r8d, [gen_oz]
+        mov     r8d, [rbp + C_gen_oz]
         add     r8d, r13d
         call    cave_at
         test    eax, eax
@@ -628,26 +766,26 @@ generate_column:
         shl     ecx, 4
         add     eax, ecx
         add     eax, r12d
-        mov     rdi, [gen_base]
+        mov     rdi, [rbp + C_gen_base]
         add     rdi, rax
         cmp     byte [rdi], BLOCK_STONE
         jne     .ore_next
-        mov     ecx, [gen_ox]
+        mov     ecx, [rbp + C_gen_ox]
         add     ecx, r12d
         mov     edx, r15d
-        mov     r8d, [gen_oz]
+        mov     r8d, [rbp + C_gen_oz]
         add     r8d, r13d
         mov     r9d, [noise_seed]
         add     r9d, 0x5A17
         call    noise_hash
         test    eax, 3
         jz      .ore_next
-        mov     ecx, [gen_ox]
+        mov     ecx, [rbp + C_gen_ox]
         add     ecx, r12d
         sar     ecx, 1
         mov     edx, r15d
         sar     edx, 1
-        mov     r8d, [gen_oz]
+        mov     r8d, [rbp + C_gen_oz]
         add     r8d, r13d
         sar     r8d, 1
         mov     r9d, [noise_seed]
@@ -683,10 +821,10 @@ generate_column:
         jb      .ore_y
 
         ; 4. Arbres : ceux de la colonne et ceux des voisines dont le feuillage déborde dessus
-        mov     r12d, [gen_ox]
+        mov     r12d, [rbp + C_gen_ox]
         sub     r12d, TREE_REACH                ; x du tronc
 .tree_x:
-        mov     r13d, [gen_oz]
+        mov     r13d, [rbp + C_gen_oz]
         sub     r13d, TREE_REACH                ; z du tronc
 .tree_z:
         mov     ecx, r12d
@@ -700,18 +838,16 @@ generate_column:
         call    place_tree
 .tree_next:
         inc     r13d
-        mov     eax, [gen_oz]
+        mov     eax, [rbp + C_gen_oz]
         add     eax, CHUNK_SIZE + TREE_REACH
         cmp     r13d, eax
         jl      .tree_z
         inc     r12d
-        mov     eax, [gen_ox]
+        mov     eax, [rbp + C_gen_ox]
         add     eax, CHUNK_SIZE + TREE_REACH
         cmp     r12d, eax
         jl      .tree_x
 
-        or      byte [rsi + CO_STATE], COL_GENERATED
-        inc     dword [gen_columns]
         add     rsp, 48
         pop     r15
         pop     r14
@@ -731,22 +867,22 @@ column_info:
         push    r14
         sub     rsp, 40
         cvtsi2ss xmm0, ecx
-        movss   [gen_fx], xmm0
+        movss   [rbp + C_gen_fx], xmm0
         cvtsi2ss xmm0, edx
-        movss   [gen_fz], xmm0
+        movss   [rbp + C_gen_fz], xmm0
         FBM2    CH_CONTINENT, scale_continent, 3
-        movss   [gen_cont], xmm0
+        movss   [rbp + C_gen_cont], xmm0
         FBM2    CH_HILLS, scale_hills, 4
-        movss   [gen_hills], xmm0
+        movss   [rbp + C_gen_hills], xmm0
         FBM2    CH_TEMPERATURE, scale_temperature, 2
-        movss   [gen_temp], xmm0
+        movss   [rbp + C_gen_temp], xmm0
         ; hauteur
-        movss   xmm0, [gen_cont]
+        movss   xmm0, [rbp + C_gen_cont]
         xorps   xmm1, xmm1
         maxss   xmm1, xmm0
         mulss   xmm1, [hills_boost]
         addss   xmm1, [hills_base]
-        mulss   xmm1, [gen_hills]               ; collines, plus marquées sur les hauteurs
+        mulss   xmm1, [rbp + C_gen_hills]               ; collines, plus marquées sur les hauteurs
         mulss   xmm0, [cont_amp]
         addss   xmm0, xmm1
         addss   xmm0, [base_height]
@@ -759,7 +895,7 @@ column_info:
         cmovg   r14d, eax
         ; biome
         xor     ebx, ebx
-        movss   xmm0, [gen_temp]
+        movss   xmm0, [rbp + C_gen_temp]
         comiss  xmm0, [temp_cold]
         jae     .not_cold
         mov     ebx, BIOME_COLD
@@ -774,7 +910,7 @@ column_info:
         jg      .not_seabed
         mov     esi, BLOCK_SAND                 ; fond de l'eau : sable, ou gravier si les collines s'y prêtent
         mov     edi, BLOCK_DIRT
-        movss   xmm0, [gen_hills]
+        movss   xmm0, [rbp + C_gen_hills]
         xorps   xmm1, xmm1
         comiss  xmm0, xmm1
         jbe     .materials
@@ -817,9 +953,9 @@ column_info:
         mov     esi, BLOCK_SAND                 ; désert
         mov     edi, BLOCK_SAND
 .materials:
-        mov     [ci_top], sil
-        mov     [ci_under], dil
-        mov     [ci_biome], bl
+        mov     [rbp + C_ci_top], sil
+        mov     [rbp + C_ci_under], dil
+        mov     [rbp + C_ci_biome], bl
         mov     eax, r14d
         add     rsp, 40
         pop     r14
@@ -837,22 +973,22 @@ cave_at:
         mulss   xmm2, [scale_cave_y]
         cvtsi2ss xmm3, r8d
         mulss   xmm3, [scale_cave_xz]
-        movss   [gen_cave_x], xmm1
-        movss   [gen_cave_y], xmm2
-        movss   [gen_cave_z], xmm3
+        movss   [rbp + C_gen_cave_x], xmm1
+        movss   [rbp + C_gen_cave_y], xmm2
+        movss   [rbp + C_gen_cave_z], xmm3
         mov     ecx, CH_CAVE_A
         call    noise3
         mulss   xmm0, xmm0
-        movss   [gen_cave_a], xmm0
+        movss   [rbp + C_gen_cave_a], xmm0
         comiss  xmm0, [cave_radius2]
         jae     .solid                          ; déjà trop loin de la première surface
         mov     ecx, CH_CAVE_B
-        movss   xmm1, [gen_cave_x]
-        movss   xmm2, [gen_cave_y]
-        movss   xmm3, [gen_cave_z]
+        movss   xmm1, [rbp + C_gen_cave_x]
+        movss   xmm2, [rbp + C_gen_cave_y]
+        movss   xmm3, [rbp + C_gen_cave_z]
         call    noise3
         mulss   xmm0, xmm0
-        addss   xmm0, [gen_cave_a]
+        addss   xmm0, [rbp + C_gen_cave_a]
         comiss  xmm0, [cave_radius2]
         jae     .solid
         mov     eax, 1
@@ -886,7 +1022,7 @@ tree_at:
         mov     edx, esi
         call    column_info
         mov     [rsp + 40], eax                 ; h
-        movzx   ecx, byte [ci_top]
+        movzx   ecx, byte [rbp + C_ci_top]
         cmp     ecx, BLOCK_GRASS
         je      .soil
         cmp     ecx, BLOCK_SNOW
@@ -901,9 +1037,9 @@ tree_at:
         test    eax, eax
         jnz     .none
         cvtsi2ss xmm0, ebx
-        movss   [gen_fx], xmm0
+        movss   [rbp + C_gen_fx], xmm0
         cvtsi2ss xmm0, esi
-        movss   [gen_fz], xmm0
+        movss   [rbp + C_gen_fz], xmm0
         FBM2    CH_FOREST, scale_forest, 2
         mov     ecx, TREES_SPARSE
         comiss  xmm0, [forest_threshold]
@@ -930,11 +1066,11 @@ gen_block:
         cmp     edx, WORLD_Y
         jae     .done                           ; (y négatif : très grand en non signé)
         mov     r9d, ecx
-        sub     r9d, [gen_ox]
+        sub     r9d, [rbp + C_gen_ox]
         cmp     r9d, CHUNK_SIZE
         jae     .done
         mov     r10d, r8d
-        sub     r10d, [gen_oz]
+        sub     r10d, [rbp + C_gen_oz]
         cmp     r10d, CHUNK_SIZE
         jae     .done
         shl     r10d, 4
@@ -942,7 +1078,7 @@ gen_block:
         mov     eax, edx
         shl     eax, 8
         or      eax, r9d
-        add     rax, [gen_base]
+        add     rax, [rbp + C_gen_base]
 .done:
         ret
 
@@ -1051,6 +1187,10 @@ tree_leaves:
         db -128
 
 neighbor_offsets:       db 1, 0,  -1, 0,  0, 1,  0, -1          ; (dx, dz) des 4 colonnes voisines
+        align   16
+job_list:               times MAX_CORES * JOB_SIZE db 0       ; lot de colonnes à générer ou à mailler
+job_count:              dd 0
+job_next:               dd 0                    ; prochaine colonne du lot à prendre (lock xadd)
 
 ; Génération : réglages (échelles = 1 / taille des motifs en blocs)
         align   4
@@ -1068,24 +1208,8 @@ hills_boost:            dd 16.0
 temp_cold:              dd -0.15
 temp_hot:               dd 0.18
 forest_threshold:       dd 0.08
-gen_fx:                 dd 0
-gen_fz:                 dd 0
-gen_cont:               dd 0
-gen_hills:              dd 0
-gen_temp:               dd 0
-gen_cave_x:             dd 0
-gen_cave_y:             dd 0
-gen_cave_z:             dd 0
-gen_cave_a:             dd 0
-gen_ox:                 dd 0                    ; coin (x, z) de la colonne en cours de génération
-gen_oz:                 dd 0
 gen_columns:            dd 0                    ; colonnes générées depuis le début de la partie
-ci_top:                 db 0                    ; résultats de column_info
-ci_under:               db 0
-ci_biome:               db 0
-gen_heights:            times CHUNK_SIZE * CHUNK_SIZE db 0
         align   8
-gen_base:               dq 0                    ; blocs de la colonne en cours de génération
 world_blocks:           dq 0                    ; WIN_COLUMNS colonnes de 16 Kio
 col_info:               dq 0                    ; WIN_COLUMNS cases de CO_SIZE octets
 view_distance:          dd 0
