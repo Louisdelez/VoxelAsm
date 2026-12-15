@@ -304,6 +304,7 @@ load_image:
         lea     rdi, [fmt_loaded]
         mov     esi, [r15 + 56]
         mov     edx, [r15 + 16]
+        mov     rcx, rbx                        ; adresse de chargement (pour lire un profil)
         xor     eax, eax
         call    _printf
 
@@ -1124,7 +1125,7 @@ default_path:           db "build/BOOTX64.EFI", 0
 mode_rb:                db "rb", 0
 window_title:           db "VoxelAsm — banc d'essai UEFI", 0
 fmt_start:              db "Banc d'essai UEFI : démarrage de %s", 10, 0
-fmt_loaded:             db "Image PE32+ chargée : %u octets en mémoire, point d'entrée +0x%x", 10, 0
+fmt_loaded:             db "Image PE32+ chargée : %u octets en mémoire, point d'entrée +0x%x, à l'adresse 0x%llx", 10, 0
 fmt_status:             db "BOOTX64.EFI a rendu le statut 0x%llx", 10, 0
 fmt_fatal:              db "Banc d'essai : erreur : %s", 10, 0
 fmt_reset:              db "ResetSystem (type %u) : la machine s'éteint.", 10, 0

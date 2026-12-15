@@ -14,7 +14,9 @@
 ;  2. Projection : x/w, y/w → pixels en virgule fixe 28.4 (1/16 de pixel) ; 1/w gardé pour la profondeur.
 ;  3. Chaque triangle de l'éventail : faces arrière éliminées (sens horaire à l'écran = face avant),
 ;     puis remplissage par fonctions d'arête, échantillon au centre des pixels, règle « haut-gauche »
-;     (un pixel sur une arête partagée n'est dessiné qu'une fois).
+;     (un pixel sur une arête partagée n'est dessiné qu'une fois). Sur chaque ligne, les bornes de la
+;     portion couverte sont calculées directement à partir des trois arêtes (une division par arête) :
+;     aucun pixel hors du triangle n'est parcouru.
 ;  4. Profondeur : 1/w, linéaire à l'écran ; plus grand = plus proche ; tampon vidé à 0.
 ;  5. Texture « en perspective » : u/w et v/w sont linéaires à l'écran (avec 1/w, dans un seul registre
 ;     SSE) ; par pixel, w = 1/(1/w) (approximation rcpss affinée d'une itération de Newton) redonne u, v.
@@ -75,6 +77,38 @@
         movsxd  r12, r12d
         add     rax, r12
         mov     [%{3}_row], eax
+%endmacro
+
+; SPAN_EDGE arête : resserre [r14d, r13d] aux x où l'arête est ≥ 0 sur la ligne courante ; ligne vide :
+; saut à .next_row (étiquette de raster_screen_triangle). Utilise eax, ecx, edx.
+%macro SPAN_EDGE 1
+        mov     eax, [%1_row]
+        mov     ecx, [%1_dx]
+        test    ecx, ecx
+        jg      %%rising
+        jl      %%falling
+        test    eax, eax                        ; arête horizontale : tout ou rien
+        js      .next_row
+        jmp     %%done
+%%rising:
+        test    eax, eax
+        jns     %%done                          ; déjà dedans au début de la ligne
+        neg     eax
+        lea     eax, [rax + rcx - 1]
+        xor     edx, edx
+        div     ecx                             ; ⌈−E/pas⌉
+        cmp     eax, r14d
+        cmova   r14d, eax
+        jmp     %%done
+%%falling:
+        test    eax, eax
+        js      .next_row                       ; dehors et s'en éloigne
+        neg     ecx
+        xor     edx, edx
+        div     ecx                             ; ⌊E/−pas⌋
+        cmp     eax, r13d
+        cmovb   r13d, eax
+%%done:
 %endmacro
 
 ; PLANE suffixe, sortie : sortie = (e12_suffixe·A0 + e20_suffixe·A1 + e01_suffixe·A2) × xmm4, où Ai est le
@@ -516,33 +550,39 @@ raster_screen_triangle:
         mov     rbx, [raster_texture]
         mov     r15d, [box_y0]
 .row:
+        ; Portion de la ligne dans le triangle : pour chaque arête, E(x) = E(0) + x·pas est linéaire ;
+        ; E ≥ 0 donne x ≥ ⌈−E(0)/pas⌉ (pas > 0) ou x ≤ ⌊E(0)/−pas⌋ (pas < 0). r14d = début, r13d = fin
+        ; (relatifs à box_x0) ; exactement les pixels qu'un test pixel par pixel garderait.
+        xor     r14d, r14d
+        mov     r13d, [box_x1]
+        sub     r13d, [box_x0]
+        SPAN_EDGE e12
+        SPAN_EDGE e20
+        SPAN_EDGE e01
+        cmp     r14d, r13d
+        jg      .next_row
         mov     rax, [raster_surface]
         mov     edi, [rax + SURF_PITCH]
         imul    edi, r15d
         add     edi, [box_x0]
+        add     edi, r14d
         shl     rdi, 2
         add     rdi, [rax + SURF_BASE]          ; pixel
         mov     esi, r15d
         imul    esi, esi, VIEW_W
         add     esi, [box_x0]
+        add     esi, r14d
         shl     rsi, 2
         add     rsi, [raster_depth]             ; profondeur
-        mov     r8d, [e12_row]
-        mov     r9d, [e20_row]
-        mov     r10d, [e01_row]
-        mov     r11d, [e12_dx]
-        mov     r12d, [e20_dx]
-        mov     r13d, [e01_dx]
-        movaps  xmm0, [attr_row]                ; (1/w, u/w, v/w, 0) au pixel courant
+        cvtsi2ss xmm0, r14d
+        shufps  xmm0, xmm0, 0
+        mulps   xmm0, [attr_dx]
+        addps   xmm0, [attr_row]                ; (1/w, u/w, v/w, 0) au premier pixel
         movaps  xmm1, [attr_dx]
-        mov     ecx, [box_x1]
-        sub     ecx, [box_x0]
+        mov     ecx, r13d
+        sub     ecx, r14d
         inc     ecx
 .pixel:
-        mov     eax, r8d
-        or      eax, r9d
-        or      eax, r10d
-        js      .skip                           ; hors du triangle
         comiss  xmm0, [rsi]
         jbe     .skip                           ; derrière ce qui est déjà dessiné
         movss   [rsi], xmm0
@@ -571,15 +611,12 @@ raster_screen_triangle:
         packuswb xmm3, xmm3
         movd    [rdi], xmm3
 .skip:
-        add     r8d, r11d
-        add     r9d, r12d
-        add     r10d, r13d
         addps   xmm0, xmm1
         add     rdi, 4
         add     rsi, 4
         dec     ecx
         jnz     .pixel
-        ; ligne suivante
+.next_row:
         mov     eax, [e12_dy]
         add     [e12_row], eax
         mov     eax, [e20_dy]

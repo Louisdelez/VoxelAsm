@@ -15,4 +15,6 @@
 %include "game/math3d.asm"
 %include "game/textures.asm"
 %include "game/raster.asm"
+%include "game/world.asm"
+%include "game/mesh.asm"
 %include "game/game.asm"

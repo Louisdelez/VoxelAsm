@@ -31,12 +31,12 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 4)
+## Ce que fait la version actuelle (phase 5)
 
-Messages de démarrage (écran, souris, sauvegarde), puis une scène 3D d'essai dessinée par le processeur,
-avec des textures dessinées par le jeu lui-même au démarrage : un sol d'herbe, un bloc d'herbe qui tourne,
-un anneau de blocs en orbite (terre, pierre, sable, tronc, feuillage, planches, pavés, briques), un arbre,
-un mur, un bassin et des marches. Commandes :
+Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs de 128 × 64 × 128, dessiné par
+le processeur avec des textures que le jeu dessine lui-même au démarrage : collines d'herbe, plages de sable,
+eau dans les creux, arbres. Le terrain est encore un terrain d'essai, toujours le même (le relief généré au
+hasard arrive en phase 6). On vole librement au-dessus ; il n'y a pas encore de collisions. Commandes :
 
 | Touche | Action |
 |---|---|

@@ -73,6 +73,7 @@ Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s
 - `make deps` — télécharge et compile NASM dans `tools/nasm/` (une seule fois)
 - `make` — construit `build/BOOTX64.EFI`
 - `make run` — lance le jeu dans le banc d'essai macOS
+- `make profile` — profil du jeu sur le banc d'essai, par fonction (`tools/profile-host.py`, outil `sample` de macOS)
 - `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre

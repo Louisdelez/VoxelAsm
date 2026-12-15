@@ -74,10 +74,23 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
 ## Monde voxel
 
-### Phase 5 — Chunks et maillage ⬜
-- Chunks de 16×16×16 blocs, table des chunks chargés.
-- Maillage : seules les faces visibles, faces voisines fusionnées quand c'est possible.
-- Élimination des chunks hors du champ de vision.
+### Phase 5 — Chunks et maillage ✅ (vérifiée dans QEMU/OVMF)
+- ✅ Monde (`src/game/world.asm`) : région de 8 × 4 × 8 tronçons de 16 × 16 × 16 blocs (128 × 64 × 128),
+  un octet par bloc ; lecture et écriture d'un bloc par ses coordonnées ; table des tronçons.
+- ✅ Terrain d'essai : collines en ondes triangulaires, pierre, terre, herbe, sable et eau sous le niveau
+  de la mer, arbres (remplacé par du bruit en phase 6).
+- ✅ Maillage (`src/game/mesh.asm`) : seules les faces visibles (bloc plein contre de l'air), fusionnées en
+  rectangles de même orientation et de même texture (maillage glouton, tranche par tranche) ; la texture
+  se répète sur le rectangle. Terrain d'essai : 57 470 faces visibles → 25 710 rectangles.
+- ✅ Dessin : tronçons hors du champ de vision éliminés (8 coins de leur boîte), faces tournées vers l'arrière
+  éliminées avant toute transformation, tronçons dessinés du plus proche au plus lointain.
+- ✅ Rasteriseur : sur chaque ligne, bornes du triangle calculées directement (plus aucun pixel parcouru
+  hors du triangle) ; images comparées à l'ancien parcours : mêmes pixels couverts.
+- ✅ `make profile` : profil par fonction sur le banc d'essai (outil `sample` de macOS).
+- Mesure dans QEMU avec virtualisation, 1280 × 800 : ~7,6 ms par image (contre 19 avant les deux
+  optimisations), 60 images/s, ~65 tronçons et ~7 000 rectangles dessinés.
+- Plus tard : remaillage d'un seul tronçon après une modification (phase 9) ; jointures en T entre
+  rectangles fusionnés (aucun trou visible pour l'instant).
 
 ### Phase 6 — Génération de terrain ⬜
 - Bruit de Perlin/simplex 2D et 3D, graine aléatoire (`rdrand` si disponible, sinon horloge).

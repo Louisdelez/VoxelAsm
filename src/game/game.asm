@@ -6,32 +6,14 @@
 ;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
 ;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
 ;
-; Phase 4 : scène d'essai du rendu 3D logiciel texturé. Un sol d'herbe, un bloc d'herbe qui tourne au
-; centre, un anneau de blocs en orbite (un par matière), un arbre, un mur, un bassin et des marches ;
-; caméra libre (déplacement au clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ;
-; menu pause (Échap).
+; Phase 5 : un monde de blocs rangés en tronçons de 16 × 16 × 16 (world.asm), maillés en ne gardant que
+; les faces visibles, fusionnées en rectangles (mesh.asm) ; terrain d'essai. Caméra libre (déplacement au
+; clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ; menu pause (Échap).
 ; Unités : 1 = un bloc. Angles en radians.
-
-%define TILE_COUNT      16              ; sol : 16 × 16 cases de 2 × 2 blocs
-%define TILE_VERTS      (TILE_COUNT + 1)
-%define RING_COUNT      8
 
 %define SKY_TOP         0x1B3A6B
 %define SKY_BOTTOM      0x9CCDEB
-%define GROUND_SHADE    232             ; luminosité du sol (face vers le haut, voir draw_cube)
-
-; Blocs : textures du dessus, des côtés, du dessous (table block_textures)
-%define B_GRASS         0
-%define B_DIRT          1
-%define B_STONE         2
-%define B_SAND          3
-%define B_LOG           4
-%define B_LEAVES        5
-%define B_PLANKS        6
-%define B_COBBLE        7
-%define B_BRICK         8
-%define B_WATER         9
-%define SCENERY_END     -128            ; fin de la liste du décor
+%define SPAWN_ABOVE     6               ; hauteur de la caméra au-dessus du sol au départ
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
@@ -73,57 +55,6 @@
         movzx   ecx, byte [rbx + IN_DOWN + %3]
         sub     eax, ecx
         cvtsi2ss %1, eax
-%endmacro
-
-; HSUM3 xmm : xmm[0] = x + y + z (utilise xmm2, xmm3)
-%macro HSUM3 1
-        movaps  xmm2, %1
-        shufps  xmm2, xmm2, 0x55
-        movaps  xmm3, %1
-        shufps  xmm3, xmm3, 0xAA
-        addss   %1, xmm2
-        addss   %1, xmm3
-%endmacro
-
-; MODEL_MUL m : m_model = m × m_model
-%macro MODEL_MUL 1
-        lea     rcx, [m_model]
-        lea     rdx, [%1]
-        lea     r8, [m_model]
-        call    mat4_mul
-%endmacro
-
-; CUBE_VERTEX n, k : sommet n du triangle `tri` = coin k (0…3) de la face r14d (rdi = ses coins)
-%macro CUBE_VERTEX 2
-        movzx   eax, byte [rdi + %2]
-        shl     eax, 4
-        lea     rcx, [cube_clip]
-        movups  xmm0, [rcx + rax]
-        movups  [tri + %1*CV_SIZE + CV_X], xmm0
-        mov     eax, r14d
-        shl     eax, 5                          ; 4 coins × (u, v)
-        lea     rcx, [face_uv]
-        movq    xmm0, [rcx + rax + %2*8]
-        movq    [tri + %1*CV_SIZE + CV_U], xmm0
-%endmacro
-
-; GROUND_VERTEX n, gx, gz : sommet n du triangle `tri` = point (gx, gz) de la grille du sol
-; (registres 32 bits autres que r8d, r9d, ecx ; utilise eax, ecx, r8, r9, xmm0)
-%macro GROUND_VERTEX 3
-        mov     r8d, %2
-        mov     r9d, %3
-        imul    eax, r9d, TILE_VERTS
-        add     eax, r8d
-        shl     eax, 4
-        lea     rcx, [ground_clip]
-        movups  xmm0, [rcx + rax]
-        movups  [tri + %1*CV_SIZE + CV_X], xmm0
-        cvtsi2ss xmm0, r8d
-        mulss   xmm0, [ground_uv]
-        movss   [tri + %1*CV_SIZE + CV_U], xmm0
-        cvtsi2ss xmm0, r9d
-        mulss   xmm0, [ground_uv]
-        movss   [tri + %1*CV_SIZE + CV_V], xmm0
 %endmacro
 
 ; RECT x, y, largeur, hauteur, couleur — registres ou constantes, sur la surface r12.
@@ -168,11 +99,18 @@ game_init:
         call    tex_init
         test    eax, eax
         jz      .return
-        mov     eax, [cam_start]
+        call    world_init
+        test    eax, eax
+        jz      .return
+        ; caméra au centre du monde, quelques blocs au-dessus du sol
+        mov     ecx, WORLD_X / 2
+        mov     edx, WORLD_Z / 2
+        call    world_top
+        add     eax, SPAWN_ABOVE
+        cvtsi2ss xmm0, eax
+        movss   [cam_y], xmm0
+        mov     eax, [spawn_xz]
         mov     [cam_x], eax
-        mov     eax, [cam_start + 4]
-        mov     [cam_y], eax
-        mov     eax, [cam_start + 8]
         mov     [cam_z], eax
         mov     dword [cam_yaw], 0
         mov     eax, [pitch_start]
@@ -410,85 +348,9 @@ game_draw:
         lea     r8, [m_view]
         call    mat4_mul
 
-        call    draw_ground
-
-        ; Cube central : T(0, 1.5, 0) × Ry(t) × Rx(0.7 t) × S(1.6)
-        lea     rcx, [m_model]
-        movss   xmm1, [center_size]
-        call    mat4_scale
-        lea     rcx, [m_a]
-        movss   xmm1, [game_time]
-        mulss   xmm1, [center_tilt_speed]
-        call    mat4_rotation_x
-        MODEL_MUL m_a
-        lea     rcx, [m_a]
-        movss   xmm1, [game_time]
-        call    mat4_rotation_y
-        MODEL_MUL m_a
-        lea     rcx, [m_a]
-        xorps   xmm1, xmm1
-        movss   xmm2, [center_height]
-        xorps   xmm3, xmm3
-        call    mat4_translation
-        MODEL_MUL m_a
-        lea     rcx, [m_model]
-        mov     edx, B_GRASS
-        call    draw_cube
-
-        ; Anneau : cube k à l'angle t·vitesse + k·π/4, rayon 6, tournant sur lui-même
-        xor     r13d, r13d
-.ring:
-        cvtsi2ss xmm0, r13d
-        mulss   xmm0, [quarter_pi]
-        movss   xmm1, [game_time]
-        mulss   xmm1, [ring_speed]
-        addss   xmm0, xmm1
-        call    sincos
-        mulss   xmm0, [ring_radius]
-        mulss   xmm1, [ring_radius]
-        movss   [ring_z], xmm0
-        movss   [ring_x], xmm1
-        lea     rcx, [m_model]
-        cvtsi2ss xmm1, r13d
-        movss   xmm0, [game_time]
-        mulss   xmm0, [ring_spin]
-        addss   xmm1, xmm0
-        call    mat4_rotation_y
-        lea     rcx, [m_a]
-        movss   xmm1, [ring_x]
-        movss   xmm2, [ring_height]
-        movss   xmm3, [ring_z]
-        call    mat4_translation
-        MODEL_MUL m_a
-        lea     rcx, [m_model]
-        lea     edx, [r13 + B_DIRT]             ; une matière par cube
-        call    draw_cube
-        inc     r13d
-        cmp     r13d, RING_COUNT
-        jb      .ring
-
-        ; Décor fixe : blocs entiers posés sur le sol (le bloc (x, y, z) occupe x…x+1, y…y+1, z…z+1)
-        lea     r14, [scenery]
-.scenery:
-        movsx   eax, byte [r14]
-        cmp     eax, SCENERY_END
-        je      .scenery_done
-        cvtsi2ss xmm1, eax
-        addss   xmm1, [half]
-        movsx   eax, byte [r14 + 1]
-        cvtsi2ss xmm2, eax
-        addss   xmm2, [half]
-        movsx   eax, byte [r14 + 2]
-        cvtsi2ss xmm3, eax
-        addss   xmm3, [half]
-        lea     rcx, [m_model]
-        call    mat4_translation
-        lea     rcx, [m_model]
-        movzx   edx, byte [r14 + 3]
-        call    draw_cube
-        add     r14, 4
-        jmp     .scenery
-.scenery_done:
+        lea     rcx, [m_vp]
+        lea     rdx, [cam_x]
+        call    world_draw
 
         ; Réticule au centre
         RECT    VIEW_W / 2 - 4, VIEW_H / 2, 9, 1, TEXT_COLOR
@@ -540,6 +402,16 @@ game_draw:
         APPEND_STR str_tris_culled
         APPEND_U32 [raster_clipped]
         APPEND_STR str_tris_clipped
+        APPEND_STR str_chunks
+        APPEND_U32 [chunks_drawn]
+        APPEND_STR str_chunks_total
+        APPEND_STR str_quads
+        APPEND_U32 [quads_drawn]
+        APPEND_STR str_quads_total
+        APPEND_U32 [mesh_quads]
+        APPEND_STR str_quads_faces
+        APPEND_U32 [mesh_faces]
+        APPEND_STR str_quads_end
         APPEND_STR str_camera
         cvtss2si ecx, [cam_x]
         APPEND_I32 ecx
@@ -597,179 +469,6 @@ game_draw:
         pop     rbx
         ret
 
-; draw_cube(rcx = matrice du modèle, edx = bloc B_…) : cube unité (−0.5…0.5) transformé, texture de
-; la face selon le bloc, éclairée selon l'orientation de la face (lumière directionnelle + ambiante).
-draw_cube:
-        push    rbx
-        push    rsi
-        push    rdi
-        push    r12
-        push    r13
-        push    r14
-        push    r15
-        sub     rsp, 32
-        mov     r12, rcx
-        lea     r13, [block_textures]
-        lea     r13, [r13 + rdx*4]              ; textures du bloc : dessus, côtés, dessous
-        lea     rcx, [m_mvp]
-        lea     rdx, [m_vp]
-        mov     r8, r12
-        call    mat4_mul
-        xor     ebx, ebx                        ; les 8 coins dans l'espace de projection
-.corner:
-        mov     eax, ebx
-        shl     eax, 4
-        lea     rcx, [cube_clip]
-        add     rcx, rax
-        lea     r8, [cube_corners]
-        add     r8, rax
-        lea     rdx, [m_mvp]
-        call    mat4_mul_vec4
-        inc     ebx
-        cmp     ebx, 8
-        jb      .corner
-
-        xor     r14d, r14d                      ; face
-.face:
-        ; normale dans le monde (w = 0 : sans translation), puis éclairage
-        mov     eax, r14d
-        shl     eax, 4
-        lea     r8, [cube_normals]
-        add     r8, rax
-        lea     rcx, [normal_world]
-        mov     rdx, r12
-        call    mat4_mul_vec4
-        movups  xmm0, [normal_world]
-        lea     rcx, [light_dir]
-        movups  xmm4, [rcx]
-        mulps   xmm4, xmm0                      ; n · lumière (composantes)
-        mulps   xmm0, xmm0                      ; |n|² (composantes)
-        HSUM3   xmm0
-        sqrtss  xmm0, xmm0
-        HSUM3   xmm4
-        divss   xmm4, xmm0
-        xorps   xmm1, xmm1
-        maxss   xmm4, xmm1
-        mulss   xmm4, [diffuse]
-        addss   xmm4, [ambient]
-        mulss   xmm4, [f256]
-        cvttss2si r15d, xmm4                    ; luminosité 0…256
-        ; texture de la face
-        lea     rax, [face_slot]
-        movzx   eax, byte [rax + r14]
-        movzx   ecx, byte [r13 + rax]
-        call    tex_address
-        mov     rsi, rax
-        ; deux triangles : (a, b, c) et (a, c, d)
-        lea     rdi, [cube_faces]
-        lea     rdi, [rdi + r14*4]
-        CUBE_VERTEX 0, 0
-        CUBE_VERTEX 1, 1
-        CUBE_VERTEX 2, 2
-        lea     rcx, [tri]
-        mov     rdx, rsi
-        mov     r8d, r15d
-        call    raster_triangle
-        CUBE_VERTEX 1, 2
-        CUBE_VERTEX 2, 3
-        lea     rcx, [tri]
-        mov     rdx, rsi
-        mov     r8d, r15d
-        call    raster_triangle
-        inc     r14d
-        cmp     r14d, 6
-        jb      .face
-        add     rsp, 32
-        pop     r15
-        pop     r14
-        pop     r13
-        pop     r12
-        pop     rdi
-        pop     rsi
-        pop     rbx
-        ret
-
-; draw_ground() : damier de TILE_COUNT² cases de 2 × 2 au niveau y = 0, centré sur l'origine.
-draw_ground:
-        push    rbx
-        push    rsi
-        push    rdi
-        push    r12
-        push    r13
-        push    r14
-        push    r15
-        sub     rsp, 48
-        ; sommets de la grille dans l'espace de projection
-        xor     r13d, r13d                      ; gz
-        lea     rbx, [ground_clip]
-.vrow:
-        xor     r12d, r12d                      ; gx
-.vcol:
-        cvtsi2ss xmm0, r12d
-        mulss   xmm0, [tile_size]
-        addss   xmm0, [ground_min]
-        movss   [point + 0], xmm0
-        mov     dword [point + 4], 0
-        cvtsi2ss xmm0, r13d
-        mulss   xmm0, [tile_size]
-        addss   xmm0, [ground_min]
-        movss   [point + 8], xmm0
-        mov     dword [point + 12], 0x3F800000  ; w = 1
-        mov     rcx, rbx
-        lea     rdx, [m_vp]
-        lea     r8, [point]
-        call    mat4_mul_vec4
-        add     rbx, 16
-        inc     r12d
-        cmp     r12d, TILE_VERTS
-        jb      .vcol
-        inc     r13d
-        cmp     r13d, TILE_VERTS
-        jb      .vrow
-
-        ; cases : a = (gx, gz), b = (gx, gz+1), c = (gx+1, gz+1), d = (gx+1, gz) — sens direct vu d'en haut
-        mov     ecx, TEX_GRASS_TOP
-        call    tex_address
-        mov     rsi, rax
-        xor     r13d, r13d
-.trow:
-        xor     r12d, r12d
-.tcol:
-        GROUND_VERTEX 0, r12d, r13d             ; a
-        lea     eax, [r13 + 1]
-        GROUND_VERTEX 1, r12d, eax              ; b
-        lea     eax, [r12 + 1]
-        lea     edx, [r13 + 1]
-        GROUND_VERTEX 2, eax, edx               ; c
-        lea     rcx, [tri]
-        mov     rdx, rsi
-        mov     r8d, GROUND_SHADE
-        call    raster_triangle
-        lea     eax, [r12 + 1]
-        lea     edx, [r13 + 1]
-        GROUND_VERTEX 1, eax, edx               ; c
-        lea     eax, [r12 + 1]
-        GROUND_VERTEX 2, eax, r13d              ; d
-        lea     rcx, [tri]
-        mov     rdx, rsi
-        mov     r8d, GROUND_SHADE
-        call    raster_triangle
-        inc     r12d
-        cmp     r12d, TILE_COUNT
-        jb      .tcol
-        inc     r13d
-        cmp     r13d, TILE_COUNT
-        jb      .trow
-        add     rsp, 48
-        pop     r15
-        pop     r14
-        pop     r13
-        pop     r12
-        pop     rdi
-        pop     rsi
-        pop     rbx
-        ret
-
 ; hud_print(ecx = x, edx = y, r8 = chaîne, r9d = taille) : texte blanc avec ombre, sur la surface r12.
 hud_print:
         push    rbx
@@ -811,97 +510,7 @@ m_view:                 times 16 dd 0
 m_vp:                   times 16 dd 0
 m_a:                    times 16 dd 0
 m_b:                    times 16 dd 0
-m_model:                times 16 dd 0
-m_mvp:                  times 16 dd 0
-normal_world:           times 4 dd 0
-point:                  times 4 dd 0
-light_dir:              dd 0.4240, 0.8480, 0.3180, 0.0   ; (0.4, 0.8, 0.3) normalisé
-        align   16
 sign_bit:               dd 0x80000000, 0, 0, 0          ; (xorps : 16 octets alignés)
-
-; Cube unité : coin i = (bit 0 → x, bit 1 → y, bit 2 → z), −0.5 ou +0.5, w = 1
-cube_corners:
-%assign i 0
-%rep 8
-  %if i & 1
-        dd 0.5
-  %else
-        dd -0.5
-  %endif
-  %if i & 2
-        dd 0.5
-  %else
-        dd -0.5
-  %endif
-  %if i & 4
-        dd 0.5
-  %else
-        dd -0.5
-  %endif
-        dd 1.0
-  %assign i i+1
-%endrep
-cube_normals:           dd 1.0, 0.0, 0.0, 0.0,   -1.0, 0.0, 0.0, 0.0
-                        dd 0.0, 1.0, 0.0, 0.0,   0.0, -1.0, 0.0, 0.0
-                        dd 0.0, 0.0, 1.0, 0.0,   0.0, 0.0, -1.0, 0.0
-; Faces (+X, −X, +Y, −Y, +Z, −Z) : coins dans le sens direct vus de l'extérieur
-cube_faces:             db 1, 3, 7, 5,  0, 4, 6, 2,  2, 6, 7, 3,  0, 1, 5, 4,  4, 5, 7, 6,  0, 2, 3, 1
-; Texture de chaque face parmi celles du bloc : 0 dessus, 1 côtés, 2 dessous
-face_slot:              db 1, 1, 0, 2, 1, 1
-; Coordonnées de texture (u, v) des coins de chaque face, dans l'ordre de cube_faces. Faces latérales :
-; v = 0 en haut, u vers la droite vu de l'extérieur ; légèrement en retrait des bords (0.02) pour
-; qu'un arrondi ne prenne jamais la colonne d'en face de la texture.
-%define T0 0.02
-%define T1 15.98
-        align   16
-face_uv:                dd T1,T1, T1,T0, T0,T0, T0,T1       ; +X
-                        dd T0,T1, T1,T1, T1,T0, T0,T0       ; −X
-                        dd T0,T0, T0,T1, T1,T1, T1,T0       ; +Y
-                        dd T0,T0, T1,T0, T1,T1, T0,T1       ; −Y
-                        dd T0,T1, T1,T1, T1,T0, T0,T0       ; +Z
-                        dd T1,T1, T1,T0, T0,T0, T0,T1       ; −Z
-; Textures de chaque bloc : dessus, côtés, dessous (et un octet de remplissage)
-block_textures:         db TEX_GRASS_TOP, TEX_GRASS_SIDE, TEX_DIRT, 0        ; B_GRASS
-                        db TEX_DIRT, TEX_DIRT, TEX_DIRT, 0                   ; B_DIRT
-                        db TEX_STONE, TEX_STONE, TEX_STONE, 0                ; B_STONE
-                        db TEX_SAND, TEX_SAND, TEX_SAND, 0                   ; B_SAND
-                        db TEX_LOG_TOP, TEX_LOG_SIDE, TEX_LOG_TOP, 0         ; B_LOG
-                        db TEX_LEAVES, TEX_LEAVES, TEX_LEAVES, 0             ; B_LEAVES
-                        db TEX_PLANKS, TEX_PLANKS, TEX_PLANKS, 0             ; B_PLANKS
-                        db TEX_COBBLE, TEX_COBBLE, TEX_COBBLE, 0             ; B_COBBLE
-                        db TEX_BRICK, TEX_BRICK, TEX_BRICK, 0                ; B_BRICK
-                        db TEX_WATER, TEX_WATER, TEX_WATER, 0                ; B_WATER
-; Décor : x, y, z, bloc ; terminé par SCENERY_END
-scenery:
-        db -8, 0, -6, B_LOG,  -8, 1, -6, B_LOG,  -8, 2, -6, B_LOG,  -8, 3, -6, B_LOG       ; arbre
-%assign lz -7
-%rep 3
-  %assign lx -9
-  %rep 3
-    %if !(lx == -8 && lz == -6)
-        db lx, 3, lz, B_LEAVES
-    %endif
-        db lx, 4, lz, B_LEAVES
-    %assign lx lx+1
-  %endrep
-  %assign lz lz+1
-%endrep
-        db -8, 5, -6, B_LEAVES,  -9, 5, -6, B_LEAVES,  -7, 5, -6, B_LEAVES
-        db -8, 5, -7, B_LEAVES,  -8, 5, -5, B_LEAVES
-        db 4, 0, -9, B_BRICK,  5, 0, -9, B_BRICK,  6, 0, -9, B_BRICK                       ; mur
-        db 4, 1, -9, B_BRICK,  5, 1, -9, B_BRICK,  6, 1, -9, B_BRICK
-        db 6, 0, 5, B_WATER,  7, 0, 5, B_WATER,  8, 0, 5, B_WATER                         ; bassin
-        db 6, 0, 6, B_WATER,  7, 0, 6, B_WATER,  8, 0, 6, B_WATER
-        db 5, 0, 5, B_SAND,  5, 0, 6, B_SAND
-        db -7, 0, 6, B_STONE,  -6, 0, 6, B_COBBLE,  -6, 1, 6, B_COBBLE                    ; marches
-        db -5, 0, 6, B_PLANKS,  -5, 1, 6, B_PLANKS,  -5, 2, 6, B_PLANKS
-        db SCENERY_END
-        align   16
-        align   16
-cube_clip:              times 8 * 4 dd 0
-tri:                    times 3 * CV_SIZE db 0
-ground_clip:            times TILE_VERTS * TILE_VERTS * 4 dd 0
-
 
 ; Caméra et temps : cam_x … game_time se suivent (sauvegarde)
 cam_x:                  dd 0.0
@@ -913,37 +522,20 @@ game_time:              dd 0.0
 dt:                     dd 0.0
 yaw_sin:                dd 0.0
 yaw_cos:                dd 0.0
-ring_x:                 dd 0.0
-ring_z:                 dd 0.0
 
 ; Réglages
-cam_start:              dd 0.0, 2.5, 8.0
-pitch_start:            dd -0.18
+spawn_xz:               dd 64.5                 ; centre du monde (WORLD_X / 2 + 0.5)
+pitch_start:            dd -0.35
 proj_f:                 dd 1.4281480            ; 1 / tan(35°) : champ vertical de 70°
 aspect:                 dd 1.7777778            ; 640 / 360
 micro:                  dd 0.000001
 turn_speed:             dd 1.8                  ; radians par seconde
 mouse_sens:             dd 0.004                ; radians par 1/8 mm
-move_speed:             dd 4.0                  ; blocs par seconde
+move_speed:             dd 8.0                  ; blocs par seconde
 pitch_min:              dd -1.5
 pitch_max:              dd 1.5
 save_min:               dd -100000.0
 save_max:               dd 100000.0
-ambient:                dd 0.35
-diffuse:                dd 0.65
-f256:                   dd 256.0
-center_size:            dd 1.6
-center_height:          dd 1.5
-center_tilt_speed:      dd 0.7
-quarter_pi:             dd 0.78539816
-ring_speed:             dd 0.25
-ring_spin:              dd 1.3
-ring_radius:            dd 6.0
-ring_height:            dd 0.5
-tile_size:              dd 2.0
-ground_uv:              dd 32.0                 ; pixels de texture par case (2 blocs × 16)
-half:                   dd 0.5
-ground_min:             dd -16.0
 
 show_debug:             db 0
 paused:                 db 0
@@ -959,6 +551,12 @@ str_tris:               db 10, "Triangles : ", 0
 str_tris_drawn:         db " dessines, ", 0
 str_tris_culled:        db " elimines, ", 0
 str_tris_clipped:       db " decoupes", 0
+str_chunks:             db 10, "Monde : ", 0
+str_chunks_total:       db " troncons dessines sur 256", 0
+str_quads:              db 10, "Faces : ", 0
+str_quads_total:        db " dessinees sur ", 0
+str_quads_faces:        db " (", 0
+str_quads_end:          db " avant fusion)", 0
 str_camera:             db 10, "Camera : x ", 0
 str_y:                  db ", y ", 0
 str_z:                  db ", z ", 0

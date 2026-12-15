@@ -13,7 +13,7 @@ GAME_SRCS := $(shell find src -name '*.asm' -o -name '*.inc')
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all run image clean deps qemu-deps qemu qemu-test
+.PHONY: all run profile image clean deps qemu-deps qemu qemu-test
 
 all: $(EFI) $(ESP)/EFI/BOOT/BOOTX64.EFI $(HOST)
 
@@ -57,6 +57,10 @@ $(HOST): $(BUILD)/host.o
 
 run: all
 	./$(HOST) $(EFI)
+
+# Profil : où le jeu passe son temps sur le banc d'essai, par fonction (outil sample de macOS).
+profile: all
+	/usr/bin/python3 -I tools/profile-host.py
 
 # Image disque brute (MBR + partition FAT32) contenant EFI/BOOT/BOOTX64.EFI.
 image: $(ESP)/EFI/BOOT/BOOTX64.EFI
