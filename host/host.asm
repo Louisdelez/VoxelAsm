@@ -10,7 +10,7 @@
 ; passe par MSABI_ENTER / MSABI_LEAVE, qui sauvegardent ce que Microsoft exige de préserver
 ; (rsi, rdi, xmm6–xmm15) et que System V ne préserve pas.
 ;
-; L'écran est mis à jour quand le jeu appelle Stall ou ReadKeyStroke (au plus ~60 fois par seconde).
+; L'écran est mis à jour quand le jeu appelle ReadKeyStroke (au plus ~60 fois par seconde).
 
         bits 64
         default rel
@@ -742,26 +742,13 @@ conin_read_key_stroke:
         mov     rax, EFI_NOT_READY
         MSABI_LEAVE
 
-; EFI_STATUS Stall(UINTN Microsecondes) : la durée inclut le temps passé à traiter la fenêtre,
-; comme sur une vraie machine où Stall dure exactement ce qu'on demande.
+; EFI_STATUS Stall(UINTN Microsecondes) : simple attente, d'une durée exacte comme sur une vraie machine
+; (le jeu s'en sert pour étalonner son horloge). La fenêtre est traitée par ReadKeyStroke, que le jeu
+; appelle à chaque image.
 bs_stall:
         MSABI_ENTER
-        mov     rbx, rcx
-        mov     edi, 4                          ; CLOCK_MONOTONIC_RAW
-        call    _clock_gettime_nsec_np
-        mov     r12, rax
-        call    host_pump
-        mov     edi, 4
-        call    _clock_gettime_nsec_np
-        sub     rax, r12
-        xor     edx, edx
-        mov     ecx, 1000
-        div     rcx                             ; µs déjà écoulées
-        sub     rbx, rax
-        jbe     .done
-        mov     rdi, rbx
+        mov     rdi, rcx
         call    _usleep
-.done:
         xor     eax, eax
         MSABI_LEAVE
 

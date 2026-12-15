@@ -45,10 +45,18 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - ✅ Contrôle à chaque construction (`tools/check-pic.py`) : aucune adresse absolue dans l'image.
 - Plus tard : clavier USB lu directement (état exact des touches), souris absolue (écrans tactiles).
 
-### Phase 3 — Rendu logiciel ⬜
-- Maths 3D en SSE : vecteurs, matrices 4×4, projection perspective.
-- Rasterisation de triangles en virgule fixe, tampon de profondeur, découpage (clipping).
-- Résultat : un cube 3D qui tourne.
+### Phase 3 — Rendu logiciel ✅ (vérifiée dans QEMU/OVMF)
+- ✅ Maths 3D en SSE (`src/game/math3d.asm`) : matrices 4×4 (rangées par colonnes), produit,
+  matrice × vecteur, translation, échelle, rotations X/Y/Z, projection perspective ; sinus/cosinus par le x87.
+- ✅ Rasterisation (`src/game/raster.asm`) : découpage des triangles contre le plan proche et les bords
+  de l'écran (Sutherland–Hodgman, en coordonnées homogènes), élimination des faces arrière, remplissage
+  par fonctions d'arête en virgule fixe 28.4 avec règle « haut-gauche », tampon de profondeur en 1/w.
+- ✅ Scène d'essai (`src/game/game.asm`) : sol en damier, cube aux faces colorées qui tourne, anneau de
+  cubes en orbite, éclairage directionnel par face ; caméra libre (clavier, flèches, souris) ;
+  compteurs de triangles dessinés / éliminés / découpés (F3).
+- ✅ Sauvegarde v2 : position et orientation de la caméra (valeurs absurdes ou non finies refusées).
+- ✅ `make qemu-test` : avance jusqu'au cube, tourne, redémarre et retrouve la même vue.
+- Mesure : ~650 triangles soumis par image à 60 images/s dans QEMU (un seul cœur, sans accélération).
 
 ### Phase 4 — Caméra et textures ⬜
 - Caméra à la première personne, déplacement au clavier.

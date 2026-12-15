@@ -18,7 +18,8 @@ out = subprocess.run(["xcrun", "llvm-objdump", "-d", "--no-show-raw-insn",
                      check=True, capture_output=True, text=True).stdout
 bad = []
 for line in out.splitlines():
-    for operand in re.findall(r"\[([^\]]*)\]", line):
+    code = line.split("#", 1)[0]                     # sans le commentaire ajouté par objdump
+    for operand in re.findall(r"\[([^\]]*)\]", code):
         terms = [t.strip() for t in re.split(r"[+-]", operand)]
         has_base = any(re.fullmatch(r"[a-z][a-z0-9]*", t) for t in terms)  # registre seul, sans « * »
         if not has_base:

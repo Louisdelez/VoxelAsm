@@ -1,0 +1,605 @@
+; raster.asm — rasterisation de triangles avec tampon de profondeur (rendu logiciel).
+;
+;   eax = raster_init()                          alloue le tampon de profondeur ; 1 = réussi
+;   raster_begin(rcx = surface VIEW_W × VIEW_H)  vise cette surface, vide la profondeur et les compteurs
+;   raster_triangle(rcx = 3 sommets, edx = couleur 0x00RRGGBB)
+;
+; Sommets « de découpage » (CV_SIZE octets) : position après projection (x, y, z, w), puis attributs
+; (u, v, s) interpolés au découpage, réservés aux textures de la phase 4.
+;
+; Étapes d'un triangle :
+;  1. Découpage dans l'espace de projection contre 5 plans : w ≥ NEAR_W (plan proche), −w ≤ x ≤ w,
+;     −w ≤ y ≤ w (bords de l'écran). Triangle entièrement d'un côté d'un plan : rejeté ; entièrement
+;     à l'intérieur : gardé tel quel ; sinon polygone découpé (Sutherland–Hodgman, ≤ 8 sommets).
+;  2. Projection : x/w, y/w → pixels en virgule fixe 28.4 (1/16 de pixel) ; 1/w gardé pour la profondeur.
+;  3. Chaque triangle de l'éventail : faces arrière éliminées (sens horaire à l'écran = face avant),
+;     puis remplissage par fonctions d'arête, échantillon au centre des pixels, règle « haut-gauche »
+;     (un pixel sur une arête partagée n'est dessiné qu'une fois).
+;  4. Profondeur : 1/w, linéaire à l'écran ; plus grand = plus proche ; tampon vidé à 0.
+;
+; Compteurs (pour l'affichage de mise au point) : raster_drawn, raster_culled, raster_clipped.
+
+%define CV_X            0
+%define CV_Y            4
+%define CV_Z            8
+%define CV_W            12
+%define CV_U            16
+%define CV_V            20
+%define CV_S            24
+%define CV_SIZE         32
+%define CLIP_PLANES     5
+%define POLY_MAX        9               ; 3 sommets + 1 par plan, et une marge
+
+%ifdef PART_CODE                                ; macros : définies une seule fois
+; EDGE_SETUP a, b, nom : fonction d'arête E(P) = dx·(Py − Ya) − dy·(Px − Xa) + biais, évaluée au centre
+; du premier pixel du rectangle ; pas par pixel (nom_dx = −16·dy) et par ligne (nom_dy = 16·dx).
+; Règle haut-gauche : arête gauche (dy < 0) ou haute (dy = 0, dx > 0) → biais 0, sinon −1.
+%macro EDGE_SETUP 3
+        mov     eax, [tri_x%2]
+        sub     eax, [tri_x%1]                  ; dx
+        mov     ecx, [tri_y%2]
+        sub     ecx, [tri_y%1]                  ; dy
+        xor     r12d, r12d                      ; biais
+        test    ecx, ecx
+        js      %%top_left
+        jnz     %%not_top_left
+        test    eax, eax
+        jg      %%top_left
+%%not_top_left:
+        mov     r12d, -1
+%%top_left:
+        mov     edx, ecx
+        imul    edx, edx, -16
+        mov     [%{3}_dx], edx
+        mov     edx, eax
+        shl     edx, 4
+        mov     [%{3}_dy], edx
+        mov     edx, [box_y0]
+        shl     edx, 4
+        add     edx, 8
+        sub     edx, [tri_y%1]                  ; Py − Ya
+        movsxd  rdx, edx
+        movsxd  rax, eax
+        imul    rax, rdx                        ; dx·(Py − Ya)
+        mov     edx, [box_x0]
+        shl     edx, 4
+        add     edx, 8
+        sub     edx, [tri_x%1]                  ; Px − Xa
+        movsxd  rdx, edx
+        movsxd  rcx, ecx
+        imul    rcx, rdx                        ; dy·(Px − Xa)
+        sub     rax, rcx
+        movsxd  r12, r12d
+        add     rax, r12
+        mov     [%{3}_row], eax
+%endmacro
+
+; PLANE_FROM a, b, c, sortie : sortie = (a·iw0 + b·iw1 + c·iw2) × xmm4 (a, b, c entiers 32 bits)
+%macro PLANE_FROM 4
+        cvtsi2ss xmm0, dword [%1]
+        mulss   xmm0, [tri_iw0]
+        cvtsi2ss xmm1, dword [%2]
+        mulss   xmm1, [tri_iw1]
+        addss   xmm0, xmm1
+        cvtsi2ss xmm1, dword [%3]
+        mulss   xmm1, [tri_iw2]
+        addss   xmm0, xmm1
+        mulss   xmm0, xmm4
+        movss   [%4], xmm0
+%endmacro
+
+%endif
+
+%ifdef PART_CODE
+
+raster_init:
+        sub     rsp, 40
+        mov     ecx, VIEW_W * VIEW_H * 4
+        call    platform_alloc
+        mov     [raster_depth], rax
+        test    rax, rax
+        setnz   al
+        movzx   eax, al
+        add     rsp, 40
+        ret
+
+raster_begin:
+        push    rdi
+        mov     [raster_surface], rcx
+        mov     rdi, [raster_depth]
+        mov     ecx, VIEW_W * VIEW_H
+        xor     eax, eax                        ; 0.0 = infiniment loin
+        rep     stosd
+        mov     [raster_drawn], eax
+        mov     [raster_culled], eax
+        mov     [raster_clipped], eax
+        pop     rdi
+        ret
+
+; xmm0 = clip_distance(rsi = sommet, edx = plan) : ≥ 0 du bon côté du plan.
+clip_distance:
+        movss   xmm0, [rsi + CV_W]
+        cmp     edx, 1
+        jb      .near
+        je      .right
+        cmp     edx, 3
+        jb      .left
+        je      .top
+        addss   xmm0, [rsi + CV_Y]              ; 4 : y ≥ −w
+        ret
+.near:
+        subss   xmm0, [near_w]                  ; 0 : w ≥ NEAR_W
+        ret
+.right:
+        subss   xmm0, [rsi + CV_X]              ; 1 : x ≤ w
+        ret
+.left:
+        addss   xmm0, [rsi + CV_X]              ; 2 : x ≥ −w
+        ret
+.top:
+        subss   xmm0, [rsi + CV_Y]              ; 3 : y ≤ w
+        ret
+
+; eax = outcode(rsi = sommet) : bit p = 1 si le sommet est du mauvais côté du plan p.
+outcode:
+        push    rbx
+        xor     ebx, ebx
+        xor     edx, edx
+.plane:
+        call    clip_distance
+        xorps   xmm1, xmm1
+        comiss  xmm0, xmm1
+        jae     .inside
+        bts     ebx, edx
+.inside:
+        inc     edx
+        cmp     edx, CLIP_PLANES
+        jb      .plane
+        mov     eax, ebx
+        pop     rbx
+        ret
+
+; eax = clip_polygon(rsi = entrée, ecx = nombre, rdi = sortie, edx = plan) : nombre de sommets gardés.
+clip_polygon:
+        push    rbx
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        mov     r12, rsi                        ; entrée
+        mov     r13d, ecx                       ; nombre
+        mov     r14d, edx                       ; plan
+        xor     r15d, r15d                      ; sommets écrits
+        xor     ebx, ebx                        ; sommet courant
+.vertex:
+        cmp     ebx, r13d
+        jae     .done
+        mov     eax, ebx
+        shl     eax, 5                          ; × CV_SIZE
+        lea     rsi, [r12 + rax]                ; courant
+        mov     edx, r14d
+        call    clip_distance
+        movss   xmm3, xmm0                      ; distance du courant
+        lea     eax, [ebx + 1]
+        cmp     eax, r13d
+        jb      .next_ok
+        xor     eax, eax
+.next_ok:
+        shl     eax, 5
+        lea     r8, [r12 + rax]                 ; suivant
+        push    rsi
+        mov     rsi, r8
+        mov     edx, r14d
+        call    clip_distance                   ; xmm0 = distance du suivant
+        pop     rsi
+        xorps   xmm2, xmm2
+        comiss  xmm3, xmm2
+        jb      .cur_out
+        ; courant dedans : il est gardé
+        movups  xmm4, [rsi]
+        movups  [rdi], xmm4
+        movups  xmm4, [rsi + 16]
+        movups  [rdi + 16], xmm4
+        add     rdi, CV_SIZE
+        inc     r15d
+        comiss  xmm0, xmm2
+        jae     .advance                        ; suivant dedans aussi : pas d'intersection
+        jmp     .cross
+.cur_out:
+        comiss  xmm0, xmm2
+        jb      .advance                        ; les deux dehors
+.cross:
+        ; t = d_courant / (d_courant − d_suivant) ; nouveau = courant + t × (suivant − courant)
+        movss   xmm1, xmm3
+        subss   xmm1, xmm0
+        movss   xmm5, xmm3
+        divss   xmm5, xmm1
+        shufps  xmm5, xmm5, 0
+        movups  xmm1, [rsi]
+        movups  xmm4, [r8]
+        subps   xmm4, xmm1
+        mulps   xmm4, xmm5
+        addps   xmm4, xmm1
+        movups  [rdi], xmm4
+        movups  xmm1, [rsi + 16]
+        movups  xmm4, [r8 + 16]
+        subps   xmm4, xmm1
+        mulps   xmm4, xmm5
+        addps   xmm4, xmm1
+        movups  [rdi + 16], xmm4
+        add     rdi, CV_SIZE
+        inc     r15d
+.advance:
+        inc     ebx
+        jmp     .vertex
+.done:
+        mov     eax, r15d
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rbx
+        ret
+
+raster_triangle:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        mov     r12, rcx
+        mov     [raster_color], edx
+
+        ; Codes de sortie des trois sommets
+        mov     rsi, r12
+        call    outcode
+        mov     r13d, eax                       ; ET des codes
+        mov     r14d, eax                       ; OU des codes
+        lea     rsi, [r12 + CV_SIZE]
+        call    outcode
+        and     r13d, eax
+        or      r14d, eax
+        lea     rsi, [r12 + 2*CV_SIZE]
+        call    outcode
+        and     r13d, eax
+        or      r14d, eax
+        test    r13d, r13d
+        jnz     .rejected                       ; tout le triangle hors d'un même plan
+
+        ; Polygone de départ : les 3 sommets
+        mov     rsi, r12
+        lea     rdi, [poly_a]
+        mov     ecx, 3 * CV_SIZE / 8
+        rep     movsq
+        mov     ebx, 3                          ; nombre de sommets
+        test    r14d, r14d
+        jz      .project
+        inc     dword [raster_clipped]
+        lea     rsi, [poly_a]
+        lea     rdi, [poly_b]
+        xor     edx, edx                        ; plan
+.clip:
+        bt      r14d, edx
+        jnc     .next_plane
+        push    rsi
+        push    rdi
+        push    rdx
+        mov     ecx, ebx
+        call    clip_polygon
+        pop     rdx
+        pop     rdi
+        pop     rsi
+        mov     ebx, eax
+        xchg    rsi, rdi                        ; la sortie devient l'entrée
+        cmp     ebx, 3
+        jb      .done
+.next_plane:
+        inc     edx
+        cmp     edx, CLIP_PLANES
+        jb      .clip
+        jmp     .project_from_rsi
+.project:
+        lea     rsi, [poly_a]
+.project_from_rsi:
+        ; Projection : sommets → pixels 28.4 et 1/w
+        xor     ecx, ecx
+        lea     r8, [screen_x]
+        lea     r9, [screen_y]
+        lea     r10, [screen_iw]
+.vertex:
+        mov     eax, ecx
+        shl     eax, 5
+        movss   xmm0, [one]
+        divss   xmm0, [rsi + rax + CV_W]        ; 1/w
+        movss   [r10 + rcx*4], xmm0
+        movss   xmm1, [rsi + rax + CV_X]
+        mulss   xmm1, xmm0                      ; x/w dans [−1, 1]
+        mulss   xmm1, [half_w16]
+        addss   xmm1, [half_w16]
+        cvtss2si edx, xmm1
+        mov     [r8 + rcx*4], edx
+        movss   xmm1, [rsi + rax + CV_Y]
+        mulss   xmm1, xmm0
+        movss   xmm2, [half_h16]
+        mulss   xmm1, xmm2
+        subss   xmm2, xmm1                      ; (1 − y/w) × hauteur/2 : y vers le bas
+        cvtss2si edx, xmm2
+        mov     [r9 + rcx*4], edx
+        inc     ecx
+        cmp     ecx, ebx
+        jb      .vertex
+        ; Éventail : (0, i, i+1)
+        mov     r13d, 1
+.fan:
+        lea     eax, [r13d + 1]
+        cmp     eax, ebx
+        jae     .done
+        xor     ecx, ecx
+        mov     edx, r13d
+        mov     r8d, eax
+        call    raster_screen_triangle
+        inc     r13d
+        jmp     .fan
+.rejected:
+        inc     dword [raster_culled]
+.done:
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; raster_screen_triangle(ecx, edx, r8d = indices dans screen_x/screen_y/screen_iw)
+raster_screen_triangle:
+        push    rbx
+        push    rbp
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        lea     rax, [screen_x]
+        lea     r9, [screen_y]
+        lea     r10, [screen_iw]
+        mov     r11d, [rax + rcx*4]
+        mov     [tri_x0], r11d
+        mov     r11d, [r9 + rcx*4]
+        mov     [tri_y0], r11d
+        mov     r11d, [r10 + rcx*4]
+        mov     [tri_iw0], r11d
+        mov     r11d, [rax + rdx*4]
+        mov     [tri_x1], r11d
+        mov     r11d, [r9 + rdx*4]
+        mov     [tri_y1], r11d
+        mov     r11d, [r10 + rdx*4]
+        mov     [tri_iw1], r11d
+        mov     r11d, [rax + r8*4]
+        mov     [tri_x2], r11d
+        mov     r11d, [r9 + r8*4]
+        mov     [tri_y2], r11d
+        mov     r11d, [r10 + r8*4]
+        mov     [tri_iw2], r11d
+
+        ; Aire ×2 = (x1−x0)(y2−y0) − (x2−x0)(y1−y0). Face avant : aire < 0 (sens horaire à l'écran,
+        ; y vers le bas) ; on échange alors les sommets 1 et 2 pour travailler avec une aire positive.
+        movsxd  rax, dword [tri_x1]
+        movsxd  rdx, dword [tri_x0]
+        sub     rax, rdx                        ; x1 − x0
+        movsxd  rcx, dword [tri_y2]
+        movsxd  rdx, dword [tri_y0]
+        sub     rcx, rdx                        ; y2 − y0
+        imul    rax, rcx
+        movsxd  rcx, dword [tri_x2]
+        movsxd  rdx, dword [tri_x0]
+        sub     rcx, rdx                        ; x2 − x0
+        movsxd  rdx, dword [tri_y1]
+        movsxd  r9, dword [tri_y0]
+        sub     rdx, r9                         ; y1 − y0
+        imul    rcx, rdx
+        sub     rax, rcx
+        jns     .culled                         ; aire ≥ 0 : face arrière ou triangle plat
+        neg     rax
+        mov     [tri_area], rax
+        mov     ecx, [tri_x1]                   ; échange des sommets 1 et 2
+        xchg    ecx, [tri_x2]
+        mov     [tri_x1], ecx
+        mov     ecx, [tri_y1]
+        xchg    ecx, [tri_y2]
+        mov     [tri_y1], ecx
+        mov     ecx, [tri_iw1]
+        xchg    ecx, [tri_iw2]
+        mov     [tri_iw1], ecx
+
+        ; Rectangle englobant, en pixels dont le centre (16·p + 8) est dans le triangle
+        mov     eax, [tri_x0]
+        mov     ecx, [tri_x1]
+        mov     edx, [tri_x2]
+        mov     r8d, eax
+        cmp     ecx, r8d
+        cmovl   r8d, ecx
+        cmp     edx, r8d
+        cmovl   r8d, edx                        ; x min
+        mov     r9d, eax
+        cmp     ecx, r9d
+        cmovg   r9d, ecx
+        cmp     edx, r9d
+        cmovg   r9d, edx                        ; x max
+        add     r8d, 7
+        sar     r8d, 4
+        sub     r9d, 8
+        sar     r9d, 4
+        mov     eax, [tri_y0]
+        mov     ecx, [tri_y1]
+        mov     edx, [tri_y2]
+        mov     r10d, eax
+        cmp     ecx, r10d
+        cmovl   r10d, ecx
+        cmp     edx, r10d
+        cmovl   r10d, edx                       ; y min
+        mov     r11d, eax
+        cmp     ecx, r11d
+        cmovg   r11d, ecx
+        cmp     edx, r11d
+        cmovg   r11d, edx                       ; y max
+        add     r10d, 7
+        sar     r10d, 4
+        sub     r11d, 8
+        sar     r11d, 4
+        xor     eax, eax
+        cmp     r8d, eax
+        cmovl   r8d, eax
+        cmp     r10d, eax
+        cmovl   r10d, eax
+        mov     eax, VIEW_W - 1
+        cmp     r9d, eax
+        cmovg   r9d, eax
+        mov     eax, VIEW_H - 1
+        cmp     r11d, eax
+        cmovg   r11d, eax
+        cmp     r8d, r9d
+        jg      .done
+        cmp     r10d, r11d
+        jg      .done
+        mov     [box_x0], r8d
+        mov     [box_x1], r9d
+        mov     [box_y0], r10d
+        mov     [box_y1], r11d
+        inc     dword [raster_drawn]
+
+        ; Arêtes : 12 (opposée au sommet 0), 20 (opposée à 1), 01 (opposée à 2)
+        EDGE_SETUP 1, 2, e12
+        EDGE_SETUP 2, 0, e20
+        EDGE_SETUP 0, 1, e01
+
+        ; Profondeur 1/w : plan z(x, y) = (e12·iw0 + e20·iw1 + e01·iw2) / aire
+        cvtsi2ss xmm5, qword [tri_area]
+        movss   xmm4, [one]
+        divss   xmm4, xmm5                      ; 1 / aire
+        PLANE_FROM e12_row, e20_row, e01_row, depth_row
+        PLANE_FROM e12_dx, e20_dx, e01_dx, depth_dx
+        PLANE_FROM e12_dy, e20_dy, e01_dy, depth_dy
+
+        ; Parcours des lignes
+        mov     r15d, [box_y0]
+        mov     ebx, [raster_color]
+.row:
+        mov     rax, [raster_surface]
+        mov     edi, [rax + SURF_PITCH]
+        imul    edi, r15d
+        add     edi, [box_x0]
+        shl     rdi, 2
+        add     rdi, [rax + SURF_BASE]          ; pixel
+        mov     esi, r15d
+        imul    esi, esi, VIEW_W
+        add     esi, [box_x0]
+        shl     rsi, 2
+        add     rsi, [raster_depth]             ; profondeur
+        mov     r8d, [e12_row]
+        mov     r9d, [e20_row]
+        mov     r10d, [e01_row]
+        mov     r11d, [e12_dx]
+        mov     r12d, [e20_dx]
+        mov     r13d, [e01_dx]
+        movss   xmm0, [depth_row]
+        movss   xmm1, [depth_dx]
+        mov     ecx, [box_x1]
+        sub     ecx, [box_x0]
+        inc     ecx
+.pixel:
+        mov     eax, r8d
+        or      eax, r9d
+        or      eax, r10d
+        js      .skip                           ; hors du triangle
+        comiss  xmm0, [rsi]
+        jbe     .skip                           ; derrière ce qui est déjà dessiné
+        movss   [rsi], xmm0
+        mov     [rdi], ebx
+.skip:
+        add     r8d, r11d
+        add     r9d, r12d
+        add     r10d, r13d
+        addss   xmm0, xmm1
+        add     rdi, 4
+        add     rsi, 4
+        dec     ecx
+        jnz     .pixel
+        ; ligne suivante
+        mov     eax, [e12_dy]
+        add     [e12_row], eax
+        mov     eax, [e20_dy]
+        add     [e20_row], eax
+        mov     eax, [e01_dy]
+        add     [e01_row], eax
+        movss   xmm0, [depth_row]
+        addss   xmm0, [depth_dy]
+        movss   [depth_row], xmm0
+        inc     r15d
+        cmp     r15d, [box_y1]
+        jbe     .row
+        jmp     .done
+.culled:
+        inc     dword [raster_culled]
+.done:
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbp
+        pop     rbx
+        ret
+
+%endif
+
+%ifdef PART_DATA
+        align   16
+poly_a:                 times POLY_MAX * CV_SIZE db 0
+poly_b:                 times POLY_MAX * CV_SIZE db 0
+screen_x:               times POLY_MAX dd 0
+screen_y:               times POLY_MAX dd 0
+screen_iw:              times POLY_MAX dd 0
+raster_surface:         dq 0
+raster_depth:           dq 0
+tri_area:               dq 0
+raster_color:           dd 0
+raster_drawn:           dd 0
+raster_culled:          dd 0
+raster_clipped:         dd 0
+tri_x0:                 dd 0
+tri_y0:                 dd 0
+tri_iw0:                dd 0
+tri_x1:                 dd 0
+tri_y1:                 dd 0
+tri_iw1:                dd 0
+tri_x2:                 dd 0
+tri_y2:                 dd 0
+tri_iw2:                dd 0
+box_x0:                 dd 0
+box_x1:                 dd 0
+box_y0:                 dd 0
+box_y1:                 dd 0
+e12_row:                dd 0
+e12_dx:                 dd 0
+e12_dy:                 dd 0
+e20_row:                dd 0
+e20_dx:                 dd 0
+e20_dy:                 dd 0
+e01_row:                dd 0
+e01_dx:                 dd 0
+e01_dy:                 dd 0
+depth_row:              dd 0
+depth_dx:               dd 0
+depth_dy:               dd 0
+one:                    dd 1.0
+near_w:                 dd 0.05
+half_w16:               dd 5120.0                ; VIEW_W × 8 (moitié de la largeur, en 1/16 de pixel)
+half_h16:               dd 2880.0                ; VIEW_H × 8
+%if VIEW_W * 8 != 5120 || VIEW_H * 8 != 2880
+  %error "raster.asm : half_w16/half_h16 à mettre à jour avec VIEW_W/VIEW_H"
+%endif
+%endif

@@ -99,6 +99,9 @@ efi_main:
 
         ; --- Partie : nouvelle, ou reprise depuis la sauvegarde ---
         call    game_init
+        lea     rcx, [msg_no_memory]
+        test    eax, eax
+        jz      .fail
         lea     rcx, [path_save]
         lea     rdx, [save_buffer]
         mov     r8d, SAVE_MAX

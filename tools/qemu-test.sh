@@ -1,6 +1,6 @@
 #!/bin/sh
 # Test automatique dans QEMU + OVMF (vrai firmware UEFI), sans fenêtre :
-# démarre build/voxelasm.img, joue au clavier, ouvre le menu pause et redémarre ; vérifie que
+# démarre build/voxelasm.img, déplace la caméra dans la scène 3D, ouvre le menu pause et redémarre ; vérifie que
 # la partie reprend depuis la sauvegarde, puis éteint la machine et vérifie que QEMU s'arrête seul.
 # Résultats dans build/qemu/ : captures ecran-*.png et console.log.
 set -eu
@@ -36,12 +36,14 @@ trap 'kill $QEMU_PID 2>/dev/null || true' EXIT
 
 echo "QEMU démarré (firmware OVMF), attente du démarrage du jeu…"
 sleep "${WAIT_BOOT:-15}"
-capture ecran-jeu
-# Bloc à droite (frappes répétées, comme une touche tenue), puis saut.
-for i in 1 2 3 4 5 6 7 8 9 10 11 12; do monitor "sendkey d"; sleep 0.1; done
-monitor "sendkey spc"
-sleep 0.25
-capture ecran-saut
+capture ecran-scene
+# Avancer vers le cube (frappes répétées, comme une touche tenue), puis tourner à gauche.
+for i in $(seq 1 14); do monitor "sendkey w"; sleep 0.1; done
+sleep 0.8
+capture ecran-avance
+for i in $(seq 1 8); do monitor "sendkey left"; sleep 0.1; done
+sleep 0.8
+capture ecran-tourne
 # (Pas de test de la souris : le firmware OVMF fourni avec QEMU n'a pas de pilote de souris ;
 #  la souris se vérifie sur le banc d'essai et sur une vraie machine.)
 # Pause, puis redémarrage (R) : la partie est sauvegardée.

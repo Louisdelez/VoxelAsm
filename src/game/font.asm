@@ -4,6 +4,7 @@
 ;                   [pile] couleur, [pile] taille)        → renvoie le x après le texte
 ;   rax = str_append(rcx = destination, rdx = source)     → renvoie la fin (le 0 final)
 ;   rax = str_append_u32(rcx = destination, edx = nombre) → idem, nombre écrit en décimal
+;   rax = str_append_i32(rcx = destination, edx = nombre signé)
 ;
 ; La police couvre l'ASCII de l'espace à « Z » ; les minuscules s'affichent en capitales, les autres
 ; caractères en « ? ». Un caractère occupe 6 × 10 pixels × taille ; « \n » passe à la ligne.
@@ -117,6 +118,13 @@ str_append:
         mov     rax, rcx
         ret
 
+str_append_i32:
+        test    edx, edx
+        jns     str_append_u32
+        mov     byte [rcx], '-'
+        inc     rcx
+        neg     edx
+        ; (suite dans str_append_u32)
 str_append_u32:
         mov     r8, rcx
         mov     eax, edx

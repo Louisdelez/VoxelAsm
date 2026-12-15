@@ -29,11 +29,21 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 2)
+## Ce que fait la version actuelle (phase 3)
 
-Messages de démarrage (écran, souris, sauvegarde), puis une scène d'essai : un bloc qu'on déplace
-(flèches ou Q/D, A/D), qui saute (Espace) et qu'un clic place sous le curseur de la souris ; F3 affiche
-ou masque les infos.
+Messages de démarrage (écran, souris, sauvegarde), puis une scène 3D d'essai dessinée par le processeur :
+un sol en damier, un cube coloré qui tourne et un anneau de cubes en orbite. Commandes :
+
+| Touche | Action |
+|---|---|
+| Z/W, S | avancer, reculer |
+| Q/A, D | pas de côté |
+| Flèches ou souris | regarder (tourner, lever/baisser la tête) |
+| Espace, C | monter, descendre |
+| F3 | afficher ou masquer les infos (images/s, triangles, position) |
+
+Le firmware UEFI ne signale pas quand une touche est relâchée : une touche compte comme tenue tant que
+le clavier répète la frappe, d'où un léger temps d'arrêt au relâchement.
 
 **Échap** ouvre le menu pause : **E** éteint la machine, **R** redémarre, **F** revient au firmware,
 Entrée ou Échap reprend. En quittant, la partie est sauvegardée sur la clé dans `VOXELASM/PARTIE.DAT`

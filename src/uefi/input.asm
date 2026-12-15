@@ -290,5 +290,5 @@ scan_map:
 char_map:
         db 'w', KEY_FORWARD, 'z', KEY_FORWARD, 's', KEY_BACK
         db 'a', KEY_STRAFE_LEFT, 'q', KEY_STRAFE_LEFT, 'd', KEY_STRAFE_RIGHT
-        db ' ', KEY_SPACE, CHAR_CARRIAGE_RETURN, KEY_ENTER, 0
+        db 'c', KEY_DESCEND, ' ', KEY_SPACE, CHAR_CARRIAGE_RETURN, KEY_ENTER, 0
 %endif

@@ -28,6 +28,7 @@
 %define KEY_ESC             9
 %define KEY_F3              10
 %define KEY_ENTER           11
+%define KEY_DESCEND         12  ; C
 %define KEY_COUNT           16
 
 ; INPUT : état du clavier et de la souris, rempli par la plateforme à chaque image.

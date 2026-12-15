@@ -12,4 +12,6 @@
 ; Cœur du jeu (indépendant de la plateforme)
 %include "game/draw.asm"
 %include "game/font.asm"
+%include "game/math3d.asm"
+%include "game/raster.asm"
 %include "game/game.asm"
