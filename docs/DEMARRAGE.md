@@ -3,6 +3,11 @@
 Le jeu est un fichier `BOOTX64.EFI`. Le firmware UEFI d'un PC le lance automatiquement s'il le trouve
 à l'emplacement `EFI/BOOT/BOOTX64.EFI` d'une partition FAT32.
 
+## Essayer d'abord en émulation
+
+`make qemu-deps` (une fois), puis `make qemu` : la même image que la clé USB démarre dans QEMU avec
+OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les captures dans `build/qemu/`.
+
 ## Préparer une clé USB (méthode simple, sans effacer autre chose que la clé)
 
 1. `make` — construit `build/esp/EFI/BOOT/BOOTX64.EFI`.

@@ -16,10 +16,11 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Makefile : `BOOTX64.EFI` en sortie brute NASM, image disque FAT32 avec `hdiutil`.
 - Retrait du code macOS/Vulkan et de MoltenVK/glslang.
 
-### Phase 1 — Premier démarrage 🚧 (reste : test sur vraie machine)
+### Phase 1 — Premier démarrage ✅ (démarre dans QEMU + OVMF ; test sur vraie machine à faire)
 - En-tête PE32+ écrit à la main, point d'entrée `efi_main(ImageHandle, SystemTable)`.
 - Message texte via `ConOut`, puis écran rempli de couleur via le Graphics Output Protocol.
 - Banc d'essai macOS : charge le `.efi`, imite les tables UEFI, affiche le framebuffer dans une fenêtre.
+- Démarrage validé dans QEMU avec le firmware OVMF (`make qemu-test`).
 - Premier test sur vraie machine depuis une clé USB (voir [DEMARRAGE.md](DEMARRAGE.md)).
 
 ### Phase 2 — Couche plateforme ⬜

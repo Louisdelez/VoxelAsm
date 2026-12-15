@@ -1,5 +1,6 @@
 build/
 tools/nasm/
+tools/qemu/
 tools/.deps/
 *.o
 .DS_Store
