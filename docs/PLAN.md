@@ -92,9 +92,17 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Plus tard : remaillage d'un seul tronçon après une modification (phase 9) ; jointures en T entre
   rectangles fusionnés (aucun trou visible pour l'instant).
 
-### Phase 6 — Génération de terrain ⬜
-- Bruit de Perlin/simplex 2D et 3D, graine aléatoire (`rdrand` si disponible, sinon horloge).
-- Relief, couches, plages et eau, grottes, arbres, minerais, biomes simples.
+### Phase 6 — Génération de terrain ✅
+- Bruit de gradient (type Perlin) 3D en SSE, sommes d'octaves (`src/game/noise.asm`) ; le 2D est le 3D en y = 0.
+- Graine aléatoire : `rdrand` si le processeur l'a (CPUID), sinon l'horloge (`rdtsc`) ; gardée dans la
+  sauvegarde (version 3), le monde est régénéré à l'identique quand la partie reprend.
+- Relief : continents (grande échelle) + collines, plus marquées sur les hauteurs ; pentes rocheuses et sommets
+  enneigés ; rivages de sable ou de gravier ; fonds sableux ; eau jusqu'au niveau de la mer.
+- Biomes selon un bruit de température : froid (neige), tempéré (herbe, forêts), chaud (désert de sable).
+- Grottes : galeries là où deux bruits 3D sont tous deux proches de zéro, avec un toit épais sous l'eau.
+- Minerais par amas : sombre (partout), fer (sous y = 36), cristal (sous y = 14). Arbres plus denses en forêt.
+- Nouveaux blocs et textures : neige, gravier, trois minerais. Le joueur apparaît sur la terre ferme la plus
+  proche du centre. Génération : ~0,2 s sur le banc d'essai, ~0,4 s dans QEMU.
 
 ### Phase 7 — Monde infini et performances ⬜
 - Chargement/déchargement des chunks autour du joueur, distance de vue réglable.

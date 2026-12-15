@@ -24,7 +24,13 @@
 %define TEX_COBBLE      9
 %define TEX_BRICK       10
 %define TEX_WATER       11
-%define TEX_COUNT       12
+%define TEX_SNOW        12
+%define TEX_SNOW_SIDE   13
+%define TEX_GRAVEL      14
+%define TEX_COAL        15
+%define TEX_IRON        16
+%define TEX_CRYSTAL     17
+%define TEX_COUNT       18
 
 ; Recette (16 octets)
 %define R_COLOR_A       0               ; u32 couleur principale
@@ -44,6 +50,7 @@
 %define P_CELLS         6               ; pierres A de largeur R_PARAM, joints B, teinte par pierre (R_PARAM2)
 %define P_WAVES         7               ; A, reflets B en tirets
 %define P_BLOTCH        8               ; A par plaques irrégulières de 4 pixels, taches B
+%define P_ORE           9               ; pierre (A) en plaques, amas de minerai B (densité R_PARAM / 256)
 
 %ifdef PART_CODE
 
@@ -155,6 +162,8 @@ tex_pattern:
         je      .waves
         cmp     eax, P_BLOTCH
         je      .blotch
+        cmp     eax, P_ORE
+        je      .ore
         ret                                     ; P_PLAIN
 
 .speckle:
@@ -334,6 +343,37 @@ tex_pattern:
         mov     ecx, [r15 + R_COLOR_B]
         ret
 
+.ore:                                           ; amas sur une grille de 2 × 2 décalée d'une ligne à l'autre
+        mov     edx, r14d
+        mov     eax, r13d
+        shr     eax, 1
+        and     eax, 1
+        add     edx, eax
+        shr     edx, 1
+        and     edx, 7
+        mov     r8d, r13d
+        shr     r8d, 1
+        add     r8d, 300
+        mov     ecx, r12d
+        call    tex_hash
+        mov     ecx, [r15 + R_COLOR_A]
+        mov     edx, 236                        ; pierre un peu plus sombre autour du minerai
+        cmp     al, [r15 + R_PARAM]
+        jae     .stone
+        mov     ecx, [r15 + R_COLOR_B]
+        mov     eax, esi
+        shr     eax, 16
+        and     eax, 63
+        mov     edx, 256
+        sub     edx, eax                        ; reflets variés dans l'amas
+        ret
+.stone:
+        mov     eax, esi
+        shr     eax, 8
+        and     eax, 31
+        sub     edx, eax
+        ret
+
 %endif
 
 %ifdef PART_DATA
@@ -357,5 +397,11 @@ tex_recipes:
         RECIPE  0x91959B, 0x55595F, P_CELLS,      30, 4,  63    ; pavés
         RECIPE  0xA9523E, 0xC9C1B5, P_CELLS,      24, 8,  31    ; briques
         RECIPE  0x3071C6, 0x5C97DF, P_WAVES,      16, 0,  0     ; eau
+        RECIPE  0xF1F5FA, 0xD9E3EE, P_SPECKLE,    18, 70, 0     ; neige (dessus)
+        RECIPE  0x8C613D, 0xF1F5FA, P_GRASS_SIDE, 44, 40, 0     ; neige (côté)
+        RECIPE  0x8D8782, 0x5E5853, P_BLOTCH,     70, 90, 0     ; gravier
+        RECIPE  0x8E9298, 0x2B2B30, P_ORE,        30, 70, 0     ; minerai sombre (charbon)
+        RECIPE  0x8E9298, 0xD09A6C, P_ORE,        30, 60, 0     ; minerai de fer
+        RECIPE  0x8E9298, 0x5FD6EC, P_ORE,        24, 50, 0     ; cristal
 tex_data:               dq 0
 %endif

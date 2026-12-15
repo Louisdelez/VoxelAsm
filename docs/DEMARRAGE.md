@@ -31,12 +31,14 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 5)
+## Ce que fait la version actuelle (phase 6)
 
-Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs de 128 × 64 × 128, dessiné par
-le processeur avec des textures que le jeu dessine lui-même au démarrage : collines d'herbe, plages de sable,
-eau dans les creux, arbres. Le terrain est encore un terrain d'essai, toujours le même (le relief généré au
-hasard arrive en phase 6). On vole librement au-dessus ; il n'y a pas encore de collisions. Commandes :
+Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs de 128 × 64 × 128 généré à partir
+d'une graine tirée au hasard (affichée au démarrage et dans les infos F3) : îles et continents, collines,
+montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est dessiné par le processeur avec des
+textures que le jeu dessine lui-même au démarrage. Une nouvelle partie donne un nouveau monde ; une partie
+reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` sur la clé (ou dans `build/esp/` sur le
+banc d'essai). On vole librement au-dessus ; il n'y a pas encore de collisions. Commandes :
 
 | Touche | Action |
 |---|---|

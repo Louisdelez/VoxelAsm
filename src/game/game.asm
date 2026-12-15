@@ -5,15 +5,18 @@
 ;   game_draw(rcx = surface, rdx = FRAME)
 ;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
 ;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
+;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde (graine de la
+;                           sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
-; Phase 5 : un monde de blocs rangés en tronçons de 16 × 16 × 16 (world.asm), maillés en ne gardant que
-; les faces visibles, fusionnées en rectangles (mesh.asm) ; terrain d'essai. Caméra libre (déplacement au
+; Phase 6 : un monde de blocs généré à partir d'une graine (world.asm, noise.asm), rangé en tronçons de
+; 16 × 16 × 16, maillés en ne gardant que les faces visibles, fusionnées en rectangles (mesh.asm). Caméra libre (déplacement au
 ; clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ; menu pause (Échap).
 ; Unités : 1 = un bloc. Angles en radians.
 
 %define SKY_TOP         0x1B3A6B
 %define SKY_BOTTOM      0x9CCDEB
-%define SPAWN_ABOVE     6               ; hauteur de la caméra au-dessus du sol au départ
+%define SPAWN_ABOVE     10              ; hauteur de la caméra au-dessus du sol au départ
+%define SPAWN_SEARCH    56              ; distance maximale au centre pour trouver la terre ferme
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
@@ -21,12 +24,13 @@
 
 ; Sauvegarde : « VXAS », version, caméra, temps de l'animation.
 %define SAVE_MAGIC      'VXAS'
-%define SAVE_VERSION    2
+%define SAVE_VERSION    3
 %define SV_MAGIC        0               ; u32
 %define SV_VERSION      4               ; u32
 %define SV_FLOATS       8               ; 6 flottants : x, y, z, lacet, tangage, temps
 %define SV_FLOAT_COUNT  6
 %define SV_SHOW_DEBUG   32              ; u8
+%define SV_SEED         36              ; u32 graine du monde
 %define SV_SIZE         40
 
 %ifdef PART_CODE                                ; macros : définies une seule fois
@@ -102,16 +106,6 @@ game_init:
         call    world_init
         test    eax, eax
         jz      .return
-        ; caméra au centre du monde, quelques blocs au-dessus du sol
-        mov     ecx, WORLD_X / 2
-        mov     edx, WORLD_Z / 2
-        call    world_top
-        add     eax, SPAWN_ABOVE
-        cvtsi2ss xmm0, eax
-        movss   [cam_y], xmm0
-        mov     eax, [spawn_xz]
-        mov     [cam_x], eax
-        mov     [cam_z], eax
         mov     dword [cam_yaw], 0
         mov     eax, [pitch_start]
         mov     [cam_pitch], eax
@@ -148,6 +142,8 @@ game_save:
         jb      .float
         mov     al, [show_debug]
         mov     [rdx + SV_SHOW_DEBUG], al
+        mov     eax, [world_seed]
+        mov     [rdx + SV_SEED], eax
         mov     eax, SV_SIZE
         ret
 
@@ -182,11 +178,97 @@ game_load:
         mov     al, [rcx + SV_SHOW_DEBUG]
         and     al, 1
         mov     [show_debug], al
+        mov     eax, [rcx + SV_SEED]
+        mov     [world_seed], eax
         mov     byte [resumed], 1
         mov     eax, 1
         ret
 .reject:
         xor     eax, eax
+        ret
+
+game_start:
+        sub     rsp, 40
+        cmp     byte [resumed], 0
+        jne     .build
+        call    random_seed                     ; nouvelle partie : nouveau monde
+        mov     [world_seed], eax
+.build:
+        mov     ecx, [world_seed]
+        call    world_build
+        cmp     byte [resumed], 0
+        jne     .done
+        call    find_spawn
+.done:
+        mov     eax, [world_seed]
+        add     rsp, 40
+        ret
+
+; find_spawn() : caméra au-dessus de la terre ferme la plus proche du centre (cherchée sur des carrés
+; de plus en plus grands autour du centre), quelques blocs au-dessus du sol.
+find_spawn:
+        push    rbx
+        push    rsi
+        push    rdi
+        sub     rsp, 32
+        xor     ebx, ebx                        ; demi-côté du carré
+.ring:
+        mov     esi, ebx
+        neg     esi                             ; dx
+.ring_x:
+        mov     edi, ebx
+        neg     edi                             ; dz
+.ring_z:
+        ; seulement le pourtour du carré
+        mov     eax, esi
+        cdq
+        xor     eax, edx
+        sub     eax, edx
+        cmp     eax, ebx
+        je      .candidate
+        mov     eax, edi
+        cdq
+        xor     eax, edx
+        sub     eax, edx
+        cmp     eax, ebx
+        jne     .next
+.candidate:
+        lea     ecx, [rsi + WORLD_X / 2]
+        lea     edx, [rdi + WORLD_Z / 2]
+        call    world_top
+        cmp     eax, SEA_LEVEL + 1
+        ja      .found                          ; plus haut que l'eau
+.next:
+        inc     edi
+        cmp     edi, ebx
+        jle     .ring_z
+        inc     esi
+        cmp     esi, ebx
+        jle     .ring_x
+        inc     ebx
+        cmp     ebx, SPAWN_SEARCH
+        jbe     .ring
+        xor     esi, esi                        ; que de l'eau : le centre
+        xor     edi, edi
+        mov     ecx, WORLD_X / 2
+        mov     edx, WORLD_Z / 2
+        call    world_top
+.found:
+        add     eax, SPAWN_ABOVE
+        cvtsi2ss xmm0, eax
+        movss   [cam_y], xmm0
+        lea     eax, [rsi + WORLD_X / 2]
+        cvtsi2ss xmm0, eax
+        addss   xmm0, [half_block]
+        movss   [cam_x], xmm0
+        lea     eax, [rdi + WORLD_Z / 2]
+        cvtsi2ss xmm0, eax
+        addss   xmm0, [half_block]
+        movss   [cam_z], xmm0
+        add     rsp, 32
+        pop     rdi
+        pop     rsi
+        pop     rbx
         ret
 
 ; --- Mise à jour ----------------------------------------------------------------------------
@@ -402,6 +484,15 @@ game_draw:
         APPEND_STR str_tris_culled
         APPEND_U32 [raster_clipped]
         APPEND_STR str_tris_clipped
+        APPEND_STR str_seed
+        APPEND_U32 [world_seed]
+        APPEND_STR str_generated
+        APPEND_U32 [gen_carved]
+        APPEND_STR str_carved
+        APPEND_U32 [gen_ores]
+        APPEND_STR str_ores
+        APPEND_U32 [gen_trees]
+        APPEND_STR str_trees
         APPEND_STR str_chunks
         APPEND_U32 [chunks_drawn]
         APPEND_STR str_chunks_total
@@ -524,7 +615,7 @@ yaw_sin:                dd 0.0
 yaw_cos:                dd 0.0
 
 ; Réglages
-spawn_xz:               dd 64.5                 ; centre du monde (WORLD_X / 2 + 0.5)
+half_block:             dd 0.5
 pitch_start:            dd -0.35
 proj_f:                 dd 1.4281480            ; 1 / tan(35°) : champ vertical de 70°
 aspect:                 dd 1.7777778            ; 640 / 360
@@ -537,6 +628,7 @@ pitch_max:              dd 1.5
 save_min:               dd -100000.0
 save_max:               dd 100000.0
 
+world_seed:             dd 0                    ; graine du monde
 show_debug:             db 0
 paused:                 db 0
 resumed:                db 0                    ; 1 = partie reprise depuis une sauvegarde
@@ -551,7 +643,12 @@ str_tris:               db 10, "Triangles : ", 0
 str_tris_drawn:         db " dessines, ", 0
 str_tris_culled:        db " elimines, ", 0
 str_tris_clipped:       db " decoupes", 0
-str_chunks:             db 10, "Monde : ", 0
+str_seed:               db 10, "Monde : graine ", 0
+str_generated:          db ", ", 0
+str_carved:             db " blocs creuses, ", 0
+str_ores:               db " minerais, ", 0
+str_trees:              db " arbres", 0
+str_chunks:             db 10, "Rendu : ", 0
 str_chunks_total:       db " troncons dessines sur 256", 0
 str_quads:              db 10, "Faces : ", 0
 str_quads_total:        db " dessinees sur ", 0

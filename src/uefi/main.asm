@@ -116,6 +116,28 @@ efi_main:
         lea     rcx, [msg_resumed]
         call    console_print
 .new_game:
+        ; --- Monde : généré depuis sa graine (celle de la sauvegarde, ou une nouvelle) ---
+        lea     rcx, [msg_generating]
+        call    console_print
+        call    time_now_us
+        mov     rbx, rax
+        call    game_start
+        mov     esi, eax                        ; graine
+        lea     rcx, [msg_seed]                 ; « Monde : graine N, genere en M ms »
+        call    console_print
+        mov     ecx, esi
+        call    console_print_u32
+        lea     rcx, [msg_generated]
+        call    console_print
+        call    time_now_us
+        sub     rax, rbx
+        xor     edx, edx
+        mov     ecx, 1000
+        div     rcx
+        mov     ecx, eax
+        call    console_print_u32
+        lea     rcx, [msg_ms]
+        call    console_print
         lea     rcx, [msg_press_esc]
         call    console_print
 
@@ -272,6 +294,10 @@ msg_mouse_end:          WSTR ` peripherique(s) de pointage\r\n`
 msg_fs_yes:             WSTR `Sauvegarde : sur le volume de demarrage\r\n`
 msg_fs_no:              WSTR `Sauvegarde : indisponible\r\n`
 msg_resumed:            WSTR `Partie reprise.\r\n`
+msg_generating:         WSTR `Generation du monde...\r\n`
+msg_seed:               WSTR `Monde : graine `
+msg_generated:          WSTR `, genere en `
+msg_ms:                 WSTR ` ms\r\n`
 msg_press_esc:          WSTR `Echap : pause (eteindre, redemarrer, quitter).\r\n`
 msg_saved:              WSTR `Partie sauvegardee.\r\n`
 msg_save_failed:        WSTR `Partie non sauvegardee.\r\n`
