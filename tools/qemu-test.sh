@@ -62,11 +62,20 @@ capture ecran-avance
 for i in $(seq 1 8); do monitor "sendkey left"; sleep 0.1; done
 sleep 0.8
 capture ecran-tourne
-# Distance de vue + 2 (touche =), puis longue marche : le monde se charge en route (environ 70 blocs).
+# Distance de vue + 2 (touche =), puis longue marche en sautant (W et Espace tenus : frappes alternées) par-dessus
+# les marches du terrain : le monde se charge en route (environ 50 blocs).
 monitor "sendkey equal"; sleep 0.3; monitor "sendkey equal"; sleep 0.3
-for i in $(seq 1 150); do monitor "sendkey w"; sleep 0.06; done
+for i in $(seq 1 100); do monitor "sendkey w"; sleep 0.06; monitor "sendkey spc"; sleep 0.06; done
 sleep 1
 capture ecran-marche
+# Saut (capture en l'air), puis vol (V) et montée (Espace tenu) : la reprise doit retrouver le joueur en vol.
+monitor "sendkey spc"; sleep 0.25
+capture ecran-saut
+sleep 1
+monitor "sendkey v"; sleep 0.3
+for i in $(seq 1 25); do monitor "sendkey spc"; sleep 0.06; done
+sleep 1
+capture ecran-vol
 # (Pas de test de la souris : le firmware OVMF fourni avec QEMU n'a pas de pilote de souris ;
 #  la souris se vérifie sur le banc d'essai et sur une vraie machine.)
 # Pause, puis redémarrage (R) : la partie est sauvegardée.

@@ -29,6 +29,7 @@
 %define KEY_F3              10
 %define KEY_ENTER           11
 %define KEY_DESCEND         12  ; C
+%define KEY_FLY             13  ; V : marche ou vol
 %define KEY_COUNT           16
 
 ; INPUT : état du clavier et de la souris, rempli par la plateforme à chaque image.

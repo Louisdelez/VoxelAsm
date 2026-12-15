@@ -32,7 +32,7 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 7)
+## Ce que fait la version actuelle (phase 8)
 
 Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -41,14 +41,17 @@ montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est d
 textures que le jeu dessine lui-même au démarrage, en se servant de tous les cœurs du processeur
 (16 au plus ; le nombre est affiché au démarrage). Une nouvelle partie donne un nouveau monde ; une partie
 reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` sur la clé (ou dans `build/esp/` sur le
-banc d'essai). On vole librement au-dessus ; il n'y a pas encore de collisions. Commandes :
+banc d'essai). On s'y promène à pied (on saute pour monter d'un bloc, on nage dans l'eau) ou en vol ;
+les blocs arrêtent le joueur dans les deux modes. Commandes :
 
 | Touche | Action |
 |---|---|
 | Z/W, S | avancer, reculer |
 | Q/A, D | pas de côté |
 | Flèches ou souris | regarder (tourner, lever/baisser la tête) |
-| Espace, C | monter, descendre |
+| Espace | à pied : sauter ; dans l'eau : remonter ; en vol : monter |
+| C | en vol : descendre |
+| V | passer de la marche au vol et inversement (gardé dans la sauvegarde) |
 | + (ou =), − | distance de vue : de 2 à 12 tronçons de 16 blocs (6 au départ ; gardée dans la sauvegarde) |
 | F3 | afficher ou masquer les infos (images/s, triangles, position) |
 

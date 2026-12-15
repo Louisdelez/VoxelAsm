@@ -125,8 +125,15 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
 ## Gameplay
 
-### Phase 8 — Physique du joueur ⬜
-- Boîte de collision, gravité, saut, modes marche et vol.
+### Phase 8 — Physique du joueur ✅
+- ✅ Boîte de collision de 0,6 × 1,8 × 0,6 blocs (yeux à 1,62), position en double précision ; déplacement
+  découpé en pas de moins de 0,4 bloc, axe par axe (x, z, y), recollé contre le bloc touché.
+- ✅ Gravité (28 blocs/s²), saut d'environ 1,25 bloc, chute bornée à 50 blocs/s.
+- ✅ Modes marche et vol (touche V), gardés dans la sauvegarde ; nage dans l'eau (chute lente, Espace remonte,
+  saut hors de l'eau contre un bord).
+- ✅ Colonnes pas encore générées traitées comme pleines ; joueur coincé dans un bloc remonté jusqu'à l'air libre.
+- ✅ Départ debout sur la terre ferme (pas sur un arbre).
+- Test QEMU : marche en sautant par-dessus les marches du terrain, saut, vol, reprise en vol après redémarrage.
 
 ### Phase 9 — Interaction avec les blocs ⬜
 - Lancer de rayon DDA, contour du bloc visé, casser et poser, remaillage.

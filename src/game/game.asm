@@ -8,6 +8,7 @@
 ;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde autour du joueur
 ;                           (graine de la sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
+; Phase 8 : le joueur marche (gravité, saut, nage) ou vole (touche V), arrêté par les blocs (player.asm).
 ; Phase 7 : un monde infini généré à partir d'une graine (world.asm, noise.asm), chargé par colonnes de
 ; tronçons de 16 × 16 × 16 autour du joueur jusqu'à la distance de vue (touches + et −), maillés en ne
 ; gardant que les faces visibles, fusionnées en rectangles (mesh.asm). Caméra libre (déplacement au
@@ -16,7 +17,6 @@
 
 %define SKY_TOP         0x1B3A6B
 %define SKY_BOTTOM      0x9CCDEB
-%define SPAWN_ABOVE     10              ; hauteur de la caméra au-dessus du sol au départ
 %define SPAWN_SEARCH    56              ; distance maximale à l'origine pour trouver la terre ferme
 %define SPAWN_X         8               ; point de départ de la recherche (centre de la colonne 0, 0)
 %define SPAWN_Z         8
@@ -35,6 +35,7 @@
 %define SV_FLOAT_COUNT  6
 %define SV_SHOW_DEBUG   32              ; u8
 %define SV_VIEW         33              ; u8 distance de vue (0 : par défaut)
+%define SV_FLY          34              ; u8 1 = en vol, 0 = à pied (les sauvegardes d'avant : à pied)
 %define SV_SEED         36              ; u32 graine du monde
 %define SV_SIZE         40
 
@@ -121,6 +122,7 @@ game_init:
         mov     byte [show_debug], 1
         mov     byte [paused], 0
         mov     byte [resumed], 0
+        mov     byte [pl_fly], 0
         lea     rcx, [m_proj]
         movss   xmm1, [proj_f]
         movss   xmm2, [aspect]
@@ -154,6 +156,8 @@ game_save:
         mov     [rdx + SV_SEED], eax
         mov     al, [view_distance]
         mov     [rdx + SV_VIEW], al
+        mov     al, [pl_fly]
+        mov     [rdx + SV_FLY], al
         mov     eax, SV_SIZE
         ret
 
@@ -188,6 +192,9 @@ game_load:
         mov     al, [rcx + SV_SHOW_DEBUG]
         and     al, 1
         mov     [show_debug], al
+        mov     al, [rcx + SV_FLY]
+        and     al, 1
+        mov     [pl_fly], al
         mov     eax, [rcx + SV_SEED]
         mov     [world_seed], eax
         movzx   eax, byte [rcx + SV_VIEW]
@@ -227,12 +234,13 @@ game_start:
         cvttss2si edx, [cam_z]
         xor     r8d, r8d
         call    world_update
+        call    player_place                    ; le joueur, hors des blocs
         mov     eax, [world_seed]
         add     rsp, 40
         ret
 
-; find_spawn() : caméra au-dessus de la terre ferme la plus proche de (SPAWN_X, SPAWN_Z) (cherchée sur des carrés
-; de plus en plus grands autour du centre), quelques blocs au-dessus du sol.
+; find_spawn() : joueur debout sur la terre ferme la plus proche de (SPAWN_X, SPAWN_Z) (cherchée sur des carrés
+; de plus en plus grands autour du centre) : herbe, sable ou neige au-dessus de la mer (pas sur un arbre).
 find_spawn:
         push    rbx
         push    rsi
@@ -264,7 +272,20 @@ find_spawn:
         lea     edx, [rdi + SPAWN_Z]
         call    world_top
         cmp     eax, SEA_LEVEL + 1
-        ja      .found                          ; plus haut que l'eau
+        jbe     .next                           ; pas plus haut que l'eau
+        push    rax
+        sub     rsp, 8
+        lea     ecx, [rsi + SPAWN_X]
+        lea     edx, [rax - 1]
+        lea     r8d, [rdi + SPAWN_Z]
+        call    world_get                       ; le bloc du dessus
+        mov     ecx, eax
+        add     rsp, 8
+        pop     rax
+        cmp     ecx, BLOCK_LEAVES
+        je      .next
+        cmp     ecx, BLOCK_LOG
+        jne     .found
 .next:
         inc     edi
         cmp     edi, ebx
@@ -281,8 +302,8 @@ find_spawn:
         mov     edx, SPAWN_Z
         call    world_top
 .found:
-        add     eax, SPAWN_ABOVE
-        cvtsi2ss xmm0, eax
+        cvtsi2ss xmm0, eax                      ; pieds sur le dessus de la colonne
+        addss   xmm0, [eye_f]
         movss   [cam_y], xmm0
         lea     eax, [rsi + SPAWN_X]
         cvtsi2ss xmm0, eax
@@ -378,46 +399,9 @@ game_update:
         FCLAMP  xmm0, [pitch_min], [pitch_max]
         movss   [cam_pitch], xmm0
 
-        ; Déplacement dans le plan horizontal, selon le lacet :
-        ;   avant = (−sin, 0, −cos), droite = (cos, 0, −sin)
-        movss   xmm0, [cam_yaw]
-        call    sincos
-        movss   [yaw_sin], xmm0
-        movss   [yaw_cos], xmm1
-        movss   xmm5, [move_speed]
-        mulss   xmm5, [dt]                      ; distance de cette image
-        AXIS    xmm2, KEY_FORWARD, KEY_BACK     ; f
-        AXIS    xmm3, KEY_STRAFE_RIGHT, KEY_STRAFE_LEFT ; s
-        ; x += (cos·s − sin·f) × d
-        movss   xmm0, [yaw_cos]
-        mulss   xmm0, xmm3
-        movss   xmm1, [yaw_sin]
-        mulss   xmm1, xmm2
-        subss   xmm0, xmm1
-        mulss   xmm0, xmm5
-        addss   xmm0, [cam_x]
-        movss   [cam_x], xmm0
-        ; z −= (cos·f + sin·s) × d
-        movss   xmm0, [yaw_cos]
-        mulss   xmm0, xmm2
-        movss   xmm1, [yaw_sin]
-        mulss   xmm1, xmm3
-        addss   xmm0, xmm1
-        mulss   xmm0, xmm5
-        movss   xmm1, [cam_z]
-        subss   xmm1, xmm0
-        movss   [cam_z], xmm1
-        ; y += (Espace − C) × d
-        AXIS    xmm0, KEY_SPACE, KEY_DESCEND
-        mulss   xmm0, xmm5
-        addss   xmm0, [cam_y]
-        movss   [cam_y], xmm0
-        movss   xmm0, [cam_x]                   ; le monde est infini, la précision des flottants non
-        FCLAMP  xmm0, [world_min], [world_max]
-        movss   [cam_x], xmm0
-        movss   xmm0, [cam_z]
-        FCLAMP  xmm0, [world_min], [world_max]
-        movss   [cam_z], xmm0
+        ; Déplacement : marche ou vol, arrêté par les blocs
+        mov     rcx, rbx
+        call    player_update
 .continue:
         ; monde autour du joueur : quelques millisecondes de génération et de maillage par image
         cvttss2si ecx, [cam_x]
@@ -554,6 +538,16 @@ game_draw:
         APPEND_STR str_z
         cvtss2si ecx, [cam_z]
         APPEND_I32 ecx
+        APPEND_STR str_mode
+        lea     rdx, [str_walking]
+        lea     rcx, [str_swimming]
+        cmp     byte [pl_water], 0
+        cmovne  rdx, rcx
+        lea     rcx, [str_flying]
+        cmp     byte [pl_fly], 0
+        cmovne  rdx, rcx
+        mov     rcx, rax
+        call    str_append
         APPEND_STR str_game
         lea     rdx, [str_new]
         lea     rcx, [str_resumed]
@@ -571,6 +565,9 @@ game_draw:
         mov     ecx, 8
         mov     edx, VIEW_H - 12
         lea     r8, [str_help]
+        lea     rax, [str_help_fly]
+        cmp     byte [pl_fly], 0
+        cmovne  r8, rax
         mov     r9d, 1
         call    hud_print
 
@@ -653,24 +650,20 @@ cam_yaw:                dd 0.0
 cam_pitch:              dd 0.0
 game_time:              dd 0.0
 dt:                     dd 0.0
-yaw_sin:                dd 0.0
-yaw_cos:                dd 0.0
 
 ; Réglages
 half_block:             dd 0.5
+eye_f:                  dd 1.62                 ; hauteur des yeux (comme eye_height, player.asm)
 pitch_start:            dd -0.35
 proj_f:                 dd 1.4281480            ; 1 / tan(35°) : champ vertical de 70°
 aspect:                 dd 1.7777778            ; 640 / 360
 micro:                  dd 0.000001
 turn_speed:             dd 1.8                  ; radians par seconde
 mouse_sens:             dd 0.004                ; radians par 1/8 mm
-move_speed:             dd 8.0                  ; blocs par seconde
 pitch_min:              dd -1.5
 pitch_max:              dd 1.5
 save_min:               dd -100000.0
 save_max:               dd 100000.0
-world_min:              dd -100000.0            ; ±WORLD_LIMIT
-world_max:              dd 100000.0
 
 world_seed:             dd 0                    ; graine du monde
 show_debug:             db 0
@@ -705,7 +698,12 @@ str_game:               db 10, "Partie : ", 0
 str_new:                db "nouvelle", 0
 str_resumed:            db "reprise", 0
 str_hide:               db 10, "F3 : masquer ces infos", 0
-str_help:               db "ZQSD/WASD : avancer  Fleches/souris : regarder  Espace/C : monter/descendre  Echap : pause", 0
+str_help:               db "ZQSD/WASD : avancer  Fleches/souris : regarder  Espace : sauter  V : voler  Echap : pause", 0
+str_help_fly:           db "ZQSD/WASD : avancer  Souris : regarder  Espace/C : haut/bas  V : marcher  Echap : pause", 0
+str_mode:               db 10, "Joueur : ", 0
+str_walking:            db "a pied (V : voler)", 0
+str_swimming:           db "dans l'eau (V : voler)", 0
+str_flying:             db "en vol (V : marcher)", 0
 str_pause:              db "Pause", 0
 str_pause_menu:         db "Entree ou Echap : reprendre", 10
                         db "E : eteindre la machine", 10

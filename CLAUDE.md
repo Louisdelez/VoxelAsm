@@ -9,6 +9,8 @@ qu'on lance depuis une clé USB ou un SSD. Le jeu est son propre « OS ».
 - Ce projet est **totalement indépendant**. Il n'a aucun lien avec les autres dossiers du disque Dev
   (EpicubeCraft, EpicubeHub, EpicubeSons, atelier-epicube, etc.) ni avec aucun autre projet de cette machine.
 - Ne jamais lire, copier, référencer ou importer quoi que ce soit en dehors de ce dossier.
+- Tout fichier de travail, même temporaire (captures, essais, cartes de symboles), s'écrit sur le disque Dev,
+  dans `build/` (par exemple `build/essais/`), jamais dans `/tmp` ni ailleurs sur le disque du Mac.
 - Tout ce dont le projet a besoin (sources, ressources, scripts, outils, sorties de build) vit dans ce dossier.
 - Outils autorisés : ceux déjà fournis par macOS/Xcode (`clang`, `ld`, `make`, `hdiutil`, `python3`…)
   et ceux que `tools/fetch-deps.sh` (NASM) et `tools/fetch-qemu.sh` (émulateur QEMU + firmware OVMF)

@@ -11,7 +11,8 @@ from collections import Counter
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-tmp = tempfile.mkdtemp(prefix="voxelasm-profil-")
+os.makedirs("build", exist_ok=True)
+tmp = tempfile.mkdtemp(prefix="profil-", dir="build")   # sur le disque du projet, pas dans /tmp
 
 # Table des symboles : on réassemble la même image avec une directive [map].
 wrap = os.path.join(tmp, "carte.asm")
