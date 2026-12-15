@@ -1,37 +1,37 @@
 #!/bin/sh
-# Télécharge les composants Vulkan dans third_party/ (à l'intérieur du projet uniquement).
-# Versions et empreintes SHA-256 figées : le script refuse un fichier qui ne correspond pas.
+# Télécharge et compile NASM dans tools/nasm/ (à l'intérieur du projet uniquement).
+# NASM ne publie pas d'empreinte : celle-ci a été relevée au premier téléchargement (2026-12-15)
+# et le script refuse toute archive différente.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TP="$ROOT/third_party"
-DL="$TP/_downloads"
-mkdir -p "$DL"
+DEPS="$ROOT/tools/.deps"
+PREFIX="$ROOT/tools/nasm"
 
-fetch() { # nom url sha256 dossier
-    name=$1 url=$2 sum=$3 dest=$4
-    if [ -d "$TP/$dest" ]; then
-        echo "déjà présent : third_party/$dest"
-        return
-    fi
-    if [ ! -f "$DL/$name" ]; then
-        echo "téléchargement : $name"
-        curl -fL --proto '=https' -o "$DL/$name.part" "$url"
-        mv "$DL/$name.part" "$DL/$name"
-    fi
-    echo "$sum  $DL/$name" | shasum -a 256 -c -
-    mkdir -p "$TP/$dest.tmp"
-    tar -xf "$DL/$name" -C "$TP/$dest.tmp"
-    mv "$TP/$dest.tmp" "$TP/$dest"
-    echo "extrait : third_party/$dest"
-}
+NASM_VERSION=3.02
+NASM_URL="https://www.nasm.us/pub/nasm/releasebuilds/$NASM_VERSION/nasm-$NASM_VERSION.tar.xz"
+NASM_SHA256=87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d
 
-fetch MoltenVK-macos.tar \
-    https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar \
-    f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e \
-    moltenvk
+if [ -x "$PREFIX/bin/nasm" ]; then
+    echo "déjà présent : tools/nasm ($("$PREFIX/bin/nasm" -v))"
+    exit 0
+fi
 
-fetch glslang-16.7.0-macos-universal-release.tar.gz \
-    https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz \
-    acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972 \
-    glslang
+mkdir -p "$DEPS"
+ARCHIVE="$DEPS/nasm-$NASM_VERSION.tar.xz"
+if [ ! -f "$ARCHIVE" ]; then
+    echo "téléchargement : nasm-$NASM_VERSION.tar.xz"
+    curl -fL --proto '=https' -o "$ARCHIVE.part" "$NASM_URL"
+    mv "$ARCHIVE.part" "$ARCHIVE"
+fi
+echo "$NASM_SHA256  $ARCHIVE" | shasum -a 256 -c -
+
+rm -rf "$DEPS/nasm-$NASM_VERSION"
+tar -xf "$ARCHIVE" -C "$DEPS"
+cd "$DEPS/nasm-$NASM_VERSION"
+CC=clang ./configure --prefix="$PREFIX" > "$DEPS/configure.log" 2>&1
+make -j"$(sysctl -n hw.ncpu)" nasm > "$DEPS/make.log" 2>&1
+mkdir -p "$PREFIX/bin"
+cp nasm "$PREFIX/bin/nasm"
+cp LICENSE "$PREFIX/LICENSE"
+echo "construit : tools/nasm/bin/nasm ($("$PREFIX/bin/nasm" -v))"

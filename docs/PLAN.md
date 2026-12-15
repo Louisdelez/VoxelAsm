@@ -1,100 +1,86 @@
 # VoxelAsm — feuille de route
 
-Jeu voxel original en assembleur x86-64 (macOS Intel), rendu Vulkan via MoltenVK.
-Chaque phase se termine par un programme qui se lance et montre quelque chose de nouveau.
+Jeu voxel original en assembleur x86-64 qui démarre seul (application UEFI) depuis une clé USB ou un SSD.
+Rendu logiciel par le processeur. Chaque phase se termine par un programme qui démarre et montre quelque chose de nouveau.
 
 Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
+> Historique : la première version visait macOS avec Vulkan (MoltenVK). Sa phase 1 (fenêtre + Vulkan)
+> fonctionnait ; elle reste consultable dans l'historique git (commit `c7b04fd`). Le projet a été
+> réorienté vers un jeu qui démarre sans système d'exploitation.
+
 ## Fondations
 
-### Phase 0 — Chaîne d'outils ✅
-- Assemblage et liaison Mach-O x86-64 avec clang, Makefile.
-- MoltenVK 1.4.2 et glslang 16.7.0 dans `third_party/`, vérifiés par SHA-256.
+### Phase 0 — Outils ✅
+- NASM compilé depuis ses sources dans `tools/nasm/` (`make deps`).
+- Makefile : `BOOTX64.EFI` en sortie brute NASM, image disque FAT32 avec `hdiutil`.
+- Retrait du code macOS/Vulkan et de MoltenVK/glslang.
 
-### Phase 1 — Fenêtre et Vulkan ✅
-- Fenêtre AppKit appelée depuis l'assembleur (`objc_msgSend`), boucle d'événements manuelle.
-- `CAMetalLayer` dans la vue, surface Vulkan (`VK_EXT_metal_surface`).
-- Instance, GPU, file d'attente, device, swapchain, render pass, framebuffers.
-- Boucle d'images : acquisition, enregistrement des commandes, soumission, présentation.
-- Résultat : une fenêtre qui affiche une couleur animée ; Échap ou fermeture quitte proprement.
+### Phase 1 — Premier démarrage 🚧 (reste : test sur vraie machine)
+- En-tête PE32+ écrit à la main, point d'entrée `efi_main(ImageHandle, SystemTable)`.
+- Message texte via `ConOut`, puis écran rempli de couleur via le Graphics Output Protocol.
+- Banc d'essai macOS : charge le `.efi`, imite les tables UEFI, affiche le framebuffer dans une fenêtre.
+- Premier test sur vraie machine depuis une clé USB (voir [DEMARRAGE.md](DEMARRAGE.md)).
 
-### Phase 2 — Premier triangle 🚧
-- Shaders GLSL → SPIR-V (`shaders/`), chargement des `.spv` depuis l'assembleur.
-- Pipeline graphique, layout, viewport/scissor dynamiques.
-- Tampon de sommets en mémoire GPU (choix du type de mémoire, `vkMapMemory`).
+### Phase 2 — Couche plateforme ⬜
+- Framebuffer logiciel à résolution interne (ex. 640×360), mis à l'échelle vers l'écran.
+- Horloge : `rdtsc` calibré avec `Stall` ; temps par image.
+- Mémoire : `AllocatePages` pour les gros tampons (monde, maillages).
+- Clavier : état des touches enfoncées. ⚠️ L'entrée texte UEFI ne signale pas les relâchements :
+  il faudra soit déduire l'état des répétitions, soit lire le clavier USB directement (`EFI_USB_IO_PROTOCOL`).
+- Souris : `EFI_SIMPLE_POINTER_PROTOCOL` quand le firmware le fournit, sinon contrôle de la vue au clavier.
+- Fichiers : lecture/écriture sur la partition EFI (Simple File System).
+- Quitter : `ResetSystem` (éteindre ou redémarrer).
 
-### Phase 3 — Mathématiques et caméra ⬜
-- Bibliothèque vecteurs/matrices 4×4 en SSE (`src/math.s`) : multiplication, perspective, look-at.
-- Temps réel (`mach_absolute_time`) et delta par image.
-- Push constants (matrice vue-projection), cube 3D qui tourne.
-- Tampon de profondeur (image de profondeur, format D32).
+### Phase 3 — Rendu logiciel ⬜
+- Maths 3D en SSE : vecteurs, matrices 4×4, projection perspective.
+- Rasterisation de triangles en virgule fixe, tampon de profondeur, découpage (clipping).
+- Résultat : un cube 3D qui tourne.
 
-### Phase 4 — Entrées et caméra libre ⬜
-- Clavier (ZQSD/WASD, espace, maj) et souris relative (curseur capturé).
-- Caméra à la première personne en vol libre.
-- Redimensionnement de la fenêtre et recréation de la swapchain, Retina.
+### Phase 4 — Caméra et textures ⬜
+- Caméra à la première personne, déplacement au clavier.
+- Textures appliquées par face ; atlas **généré procéduralement** au démarrage (herbe, terre, pierre,
+  sable, bois, feuilles, eau…), style propre au jeu.
 
 ## Monde voxel
 
 ### Phase 5 — Chunks et maillage ⬜
-- Chunk de 16×16×16 blocs (1 octet par bloc), stockage des chunks dans une table.
-- Génération du maillage : seules les faces visibles (voisin vide) sont émises.
-- Sommets compacts (position + normale + id de bloc dans 8 octets).
-- Allocateur simple de mémoire GPU (gros blocs sous-alloués).
+- Chunks de 16×16×16 blocs, table des chunks chargés.
+- Maillage : seules les faces visibles, faces voisines fusionnées quand c'est possible.
+- Élimination des chunks hors du champ de vision.
 
-### Phase 6 — Textures originales ⬜
-- Atlas de textures généré **procéduralement** en assembleur au démarrage (herbe, terre, pierre,
-  sable, bois, feuilles, eau…) : aucune image externe à dessiner, style propre au jeu.
-- Image Vulkan, transfert via tampon intermédiaire, sampler en filtrage « nearest ».
+### Phase 6 — Génération de terrain ⬜
+- Bruit de Perlin/simplex 2D et 3D, graine aléatoire (`rdrand` si disponible, sinon horloge).
+- Relief, couches, plages et eau, grottes, arbres, minerais, biomes simples.
 
-### Phase 7 — Génération de terrain ⬜
-- Bruit de Perlin/simplex 2D et 3D en assembleur (SSE), graine aléatoire.
-- Relief (collines, plaines, montagnes), couches terre/pierre, plages, niveau de l'eau.
-- Grottes (bruit 3D), arbres, minerais.
-- Biomes simples (température/humidité).
-
-### Phase 8 — Monde infini ⬜
-- Chargement/déchargement des chunks autour du joueur, distance de rendu réglable.
-- File de génération et de maillage étalée sur plusieurs images (pas de saccades).
-- Élimination hors du champ de vision (frustum culling) par chunk.
-- Option : génération sur un fil séparé (`pthread`).
+### Phase 7 — Monde infini et performances ⬜
+- Chargement/déchargement des chunks autour du joueur, distance de vue réglable.
+- **Plusieurs cœurs** via `EFI_MP_SERVICES_PROTOCOL` : génération et rendu répartis par tuiles d'écran.
 
 ## Gameplay
 
-### Phase 9 — Physique du joueur ⬜
-- Boîte de collision, gravité, saut, collisions bloc par bloc axe par axe.
-- Modes marche / vol.
+### Phase 8 — Physique du joueur ⬜
+- Boîte de collision, gravité, saut, modes marche et vol.
 
-### Phase 10 — Interaction avec les blocs ⬜
-- Lancer de rayon DDA pour viser un bloc, contour du bloc visé.
-- Casser et poser des blocs, remaillage du chunk (et des voisins en bordure).
-- Réticule et barre d'objets (interface 2D dessinée par un second pipeline).
+### Phase 9 — Interaction avec les blocs ⬜
+- Lancer de rayon DDA, contour du bloc visé, casser et poser, remaillage.
+- Réticule et barre d'objets, police bitmap originale.
 
-### Phase 11 — Lumière et ambiance ⬜
-- Occlusion ambiante par sommet, lumière du ciel propagée, torches.
-- Brouillard de distance, cycle jour/nuit, ciel en dégradé.
-- Eau et blocs transparents (passe de rendu triée).
+### Phase 10 — Lumière et ambiance ⬜
+- Occlusion ambiante, lumière du ciel, torches, brouillard, cycle jour/nuit, eau transparente.
 
-### Phase 12 — Sauvegarde ⬜
-- Enregistrement des chunks modifiés dans `saves/` (format binaire propre au jeu, compression RLE).
-- Chargement au démarrage, position du joueur.
+### Phase 11 — Sauvegarde ⬜
+- Chunks modifiés et position du joueur dans `\VOXELASM\SAVES\` sur la partition EFI.
 
-### Phase 13 — Finitions ⬜
-- Sons générés en assembleur (synthèse simple) via AudioToolbox/CoreAudio.
-- Menu, réglages, affichage des FPS et coordonnées (police bitmap originale).
-- Paquet `.app` macOS.
+### Phase 12 — Système complet ⬜
+- Écran de démarrage, menu (jouer, réglages, éteindre).
+- Installation sur un SSD comme système de démarrage, seul ou en double démarrage.
+- Guide : désactiver Secure Boot, autoriser le démarrage externe sur Mac (puce T2).
+- Option : quitter les services de démarrage (`ExitBootServices`) pour prendre toute la machine.
 
-## Organisation du code
+## Risques connus
 
-| Fichier | Rôle |
-|---|---|
-| `src/main.s` | Point d'entrée, boucle principale |
-| `src/window.s` | Fenêtre AppKit, événements, `CAMetalLayer` |
-| `src/vulkan.s` | Initialisation Vulkan, swapchain, rendu d'une image |
-| `src/util.s` | Erreurs fatales, journal |
-| `src/vk.inc` | Constantes Vulkan recopiées de la spécification |
-| `src/math.s` | (phase 3) vecteurs, matrices |
-| `src/world.s`, `src/mesh.s`, `src/noise.s` | (phases 5–7) monde, maillage, bruit |
-
-Conventions : System V AMD64, pile alignée sur 16 octets avant chaque `call`, état global dans `__DATA`,
-une fonction = un bloc commenté ; les structures Vulkan sont décrites avec leurs décalages en commentaire.
+- **Clavier** : pas d'événement « touche relâchée » en UEFI standard (voir phase 2).
+- **Firmwares variés** : chaque PC a son UEFI ; tester sur plusieurs machines.
+- **Performances** : tout repose sur le processeur ; la résolution interne et le multicœur sont les leviers.
+- **Son** : aucun service UEFI ; demanderait un pilote HD Audio écrit à la main (hors plan pour l'instant).

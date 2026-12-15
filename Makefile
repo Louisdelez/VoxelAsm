@@ -1,54 +1,54 @@
 # VoxelAsm — build entièrement local au projet.
-# Outils : chaîne Xcode du système + MoltenVK/glslang dans third_party/ (voir tools/fetch-deps.sh).
+# Outils : NASM compilé dans tools/nasm (make deps) + outils fournis par macOS (clang, hdiutil).
 
-ARCH    := x86_64
-CC      := clang
+NASM      := tools/nasm/bin/nasm
+BUILD     := build
+EFI       := $(BUILD)/BOOTX64.EFI
+ESP       := $(BUILD)/esp
+HOST      := $(BUILD)/uefi-host
+IMAGE     := $(BUILD)/voxelasm.img
 
-MVK_DIR := third_party/moltenvk/MoltenVK/MoltenVK
-MVK_LIB := $(MVK_DIR)/dynamic/dylib/macOS
-GLSLANG := third_party/glslang/bin/glslang
+GAME_SRCS := $(shell find src -name '*.asm' -o -name '*.inc')
 
-ASFLAGS := -arch $(ARCH) -c -g -Isrc
-# rpath relatif à l'exécutable (build/) : la dylib est toujours prise dans le projet.
-LDFLAGS := -arch $(ARCH) -L$(MVK_LIB) -lMoltenVK \
-           -Wl,-rpath,@executable_path/../$(MVK_LIB) \
-           -framework AppKit -framework QuartzCore -lobjc
+.PHONY: all run image clean deps
 
-SRC_DIR    := src
-SHADER_DIR := shaders
-BUILD_DIR  := build
-TARGET     := $(BUILD_DIR)/voxelasm
-
-SRCS    := $(wildcard $(SRC_DIR)/*.s)
-INCS    := $(wildcard $(SRC_DIR)/*.inc)
-OBJS    := $(patsubst $(SRC_DIR)/%.s,$(BUILD_DIR)/%.o,$(SRCS))
-SHADERS := $(wildcard $(SHADER_DIR)/*.vert $(SHADER_DIR)/*.frag)
-SPVS    := $(patsubst $(SHADER_DIR)/%,$(BUILD_DIR)/%.spv,$(SHADERS))
-
-.PHONY: all run clean deps
-
-all: $(TARGET) $(SPVS)
+all: $(EFI) $(ESP)/EFI/BOOT/BOOTX64.EFI $(HOST)
 
 deps:
 	./tools/fetch-deps.sh
 
-$(TARGET): $(OBJS) | $(MVK_LIB)
-	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+# Le jeu : image PE32+ construite par NASM en sortie brute.
+$(EFI): $(GAME_SRCS) | $(BUILD) $(NASM)
+	$(NASM) -f bin -I src/ -o $@ src/uefi/image.asm
 
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.s $(INCS) | $(BUILD_DIR)
-	$(CC) $(ASFLAGS) -o $@ $<
+# Arborescence de la partition EFI, telle qu'elle doit être sur la clé USB.
+$(ESP)/EFI/BOOT/BOOTX64.EFI: $(EFI)
+	mkdir -p $(dir $@)
+	cp $< $@
 
-$(BUILD_DIR)/%.spv: $(SHADER_DIR)/% | $(BUILD_DIR) $(GLSLANG)
-	$(GLSLANG) -V $< -o $@
+# Banc d'essai macOS (imitation de l'UEFI).
+$(BUILD)/host.o: host/host.asm src/inc/efi.inc | $(BUILD) $(NASM)
+	$(NASM) -f macho64 -I src/ -o $@ host/host.asm
 
-$(MVK_LIB) $(GLSLANG):
-	@echo "Dépendances absentes : lancez 'make deps'." && exit 1
-
-$(BUILD_DIR):
-	mkdir -p $@
+$(HOST): $(BUILD)/host.o
+	clang -arch x86_64 -o $@ $< -framework AppKit -framework QuartzCore -framework CoreGraphics -lobjc
 
 run: all
-	./$(TARGET)
+	./$(HOST) $(EFI)
+
+# Image disque brute (MBR + partition FAT32) contenant EFI/BOOT/BOOTX64.EFI.
+image: $(ESP)/EFI/BOOT/BOOTX64.EFI
+	rm -f $(IMAGE) $(BUILD)/voxelasm.cdr
+	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
+		-layout MBRSPUD -size 64m -format UDTO $(BUILD)/voxelasm
+	mv $(BUILD)/voxelasm.cdr $(IMAGE)
+	@echo "Image prête : $(IMAGE)"
+
+$(BUILD):
+	mkdir -p $@
+
+$(NASM):
+	@echo "NASM absent : lancez 'make deps'." && exit 1
 
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD)

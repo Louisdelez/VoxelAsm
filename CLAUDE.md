@@ -1,6 +1,8 @@
 # VoxelAsm
 
-Jeu voxel original (monde en cubes, minage, construction), écrit en assembleur x86-64 pour macOS.
+Jeu voxel original (monde en cubes, minage, construction), écrit en assembleur x86-64,
+qui **démarre seul sans système d'exploitation** : c'est une application UEFI (`BOOTX64.EFI`)
+qu'on lance depuis une clé USB ou un SSD. Le jeu est son propre « OS ».
 
 ## Isolation du projet (règle absolue)
 
@@ -8,13 +10,10 @@ Jeu voxel original (monde en cubes, minage, construction), écrit en assembleur 
   (EpicubeCraft, EpicubeHub, EpicubeSons, atelier-epicube, etc.) ni avec aucun autre projet de cette machine.
 - Ne jamais lire, copier, référencer ou importer quoi que ce soit en dehors de ce dossier.
 - Tout ce dont le projet a besoin (sources, ressources, scripts, outils, sorties de build) vit dans ce dossier.
-- Dépendances externes autorisées :
-  - la chaîne d'outils système de macOS (Xcode : `clang`, `as`, `ld`) et les frameworks système
-    (libSystem, Cocoa/AppKit, QuartzCore, Metal) ;
-  - les composants Vulkan listés ci-dessous, téléchargés **dans** `third_party/` par `tools/fetch-deps.sh`.
-- Aucun gestionnaire de paquets global (pas de `brew install`, `pip install`, `npm -g`…), aucun SDK installé
-  dans le système (pas de SDK LunarG dans `/usr/local`, pas de variable d'environnement globale).
-  Si un outil supplémentaire devient nécessaire, il est placé dans `tools/` ou `third_party/` à l'intérieur du projet.
+- Outils autorisés : ceux déjà fournis par macOS/Xcode (`clang`, `ld`, `make`, `hdiutil`, `python3`…)
+  et ceux que `tools/fetch-deps.sh` télécharge et construit **dans** `tools/` (NASM).
+- Aucun gestionnaire de paquets global (pas de `brew install`, `pip install`, `npm -g`…), rien d'installé
+  dans le système, aucune variable d'environnement globale.
 
 ## Jeu original
 
@@ -23,40 +22,42 @@ Aucun asset ni nom repris d'un jeu existant.
 
 ## Cible technique
 
-- Machine : macOS 26, processeur Intel (`x86_64`).
-- Assembleur : assembleur intégré de clang, syntaxe Intel (`.intel_syntax noprefix`), fichiers `.s`.
-- Format binaire : Mach-O 64 bits, lié avec `ld` via `clang` contre libSystem.
-- Convention d'appel : System V AMD64 (args : rdi, rsi, rdx, rcx, r8, r9 ; pile alignée sur 16 octets avant `call`).
-- Symboles C sur macOS : préfixe `_` (ex. `_main`, `_write`).
+- Matériel : tout PC x86-64 avec firmware UEFI (Mac Intel inclus). Pas de BIOS ancien, pas d'Apple Silicon.
+- Assembleur : **NASM** (`tools/nasm/bin/nasm`), syntaxe NASM, fichiers `.asm`.
+- Binaire : `BOOTX64.EFI`, image PE32+ construite à la main par NASM en sortie brute (`-f bin`),
+  en-têtes PE écrits dans `src/uefi/pe.asm`. Pas d'éditeur de liens.
+- Le code doit être **indépendant de la position** : adressage relatif à RIP (`default rel`),
+  pas d'adresse absolue en dur dans les données (le firmware peut charger l'image n'importe où).
+- Convention d'appel : **Microsoft x64** (celle de l'UEFI), partout dans le jeu :
+  arguments rcx, rdx, r8, r9 puis pile ; 32 octets d'« espace fantôme » réservés par l'appelant ;
+  pile alignée sur 16 octets avant `call` ; rbx, rbp, rdi, rsi, r12–r15, xmm6–xmm15 préservés.
+- Pas de GPU : le rendu est **logiciel** (le processeur calcule chaque pixel) puis copié dans le framebuffer
+  fourni par l'UEFI (Graphics Output Protocol).
+- Services UEFI utilisés : GOP (écran), Simple Text Input (clavier), Simple File System (sauvegardes),
+  AllocatePages (mémoire), Stall (temps), ResetSystem (éteindre), MP Services (plusieurs cœurs, plus tard).
 
-## Rendu : Vulkan via MoltenVK
+## Banc d'essai macOS
 
-macOS n'a pas de pilote Vulkan natif. Vulkan passe par MoltenVK (couche Khronos qui traduit Vulkan vers Metal).
-
-- MoltenVK v1.4.2 (`MoltenVK-macos.tar`) → `third_party/moltenvk/` : `libMoltenVK.dylib` + en-têtes Vulkan.
-  Le jeu se lie **directement** à `libMoltenVK.dylib` (pas de loader Vulkan, pas de fichier ICD système).
-  La dylib est cherchée via un `rpath` relatif à l'exécutable, jamais dans un dossier système.
-- glslang 16.7.0 (`glslang-…-macos-universal-release.tar.gz`) → `third_party/glslang/` : compile les shaders
-  GLSL (`shaders/*.vert`, `*.frag`) en SPIR-V (`build/*.spv`). Seul code non assembleur du projet : les shaders.
-- Fenêtre : AppKit (`NSApplication`, `NSWindow`) appelé depuis l'assembleur via `_objc_msgSend` ;
-  surface Vulkan créée sur un `CAMetalLayer` (`VK_EXT_metal_surface`).
-- Les en-têtes C servent seulement de référence pour les constantes et la disposition des structures ;
-  ces valeurs sont recopiées à la main dans les fichiers `.s`.
-- `third_party/` est ignoré par git : on le recrée avec `tools/fetch-deps.sh`, qui vérifie les SHA-256.
+Pour développer sans redémarrer la machine, `host/` contient un petit programme macOS qui **imite l'UEFI** :
+il charge `build/BOOTX64.EFI` en mémoire, lui fournit de fausses tables UEFI (écran dans une fenêtre,
+clavier, fichiers dans `build/esp/`) et saute à son point d'entrée. C'est le même binaire que sur la clé.
+Le banc d'essai ne remplace pas un test sur vraie machine à chaque étape importante.
 
 ## Arborescence
 
-- `src/` — sources assembleur (`.s`)
-- `assets/` — ressources originales du jeu (textures, sons)
-- `docs/` — notes de conception
-- `shaders/` — shaders GLSL, compilés en SPIR-V
-- `tools/` — scripts et outils locaux au projet (`fetch-deps.sh`)
-- `third_party/` — MoltenVK et glslang téléchargés (ignoré par git)
-- `build/` — sorties de compilation (ignoré par git)
+- `src/uefi/` — en-tête PE, point d'entrée `efi_main`, accès aux services UEFI
+- `src/game/` — cœur du jeu (monde, rendu logiciel, physique), sans dépendance à la plateforme
+- `src/inc/` — constantes et structures UEFI, macros communes (`.inc`)
+- `host/` — banc d'essai macOS (imitation de l'UEFI)
+- `assets/` — ressources originales du jeu
+- `docs/` — feuille de route et notes de conception
+- `tools/` — scripts du projet ; `tools/nasm/` construit par `fetch-deps.sh` (ignoré par git)
+- `build/` — sorties : `BOOTX64.EFI`, `esp/` (arborescence de la partition EFI), image disque (ignoré par git)
 
 ## Commandes
 
-- `make deps` (ou `tools/fetch-deps.sh`) — télécharge MoltenVK et glslang dans `third_party/` (une seule fois)
-- `make` — compile dans `build/voxelasm`
-- `make run` — compile et lance
+- `make deps` — télécharge et compile NASM dans `tools/nasm/` (une seule fois)
+- `make` — construit `build/BOOTX64.EFI`
+- `make run` — lance le jeu dans le banc d'essai macOS
+- `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make clean` — supprime `build/`

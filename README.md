@@ -1,18 +1,18 @@
 # VoxelAsm
 
-Jeu voxel original écrit en assembleur x86-64 pour macOS (Intel).
-
-Rendu avec Vulkan, via MoltenVK (Vulkan vers Metal).
+Jeu voxel original écrit en assembleur x86-64 qui **démarre seul, sans système d'exploitation**.
+C'est une application UEFI : on la met sur une clé USB ou un SSD, on allume le PC, et le jeu démarre.
+Le rendu est entièrement logiciel (calculé par le processeur).
 
 ```
-make deps   # télécharge MoltenVK et glslang dans third_party/ (une seule fois)
-make run
+make deps    # compile NASM dans tools/ (une seule fois)
+make run     # lance le jeu dans le banc d'essai macOS (imitation de l'UEFI)
+make image   # crée build/voxelasm.img, à copier sur une clé USB
 ```
 
-Projet autonome : tout vit dans ce dossier. Seuls la chaîne d'outils Xcode du système et les composants
-téléchargés dans `third_party/` sont utilisés ; rien n'est installé dans le système.
-Voir `CLAUDE.md` pour les règles du projet.
+Projet autonome : tout vit dans ce dossier, rien n'est installé dans le système.
+Feuille de route : [docs/PLAN.md](docs/PLAN.md). Règles du projet : `CLAUDE.md`.
 
 ## Licence
 
-MIT — voir [LICENSE](LICENSE). MoltenVK et glslang, téléchargés dans `third_party/`, gardent leurs propres licences.
+MIT — voir [LICENSE](LICENSE). NASM, compilé dans `tools/`, garde sa propre licence.
