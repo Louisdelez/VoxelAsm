@@ -53,6 +53,9 @@ Le banc d'essai ne remplace pas un test sur vraie machine à chaque étape impor
 `make qemu-test` démarre `build/voxelasm.img` (l'image de la clé USB) dans QEMU avec OVMF, le firmware UEFI
 de référence (EDK2), sans fenêtre : captures d'écran et texte de la console dans `build/qemu/`.
 C'est le test à faire avant chaque commit qui touche au démarrage. `make qemu` fait la même chose dans une fenêtre.
+Le processeur est virtualisé par macOS (`-accel hvf`, vitesse réelle) quand le Mac le permet ; `ACCEL=tcg` force
+l'émulation (environ dix fois plus lente pour le rendu, utile pour vérifier qu'il ne dépend pas de la machine).
+Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s sous-estiment le jeu.
 
 ## Arborescence
 

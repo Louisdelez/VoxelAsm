@@ -58,10 +58,19 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - ✅ `make qemu-test` : avance jusqu'au cube, tourne, redémarre et retrouve la même vue.
 - Mesure : ~650 triangles soumis par image à 60 images/s dans QEMU (un seul cœur, sans accélération).
 
-### Phase 4 — Caméra et textures ⬜
-- Caméra à la première personne, déplacement au clavier.
-- Textures appliquées par face ; atlas **généré procéduralement** au démarrage (herbe, terre, pierre,
-  sable, bois, feuilles, eau…), style propre au jeu.
+### Phase 4 — Caméra et textures ✅ (vérifiée dans QEMU/OVMF)
+- ✅ Caméra à la première personne (faite en phase 3) : clavier, flèches, souris, Espace/C.
+- ✅ Textures **générées au démarrage** (`src/game/textures.asm`) : 12 textures de 16 × 16 (herbe dessus et
+  côté, terre, pierre, sable, tronc côté et coupe, feuillage, planches, pavés, briques, eau). Chacune suit
+  une recette : deux couleurs, un motif (taches, plaques, écorce, cernes, planches, pierres jointoyées,
+  vaguelettes…) et un grain, avec un hachage de (texture, x, y) comme hasard reproductible.
+- ✅ Rasterisation texturée « en perspective » : 1/w, u/w et v/w interpolés ensemble dans un registre SSE,
+  w retrouvé par pixel (rcpss + une itération de Newton) ; pixel de texture éclairé par face (SSE2).
+- ✅ Blocs : textures du dessus, des côtés et du dessous par type de bloc ; décor de démonstration.
+- ✅ Durée du dessin affichée (F3). Mesure dans QEMU avec virtualisation (hvf), écran 1280 × 800 :
+  ~6 ms par image copie comprise, 60 images/s.
+- Plus tard : niveaux de détail (mipmaps) contre le scintillement des textures au loin ; transparence
+  (feuillage, eau) en phase 10.
 
 ## Monde voxel
 

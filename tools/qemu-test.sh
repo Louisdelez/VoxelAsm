@@ -24,7 +24,24 @@ capture() {
     echo "capture : $OUT/$1.png"
 }
 
-"$QEMU" -machine q35 -m 256 -net none -display none \
+# wait_console TEXTE N : attend (au plus 60 s) que TEXTE apparaisse N fois sur la console, puis laisse
+# au jeu le temps d'afficher sa première image.
+wait_console() {
+    for i in $(seq 1 120); do
+        n=$(LC_ALL=C grep -c "$1" "$OUT/console.log" 2>/dev/null || true)
+        if [ "${n:-0}" -ge "$2" ]; then sleep 3; return 0; fi
+        sleep 0.5
+    done
+    echo "attente dépassée : « $1 » (×$2) absent de la console"
+}
+
+# Processeur : virtualisé par macOS (hvf, vitesse réelle) si le Mac le permet, sinon émulé (tcg, environ
+# dix fois plus lent pour le rendu). ACCEL=tcg force l'émulation.
+if [ -z "${ACCEL:-}" ]; then
+    if [ "$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ]; then ACCEL=hvf; else ACCEL=tcg; fi
+fi
+echo "Processeur : $ACCEL"
+"$QEMU" -machine q35 -accel "$ACCEL" -m 256 -net none -display none \
     -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
     -drive format=raw,file=build/voxelasm.img,snapshot=on \
     -serial file:"$OUT/console.log" \
@@ -35,7 +52,7 @@ trap 'kill $QEMU_PID 2>/dev/null || true' EXIT
 #  redémarrages compris.)
 
 echo "QEMU démarré (firmware OVMF), attente du démarrage du jeu…"
-sleep "${WAIT_BOOT:-15}"
+wait_console "Echap : pause" 1
 capture ecran-scene
 # Avancer vers le cube (frappes répétées, comme une touche tenue), puis tourner à gauche.
 for i in $(seq 1 14); do monitor "sendkey w"; sleep 0.1; done
@@ -52,7 +69,7 @@ sleep 1
 capture ecran-pause
 monitor "sendkey r"
 echo "redémarrage demandé, attente du nouveau démarrage…"
-sleep "${WAIT_BOOT:-15}"
+wait_console "Echap : pause" 2
 capture ecran-reprise
 # Pause, puis extinction (E) : QEMU doit s'arrêter de lui-même.
 monitor "sendkey esc"

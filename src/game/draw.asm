@@ -3,10 +3,33 @@
 ;   draw_rect(rcx = surface, edx = x, r8d = y, r9d = largeur, [pile] hauteur, [pile] couleur)
 ;   draw_vgradient(rcx = surface, edx = y, r8d = hauteur, r9d = couleur du haut, [pile] couleur du bas)
 ;   draw_dim(rcx = surface)              assombrit toute la surface de moitié (fond d'un menu)
+;   eax = color_scale(ecx = couleur, edx = facteur 0…256)   chaque composante × facteur / 256
 ;
 ; Coordonnées signées ; tout ce qui sort de la surface est coupé.
 
 %ifdef PART_CODE
+
+; eax = color_scale(ecx = couleur 0x00RRGGBB, edx = facteur 0…256) : chaque composante × facteur / 256.
+color_scale:
+        mov     eax, ecx
+        and     eax, 0xFF
+        imul    eax, edx
+        shr     eax, 8                          ; bleu
+        mov     r8d, ecx
+        shr     r8d, 8
+        and     r8d, 0xFF
+        imul    r8d, edx
+        shr     r8d, 8
+        shl     r8d, 8
+        or      eax, r8d                        ; vert
+        mov     r8d, ecx
+        shr     r8d, 16
+        and     r8d, 0xFF
+        imul    r8d, edx
+        shr     r8d, 8
+        shl     r8d, 16
+        or      eax, r8d                        ; rouge
+        ret
 
 draw_rect:
         push    rbx

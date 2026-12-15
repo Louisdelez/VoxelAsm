@@ -48,7 +48,8 @@
 %define FR_TIME_US      0               ; u64 temps écoulé depuis le démarrage (µs)
 %define FR_DT_US        8               ; u32 durée de l'image précédente (µs, bornée à 100 ms)
 %define FR_FPS          12              ; u32 images par seconde (mesure sur la dernière seconde)
-%define FR_SIZE         16
+%define FR_WORK_US      16              ; u32 durée du dessin de l'image précédente (µs) : game_draw + copie à l'écran
+%define FR_SIZE         24
 
 ; Ce que game_update demande à la plateforme.
 %define GAME_EXIT       0               ; revenir au firmware

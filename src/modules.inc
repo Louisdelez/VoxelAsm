@@ -13,5 +13,6 @@
 %include "game/draw.asm"
 %include "game/font.asm"
 %include "game/math3d.asm"
+%include "game/textures.asm"
 %include "game/raster.asm"
 %include "game/game.asm"

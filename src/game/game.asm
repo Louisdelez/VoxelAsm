@@ -6,19 +6,32 @@
 ;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
 ;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
 ;
-; Phase 3 : scène d'essai du rendu 3D logiciel. Un sol en damier, un cube aux faces colorées qui
-; tourne au centre, un anneau de cubes en orbite ; caméra libre (déplacement au clavier, regard aux
-; flèches ou à la souris) ; infos de mise au point (F3) ; menu pause (Échap).
+; Phase 4 : scène d'essai du rendu 3D logiciel texturé. Un sol d'herbe, un bloc d'herbe qui tourne au
+; centre, un anneau de blocs en orbite (un par matière), un arbre, un mur, un bassin et des marches ;
+; caméra libre (déplacement au clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ;
+; menu pause (Échap).
 ; Unités : 1 = un bloc. Angles en radians.
 
-%define TILE_COUNT      16              ; sol : 16 × 16 cases
+%define TILE_COUNT      16              ; sol : 16 × 16 cases de 2 × 2 blocs
 %define TILE_VERTS      (TILE_COUNT + 1)
 %define RING_COUNT      8
 
 %define SKY_TOP         0x1B3A6B
 %define SKY_BOTTOM      0x9CCDEB
-%define GROUND_A        0x58A040
-%define GROUND_B        0x4C8F37
+%define GROUND_SHADE    232             ; luminosité du sol (face vers le haut, voir draw_cube)
+
+; Blocs : textures du dessus, des côtés, du dessous (table block_textures)
+%define B_GRASS         0
+%define B_DIRT          1
+%define B_STONE         2
+%define B_SAND          3
+%define B_LOG           4
+%define B_LEAVES        5
+%define B_PLANKS        6
+%define B_COBBLE        7
+%define B_BRICK         8
+%define B_WATER         9
+%define SCENERY_END     -128            ; fin de la liste du décor
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
@@ -80,6 +93,39 @@
         call    mat4_mul
 %endmacro
 
+; CUBE_VERTEX n, k : sommet n du triangle `tri` = coin k (0…3) de la face r14d (rdi = ses coins)
+%macro CUBE_VERTEX 2
+        movzx   eax, byte [rdi + %2]
+        shl     eax, 4
+        lea     rcx, [cube_clip]
+        movups  xmm0, [rcx + rax]
+        movups  [tri + %1*CV_SIZE + CV_X], xmm0
+        mov     eax, r14d
+        shl     eax, 5                          ; 4 coins × (u, v)
+        lea     rcx, [face_uv]
+        movq    xmm0, [rcx + rax + %2*8]
+        movq    [tri + %1*CV_SIZE + CV_U], xmm0
+%endmacro
+
+; GROUND_VERTEX n, gx, gz : sommet n du triangle `tri` = point (gx, gz) de la grille du sol
+; (registres 32 bits autres que r8d, r9d, ecx ; utilise eax, ecx, r8, r9, xmm0)
+%macro GROUND_VERTEX 3
+        mov     r8d, %2
+        mov     r9d, %3
+        imul    eax, r9d, TILE_VERTS
+        add     eax, r8d
+        shl     eax, 4
+        lea     rcx, [ground_clip]
+        movups  xmm0, [rcx + rax]
+        movups  [tri + %1*CV_SIZE + CV_X], xmm0
+        cvtsi2ss xmm0, r8d
+        mulss   xmm0, [ground_uv]
+        movss   [tri + %1*CV_SIZE + CV_U], xmm0
+        cvtsi2ss xmm0, r9d
+        mulss   xmm0, [ground_uv]
+        movss   [tri + %1*CV_SIZE + CV_V], xmm0
+%endmacro
+
 ; RECT x, y, largeur, hauteur, couleur — registres ou constantes, sur la surface r12.
 %macro RECT 5
         mov     rcx, r12
@@ -117,6 +163,9 @@
 game_init:
         sub     rsp, 40
         call    raster_init
+        test    eax, eax
+        jz      .return
+        call    tex_init
         test    eax, eax
         jz      .return
         mov     eax, [cam_start]
@@ -383,7 +432,7 @@ game_draw:
         call    mat4_translation
         MODEL_MUL m_a
         lea     rcx, [m_model]
-        lea     rdx, [colors_center]
+        mov     edx, B_GRASS
         call    draw_cube
 
         ; Anneau : cube k à l'angle t·vitesse + k·π/4, rayon 6, tournant sur lui-même
@@ -412,11 +461,34 @@ game_draw:
         call    mat4_translation
         MODEL_MUL m_a
         lea     rcx, [m_model]
-        lea     rdx, [colors_ring]
+        lea     edx, [r13 + B_DIRT]             ; une matière par cube
         call    draw_cube
         inc     r13d
         cmp     r13d, RING_COUNT
         jb      .ring
+
+        ; Décor fixe : blocs entiers posés sur le sol (le bloc (x, y, z) occupe x…x+1, y…y+1, z…z+1)
+        lea     r14, [scenery]
+.scenery:
+        movsx   eax, byte [r14]
+        cmp     eax, SCENERY_END
+        je      .scenery_done
+        cvtsi2ss xmm1, eax
+        addss   xmm1, [half]
+        movsx   eax, byte [r14 + 1]
+        cvtsi2ss xmm2, eax
+        addss   xmm2, [half]
+        movsx   eax, byte [r14 + 2]
+        cvtsi2ss xmm3, eax
+        addss   xmm3, [half]
+        lea     rcx, [m_model]
+        call    mat4_translation
+        lea     rcx, [m_model]
+        movzx   edx, byte [r14 + 3]
+        call    draw_cube
+        add     r14, 4
+        jmp     .scenery
+.scenery_done:
 
         ; Réticule au centre
         RECT    VIEW_W / 2 - 4, VIEW_H / 2, 9, 1, TEXT_COLOR
@@ -443,6 +515,24 @@ game_draw:
         mov     rax, r15
         APPEND_U32 ecx
         APPEND_STR str_seconds
+        APPEND_STR str_work
+        mov     r15, rax
+        mov     eax, [rbx + FR_WORK_US]
+        add     eax, 50
+        xor     edx, edx
+        mov     ecx, 100
+        div     ecx                             ; dixièmes de milliseconde
+        xor     edx, edx
+        mov     ecx, 10
+        div     ecx
+        mov     r14d, edx                       ; chiffre des dixièmes
+        mov     ecx, eax
+        mov     rax, r15
+        APPEND_U32 ecx
+        mov     byte [rax], '.'
+        inc     rax
+        APPEND_U32 r14d
+        APPEND_STR str_ms
         APPEND_STR str_tris
         APPEND_U32 [raster_drawn]
         APPEND_STR str_tris_drawn
@@ -507,8 +597,8 @@ game_draw:
         pop     rbx
         ret
 
-; draw_cube(rcx = matrice du modèle, rdx = 6 couleurs) : cube unité (−0.5…0.5) transformé, une couleur
-; par face, éclairée selon l'orientation de la face (lumière directionnelle + ambiante).
+; draw_cube(rcx = matrice du modèle, edx = bloc B_…) : cube unité (−0.5…0.5) transformé, texture de
+; la face selon le bloc, éclairée selon l'orientation de la face (lumière directionnelle + ambiante).
 draw_cube:
         push    rbx
         push    rsi
@@ -516,9 +606,11 @@ draw_cube:
         push    r12
         push    r13
         push    r14
-        sub     rsp, 40
+        push    r15
+        sub     rsp, 32
         mov     r12, rcx
-        mov     r13, rdx
+        lea     r13, [block_textures]
+        lea     r13, [r13 + rdx*4]              ; textures du bloc : dessus, côtés, dessous
         lea     rcx, [m_mvp]
         lea     rdx, [m_vp]
         mov     r8, r12
@@ -561,53 +653,40 @@ draw_cube:
         mulss   xmm4, [diffuse]
         addss   xmm4, [ambient]
         mulss   xmm4, [f256]
-        cvttss2si edx, xmm4                     ; 0…256
-        mov     ecx, [r13 + r14*4]
-        call    color_scale
-        mov     esi, eax                        ; couleur éclairée
+        cvttss2si r15d, xmm4                    ; luminosité 0…256
+        ; texture de la face
+        lea     rax, [face_slot]
+        movzx   eax, byte [rax + r14]
+        movzx   ecx, byte [r13 + rax]
+        call    tex_address
+        mov     rsi, rax
         ; deux triangles : (a, b, c) et (a, c, d)
         lea     rdi, [cube_faces]
         lea     rdi, [rdi + r14*4]
-        movzx   eax, byte [rdi]
-        movzx   ecx, byte [rdi + 1]
-        movzx   edx, byte [rdi + 2]
-        lea     r8, [cube_clip]
-        call    clip_triangle
-        movzx   eax, byte [rdi]
-        movzx   ecx, byte [rdi + 2]
-        movzx   edx, byte [rdi + 3]
-        lea     r8, [cube_clip]
-        call    clip_triangle
+        CUBE_VERTEX 0, 0
+        CUBE_VERTEX 1, 1
+        CUBE_VERTEX 2, 2
+        lea     rcx, [tri]
+        mov     rdx, rsi
+        mov     r8d, r15d
+        call    raster_triangle
+        CUBE_VERTEX 1, 2
+        CUBE_VERTEX 2, 3
+        lea     rcx, [tri]
+        mov     rdx, rsi
+        mov     r8d, r15d
+        call    raster_triangle
         inc     r14d
         cmp     r14d, 6
         jb      .face
-        add     rsp, 40
+        add     rsp, 32
+        pop     r15
         pop     r14
         pop     r13
         pop     r12
         pop     rdi
         pop     rsi
         pop     rbx
-        ret
-
-; clip_triangle(eax, ecx, edx = indices de sommets, r8 = tableau de positions projetées (16 octets),
-; esi = couleur) : copie les trois positions dans `tri` et le dessine.
-clip_triangle:
-        sub     rsp, 40
-        lea     r9, [tri]
-        shl     eax, 4
-        movups  xmm0, [r8 + rax]
-        movups  [r9 + CV_X], xmm0
-        shl     ecx, 4
-        movups  xmm0, [r8 + rcx]
-        movups  [r9 + CV_SIZE + CV_X], xmm0
-        shl     edx, 4
-        movups  xmm0, [r8 + rdx]
-        movups  [r9 + 2*CV_SIZE + CV_X], xmm0
-        mov     rcx, r9
-        mov     edx, esi
-        call    raster_triangle
-        add     rsp, 40
         ret
 
 ; draw_ground() : damier de TILE_COUNT² cases de 2 × 2 au niveau y = 0, centré sur l'origine.
@@ -649,29 +728,32 @@ draw_ground:
         jb      .vrow
 
         ; cases : a = (gx, gz), b = (gx, gz+1), c = (gx+1, gz+1), d = (gx+1, gz) — sens direct vu d'en haut
+        mov     ecx, TEX_GRASS_TOP
+        call    tex_address
+        mov     rsi, rax
         xor     r13d, r13d
 .trow:
         xor     r12d, r12d
 .tcol:
-        mov     eax, r12d
-        add     eax, r13d
-        mov     esi, GROUND_A
-        mov     ecx, GROUND_B
-        test    eax, 1
-        cmovnz  esi, ecx
-        imul    r14d, r13d, TILE_VERTS
-        add     r14d, r12d                      ; a
-        lea     r15d, [r14d + TILE_VERTS]       ; b
-        mov     eax, r14d
-        mov     ecx, r15d
-        lea     edx, [r15d + 1]                 ; c
-        lea     r8, [ground_clip]
-        call    clip_triangle
-        mov     eax, r14d
-        lea     ecx, [r15d + 1]
-        lea     edx, [r14d + 1]                 ; d
-        lea     r8, [ground_clip]
-        call    clip_triangle
+        GROUND_VERTEX 0, r12d, r13d             ; a
+        lea     eax, [r13 + 1]
+        GROUND_VERTEX 1, r12d, eax              ; b
+        lea     eax, [r12 + 1]
+        lea     edx, [r13 + 1]
+        GROUND_VERTEX 2, eax, edx               ; c
+        lea     rcx, [tri]
+        mov     rdx, rsi
+        mov     r8d, GROUND_SHADE
+        call    raster_triangle
+        lea     eax, [r12 + 1]
+        lea     edx, [r13 + 1]
+        GROUND_VERTEX 1, eax, edx               ; c
+        lea     eax, [r12 + 1]
+        GROUND_VERTEX 2, eax, r13d              ; d
+        lea     rcx, [tri]
+        mov     rdx, rsi
+        mov     r8d, GROUND_SHADE
+        call    raster_triangle
         inc     r12d
         cmp     r12d, TILE_COUNT
         jb      .tcol
@@ -686,28 +768,6 @@ draw_ground:
         pop     rdi
         pop     rsi
         pop     rbx
-        ret
-
-; eax = color_scale(ecx = couleur 0x00RRGGBB, edx = facteur 0…256) : chaque composante × facteur / 256.
-color_scale:
-        mov     eax, ecx
-        and     eax, 0xFF
-        imul    eax, edx
-        shr     eax, 8                          ; bleu
-        mov     r8d, ecx
-        shr     r8d, 8
-        and     r8d, 0xFF
-        imul    r8d, edx
-        shr     r8d, 8
-        shl     r8d, 8
-        or      eax, r8d                        ; vert
-        mov     r8d, ecx
-        shr     r8d, 16
-        and     r8d, 0xFF
-        imul    r8d, edx
-        shr     r8d, 8
-        shl     r8d, 16
-        or      eax, r8d                        ; rouge
         ret
 
 ; hud_print(ecx = x, edx = y, r8 = chaîne, r9d = taille) : texte blanc avec ombre, sur la surface r12.
@@ -786,14 +846,62 @@ cube_normals:           dd 1.0, 0.0, 0.0, 0.0,   -1.0, 0.0, 0.0, 0.0
                         dd 0.0, 0.0, 1.0, 0.0,   0.0, 0.0, -1.0, 0.0
 ; Faces (+X, −X, +Y, −Y, +Z, −Z) : coins dans le sens direct vus de l'extérieur
 cube_faces:             db 1, 3, 7, 5,  0, 4, 6, 2,  2, 6, 7, 3,  0, 1, 5, 4,  4, 5, 7, 6,  0, 2, 3, 1
+; Texture de chaque face parmi celles du bloc : 0 dessus, 1 côtés, 2 dessous
+face_slot:              db 1, 1, 0, 2, 1, 1
+; Coordonnées de texture (u, v) des coins de chaque face, dans l'ordre de cube_faces. Faces latérales :
+; v = 0 en haut, u vers la droite vu de l'extérieur ; légèrement en retrait des bords (0.02) pour
+; qu'un arrondi ne prenne jamais la colonne d'en face de la texture.
+%define T0 0.02
+%define T1 15.98
+        align   16
+face_uv:                dd T1,T1, T1,T0, T0,T0, T0,T1       ; +X
+                        dd T0,T1, T1,T1, T1,T0, T0,T0       ; −X
+                        dd T0,T0, T0,T1, T1,T1, T1,T0       ; +Y
+                        dd T0,T0, T1,T0, T1,T1, T0,T1       ; −Y
+                        dd T0,T1, T1,T1, T1,T0, T0,T0       ; +Z
+                        dd T1,T1, T1,T0, T0,T0, T0,T1       ; −Z
+; Textures de chaque bloc : dessus, côtés, dessous (et un octet de remplissage)
+block_textures:         db TEX_GRASS_TOP, TEX_GRASS_SIDE, TEX_DIRT, 0        ; B_GRASS
+                        db TEX_DIRT, TEX_DIRT, TEX_DIRT, 0                   ; B_DIRT
+                        db TEX_STONE, TEX_STONE, TEX_STONE, 0                ; B_STONE
+                        db TEX_SAND, TEX_SAND, TEX_SAND, 0                   ; B_SAND
+                        db TEX_LOG_TOP, TEX_LOG_SIDE, TEX_LOG_TOP, 0         ; B_LOG
+                        db TEX_LEAVES, TEX_LEAVES, TEX_LEAVES, 0             ; B_LEAVES
+                        db TEX_PLANKS, TEX_PLANKS, TEX_PLANKS, 0             ; B_PLANKS
+                        db TEX_COBBLE, TEX_COBBLE, TEX_COBBLE, 0             ; B_COBBLE
+                        db TEX_BRICK, TEX_BRICK, TEX_BRICK, 0                ; B_BRICK
+                        db TEX_WATER, TEX_WATER, TEX_WATER, 0                ; B_WATER
+; Décor : x, y, z, bloc ; terminé par SCENERY_END
+scenery:
+        db -8, 0, -6, B_LOG,  -8, 1, -6, B_LOG,  -8, 2, -6, B_LOG,  -8, 3, -6, B_LOG       ; arbre
+%assign lz -7
+%rep 3
+  %assign lx -9
+  %rep 3
+    %if !(lx == -8 && lz == -6)
+        db lx, 3, lz, B_LEAVES
+    %endif
+        db lx, 4, lz, B_LEAVES
+    %assign lx lx+1
+  %endrep
+  %assign lz lz+1
+%endrep
+        db -8, 5, -6, B_LEAVES,  -9, 5, -6, B_LEAVES,  -7, 5, -6, B_LEAVES
+        db -8, 5, -7, B_LEAVES,  -8, 5, -5, B_LEAVES
+        db 4, 0, -9, B_BRICK,  5, 0, -9, B_BRICK,  6, 0, -9, B_BRICK                       ; mur
+        db 4, 1, -9, B_BRICK,  5, 1, -9, B_BRICK,  6, 1, -9, B_BRICK
+        db 6, 0, 5, B_WATER,  7, 0, 5, B_WATER,  8, 0, 5, B_WATER                         ; bassin
+        db 6, 0, 6, B_WATER,  7, 0, 6, B_WATER,  8, 0, 6, B_WATER
+        db 5, 0, 5, B_SAND,  5, 0, 6, B_SAND
+        db -7, 0, 6, B_STONE,  -6, 0, 6, B_COBBLE,  -6, 1, 6, B_COBBLE                    ; marches
+        db -5, 0, 6, B_PLANKS,  -5, 1, 6, B_PLANKS,  -5, 2, 6, B_PLANKS
+        db SCENERY_END
+        align   16
         align   16
 cube_clip:              times 8 * 4 dd 0
 tri:                    times 3 * CV_SIZE db 0
 ground_clip:            times TILE_VERTS * TILE_VERTS * 4 dd 0
 
-; Couleurs des faces (+X, −X, +Y, −Y, +Z, −Z), propres au jeu
-colors_center:          dd 0xD9534F, 0x3FB6C8, 0xF0C419, 0x8E6CC9, 0x5DAA45, 0xE8873A
-colors_ring:            dd 0x9AA4AE, 0x9AA4AE, 0xB9C3CE, 0x6D7783, 0x9AA4AE, 0x9AA4AE
 
 ; Caméra et temps : cam_x … game_time se suivent (sauvegarde)
 cam_x:                  dd 0.0
@@ -833,6 +941,8 @@ ring_spin:              dd 1.3
 ring_radius:            dd 6.0
 ring_height:            dd 0.5
 tile_size:              dd 2.0
+ground_uv:              dd 32.0                 ; pixels de texture par case (2 blocs × 16)
+half:                   dd 0.5
 ground_min:             dd -16.0
 
 show_debug:             db 0
@@ -843,6 +953,8 @@ str_title:              db "VoxelAsm", 0
 str_fps:                db "Images/s : ", 0
 str_time:               db 10, "Temps : ", 0
 str_seconds:            db " s", 0
+str_work:               db "   Dessin : ", 0
+str_ms:                 db " ms", 0
 str_tris:               db 10, "Triangles : ", 0
 str_tris_drawn:         db " dessines, ", 0
 str_tris_culled:        db " elimines, ", 0

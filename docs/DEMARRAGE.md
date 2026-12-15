@@ -7,6 +7,8 @@ Le jeu est un fichier `BOOTX64.EFI`. Le firmware UEFI d'un PC le lance automatiq
 
 `make qemu-deps` (une fois), puis `make qemu` : la même image que la clé USB démarre dans QEMU avec
 OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les captures dans `build/qemu/`.
+Sur un Mac Intel, QEMU utilise la virtualisation du processeur (hvf) : le jeu tourne à sa vitesse réelle.
+Sans elle (`make qemu ACCEL=tcg`), le processeur est émulé et le rendu environ dix fois plus lent.
 
 ## Préparer une clé USB (méthode simple, sans effacer autre chose que la clé)
 
@@ -29,10 +31,12 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 3)
+## Ce que fait la version actuelle (phase 4)
 
-Messages de démarrage (écran, souris, sauvegarde), puis une scène 3D d'essai dessinée par le processeur :
-un sol en damier, un cube coloré qui tourne et un anneau de cubes en orbite. Commandes :
+Messages de démarrage (écran, souris, sauvegarde), puis une scène 3D d'essai dessinée par le processeur,
+avec des textures dessinées par le jeu lui-même au démarrage : un sol d'herbe, un bloc d'herbe qui tourne,
+un anneau de blocs en orbite (terre, pierre, sable, tronc, feuillage, planches, pavés, briques), un arbre,
+un mur, un bassin et des marches. Commandes :
 
 | Touche | Action |
 |---|---|

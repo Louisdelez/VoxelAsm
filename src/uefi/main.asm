@@ -162,6 +162,8 @@ efi_main:
         call    game_update
         cmp     eax, GAME_CONTINUE
         jne     .leave
+        call    time_now_us
+        mov     [draw_start], rax
         lea     rcx, [view]
         lea     rdx, [frame]
         call    game_draw
@@ -169,6 +171,9 @@ efi_main:
 
         ; Attend la fin de l'image (~60 par seconde).
         call    time_now_us
+        mov     rcx, rax
+        sub     rcx, [draw_start]
+        mov     [frame + FR_WORK_US], ecx       ; (affiché à l'image suivante)
         sub     rax, rbx
         cmp     rax, FRAME_US
         jae     .frame
@@ -251,6 +256,7 @@ con_out:                dq 0
 con_in:                 dq 0
 screen:                 times SURF_SIZE db 0    ; surface = framebuffer de l'écran
 frame:                  times FR_SIZE db 0
+draw_start:             dq 0
 input:                  times IN_SIZE db 0
         align   8
 save_buffer:            times SAVE_MAX db 0
