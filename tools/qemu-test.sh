@@ -61,6 +61,11 @@ capture ecran-avance
 for i in $(seq 1 8); do monitor "sendkey left"; sleep 0.1; done
 sleep 0.8
 capture ecran-tourne
+# Distance de vue + 2 (touche =), puis longue marche : le monde se charge en route (environ 70 blocs).
+monitor "sendkey equal"; sleep 0.3; monitor "sendkey equal"; sleep 0.3
+for i in $(seq 1 150); do monitor "sendkey w"; sleep 0.06; done
+sleep 1
+capture ecran-marche
 # (Pas de test de la souris : le firmware OVMF fourni avec QEMU n'a pas de pilote de souris ;
 #  la souris se vérifie sur le banc d'essai et sur une vraie machine.)
 # Pause, puis redémarrage (R) : la partie est sauvegardée.

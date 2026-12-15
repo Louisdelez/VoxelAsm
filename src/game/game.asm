@@ -1,22 +1,26 @@
-; game.asm — cœur du jeu, sans dépendance à la plateforme (hormis platform_alloc, via raster_init).
+; game.asm — cœur du jeu, sans dépendance à la plateforme (hormis platform_alloc et time_now_us).
 ;
 ;   eax = game_init()                             1 = prêt, 0 = mémoire insuffisante
 ;   eax = game_update(rcx = INPUT, rdx = FRAME)   GAME_CONTINUE, GAME_EXIT, GAME_SHUTDOWN, GAME_REBOOT
 ;   game_draw(rcx = surface, rdx = FRAME)
 ;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
 ;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
-;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde (graine de la
-;                           sauvegarde, ou nouvelle graine au hasard) ; rend la graine
+;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde autour du joueur
+;                           (graine de la sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
-; Phase 6 : un monde de blocs généré à partir d'une graine (world.asm, noise.asm), rangé en tronçons de
-; 16 × 16 × 16, maillés en ne gardant que les faces visibles, fusionnées en rectangles (mesh.asm). Caméra libre (déplacement au
+; Phase 7 : un monde infini généré à partir d'une graine (world.asm, noise.asm), chargé par colonnes de
+; tronçons de 16 × 16 × 16 autour du joueur jusqu'à la distance de vue (touches + et −), maillés en ne
+; gardant que les faces visibles, fusionnées en rectangles (mesh.asm). Caméra libre (déplacement au
 ; clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ; menu pause (Échap).
 ; Unités : 1 = un bloc. Angles en radians.
 
 %define SKY_TOP         0x1B3A6B
 %define SKY_BOTTOM      0x9CCDEB
 %define SPAWN_ABOVE     10              ; hauteur de la caméra au-dessus du sol au départ
-%define SPAWN_SEARCH    56              ; distance maximale au centre pour trouver la terre ferme
+%define SPAWN_SEARCH    56              ; distance maximale à l'origine pour trouver la terre ferme
+%define SPAWN_X         8               ; point de départ de la recherche (centre de la colonne 0, 0)
+%define SPAWN_Z         8
+%define LOAD_BUDGET_US  4000            ; temps par image pour générer et mailler autour du joueur
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
@@ -30,6 +34,7 @@
 %define SV_FLOATS       8               ; 6 flottants : x, y, z, lacet, tangage, temps
 %define SV_FLOAT_COUNT  6
 %define SV_SHOW_DEBUG   32              ; u8
+%define SV_VIEW         33              ; u8 distance de vue (0 : par défaut)
 %define SV_SEED         36              ; u32 graine du monde
 %define SV_SIZE         40
 
@@ -144,6 +149,8 @@ game_save:
         mov     [rdx + SV_SHOW_DEBUG], al
         mov     eax, [world_seed]
         mov     [rdx + SV_SEED], eax
+        mov     al, [view_distance]
+        mov     [rdx + SV_VIEW], al
         mov     eax, SV_SIZE
         ret
 
@@ -180,6 +187,15 @@ game_load:
         mov     [show_debug], al
         mov     eax, [rcx + SV_SEED]
         mov     [world_seed], eax
+        movzx   eax, byte [rcx + SV_VIEW]
+        cmp     eax, VIEW_MIN
+        jb      .default_view
+        cmp     eax, VIEW_MAX
+        jbe     .view
+.default_view:
+        mov     eax, VIEW_DEFAULT
+.view:
+        mov     [view_distance], eax
         mov     byte [resumed], 1
         mov     eax, 1
         ret
@@ -195,16 +211,24 @@ game_start:
         mov     [world_seed], eax
 .build:
         mov     ecx, [world_seed]
-        call    world_build
+        call    world_start
         cmp     byte [resumed], 0
-        jne     .done
+        jne     .load
+        mov     ecx, SPAWN_X                    ; nouvelle partie : le monde autour de l'origine, puis
+        mov     edx, SPAWN_Z                    ; la terre ferme la plus proche
+        xor     r8d, r8d
+        call    world_update
         call    find_spawn
-.done:
+.load:
+        cvttss2si ecx, [cam_x]                  ; tout ce qui est visible depuis la position de départ
+        cvttss2si edx, [cam_z]
+        xor     r8d, r8d
+        call    world_update
         mov     eax, [world_seed]
         add     rsp, 40
         ret
 
-; find_spawn() : caméra au-dessus de la terre ferme la plus proche du centre (cherchée sur des carrés
+; find_spawn() : caméra au-dessus de la terre ferme la plus proche de (SPAWN_X, SPAWN_Z) (cherchée sur des carrés
 ; de plus en plus grands autour du centre), quelques blocs au-dessus du sol.
 find_spawn:
         push    rbx
@@ -233,8 +257,8 @@ find_spawn:
         cmp     eax, ebx
         jne     .next
 .candidate:
-        lea     ecx, [rsi + WORLD_X / 2]
-        lea     edx, [rdi + WORLD_Z / 2]
+        lea     ecx, [rsi + SPAWN_X]
+        lea     edx, [rdi + SPAWN_Z]
         call    world_top
         cmp     eax, SEA_LEVEL + 1
         ja      .found                          ; plus haut que l'eau
@@ -250,18 +274,18 @@ find_spawn:
         jbe     .ring
         xor     esi, esi                        ; que de l'eau : le centre
         xor     edi, edi
-        mov     ecx, WORLD_X / 2
-        mov     edx, WORLD_Z / 2
+        mov     ecx, SPAWN_X
+        mov     edx, SPAWN_Z
         call    world_top
 .found:
         add     eax, SPAWN_ABOVE
         cvtsi2ss xmm0, eax
         movss   [cam_y], xmm0
-        lea     eax, [rsi + WORLD_X / 2]
+        lea     eax, [rsi + SPAWN_X]
         cvtsi2ss xmm0, eax
         addss   xmm0, [half_block]
         movss   [cam_x], xmm0
-        lea     eax, [rdi + WORLD_Z / 2]
+        lea     eax, [rdi + SPAWN_Z]
         cvtsi2ss xmm0, eax
         addss   xmm0, [half_block]
         movss   [cam_z], xmm0
@@ -305,8 +329,25 @@ game_update:
 
 .playing:
         cmp     byte [rbx + IN_PRESSED + KEY_F3], 0
-        je      .time
+        je      .view_keys
         xor     byte [show_debug], 1
+.view_keys:                                     ; distance de vue : + (ou =) et −
+        movzx   edx, word [rbx + IN_CHAR]
+        mov     eax, [view_distance]
+        cmp     edx, '+'
+        je      .farther
+        cmp     edx, '='
+        je      .farther
+        cmp     edx, '-'
+        jne     .time
+        cmp     eax, VIEW_MIN
+        jbe     .time
+        dec     dword [view_distance]
+        jmp     .time
+.farther:
+        cmp     eax, VIEW_MAX
+        jae     .time
+        inc     dword [view_distance]
 .time:
         cvtsi2ss xmm0, dword [rsi + FR_DT_US]
         mulss   xmm0, [micro]
@@ -368,7 +409,18 @@ game_update:
         mulss   xmm0, xmm5
         addss   xmm0, [cam_y]
         movss   [cam_y], xmm0
+        movss   xmm0, [cam_x]                   ; le monde est infini, la précision des flottants non
+        FCLAMP  xmm0, [world_min], [world_max]
+        movss   [cam_x], xmm0
+        movss   xmm0, [cam_z]
+        FCLAMP  xmm0, [world_min], [world_max]
+        movss   [cam_z], xmm0
 .continue:
+        ; monde autour du joueur : quelques millisecondes de génération et de maillage par image
+        cvttss2si ecx, [cam_x]
+        cvttss2si edx, [cam_z]
+        mov     r8d, LOAD_BUDGET_US
+        call    world_update
         mov     eax, GAME_CONTINUE
 .return:
         add     rsp, 40
@@ -400,23 +452,12 @@ game_draw:
         mov     rcx, r12
         call    raster_begin
 
-        ; Vue = Rx(−tangage) × Ry(−lacet) × T(−position) ; vue-projection = P × vue
-        lea     rcx, [m_a]
-        movss   xmm1, [cam_x]
-        xorps   xmm1, [sign_bit]
-        movss   xmm2, [cam_y]
-        xorps   xmm2, [sign_bit]
-        movss   xmm3, [cam_z]
-        xorps   xmm3, [sign_bit]
-        call    mat4_translation
-        lea     rcx, [m_b]
+        ; Vue = Rx(−tangage) × Ry(−lacet) ; vue-projection = P × vue. La translation de la caméra n'y est pas :
+        ; world_draw place chaque tronçon relativement à la caméra (précision loin de l'origine).
+        lea     rcx, [m_view]
         movss   xmm1, [cam_yaw]
         xorps   xmm1, [sign_bit]
         call    mat4_rotation_y
-        lea     rcx, [m_view]
-        lea     rdx, [m_b]
-        lea     r8, [m_a]
-        call    mat4_mul
         lea     rcx, [m_b]
         movss   xmm1, [cam_pitch]
         xorps   xmm1, [sign_bit]
@@ -487,22 +528,24 @@ game_draw:
         APPEND_STR str_seed
         APPEND_U32 [world_seed]
         APPEND_STR str_generated
-        APPEND_U32 [gen_carved]
-        APPEND_STR str_carved
-        APPEND_U32 [gen_ores]
-        APPEND_STR str_ores
-        APPEND_U32 [gen_trees]
-        APPEND_STR str_trees
-        APPEND_STR str_chunks
+        APPEND_U32 [gen_columns]
+        APPEND_STR str_columns
+        APPEND_STR str_view
+        APPEND_U32 [view_distance]
+        APPEND_STR str_view_keys
         APPEND_U32 [chunks_drawn]
-        APPEND_STR str_chunks_total
+        APPEND_STR str_chunks_drawn
         APPEND_STR str_quads
         APPEND_U32 [quads_drawn]
         APPEND_STR str_quads_total
         APPEND_U32 [mesh_quads]
-        APPEND_STR str_quads_faces
-        APPEND_U32 [mesh_faces]
+        APPEND_STR str_quads_pages
+        APPEND_U32 [pages_used]
         APPEND_STR str_quads_end
+        cmp     byte [mesh_full], 0
+        je      .pages_ok
+        APPEND_STR str_mesh_full
+.pages_ok:
         APPEND_STR str_camera
         cvtss2si ecx, [cam_x]
         APPEND_I32 ecx
@@ -627,6 +670,8 @@ pitch_min:              dd -1.5
 pitch_max:              dd 1.5
 save_min:               dd -100000.0
 save_max:               dd 100000.0
+world_min:              dd -100000.0            ; ±WORLD_LIMIT
+world_max:              dd 100000.0
 
 world_seed:             dd 0                    ; graine du monde
 show_debug:             db 0
@@ -645,15 +690,15 @@ str_tris_culled:        db " elimines, ", 0
 str_tris_clipped:       db " decoupes", 0
 str_seed:               db 10, "Monde : graine ", 0
 str_generated:          db ", ", 0
-str_carved:             db " blocs creuses, ", 0
-str_ores:               db " minerais, ", 0
-str_trees:              db " arbres", 0
-str_chunks:             db 10, "Rendu : ", 0
-str_chunks_total:       db " troncons dessines sur 256", 0
+str_columns:            db " colonnes generees", 0
+str_view:               db 10, "Rendu : distance de vue ", 0
+str_view_keys:          db " troncons (+/-), ", 0
+str_chunks_drawn:       db " troncons dessines", 0
 str_quads:              db 10, "Faces : ", 0
 str_quads_total:        db " dessinees sur ", 0
-str_quads_faces:        db " (", 0
-str_quads_end:          db " avant fusion)", 0
+str_quads_pages:        db " en memoire (", 0
+str_quads_end:          db " pages de 4 Kio)", 0
+str_mesh_full:          db " PLEIN", 0
 str_camera:             db 10, "Camera : x ", 0
 str_y:                  db ", y ", 0
 str_z:                  db ", z ", 0

@@ -1,8 +1,9 @@
 ; mesh.asm — maillage des tronçons et leur dessin.
 ;
 ;   eax = mesh_init()           alloue la réserve de faces ; 1 = réussi
-;   mesh_build_all()            maille tous les tronçons du monde
-;   world_draw(rcx = matrice vue-projection, rdx = position de la caméra (x, y, z))
+;   mesh_column(ecx = case, edx = cx, r8d = cz)   maille les WORLD_CY tronçons d'une colonne générée
+;   mesh_free_column(ecx = case)                  rend leurs pages à la réserve
+;   world_draw(rcx = matrice vue-projection sans la translation de la caméra, rdx = position de la caméra)
 ;
 ; Maillage : seules les faces visibles (bloc plein contre de l'air) sont gardées, et les faces voisines de
 ; même orientation et de même texture sont fusionnées en rectangles (« maillage glouton ») : pour chaque
@@ -13,9 +14,15 @@
 ; Une face (« quad », QUAD_SIZE octets) : coin de départ (x, y, z) dans le tronçon, étendue (sx, sy, sz)
 ; en blocs (1 sur l'axe de la normale), orientation (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z), texture.
 ;
-; Dessin : un tronçon est éliminé si ses 8 coins sont du mauvais côté d'un même plan du champ de vision ;
-; les autres sont dessinés du plus proche au plus lointain (les pixels cachés sont alors rejetés par le
-; test de profondeur avant d'être texturés) ;
+; Les faces d'un tronçon sont rangées dans des pages de PAGE_BYTES octets chaînées entre elles (pointeur
+; vers la suivante au début de la page), prises dans une réserve de MESH_PAGES pages et rendues quand le
+; tronçon est remaillé ou s'éloigne : la mémoire suit ce qui est chargé, sans trous ni déplacements.
+;
+; Dessin : les colonnes sont parcourues du plus proche au plus lointain (table ring de world.asm), ce qui
+; fait rejeter les pixels cachés par le test de profondeur avant qu'ils soient texturés ; un tronçon est
+; éliminé si ses 8 coins sont du mauvais côté d'un même plan du champ de vision.
+; Les positions sont relatives à la caméra (coordonnées entières des tronçons moins la position de la
+; caméra) : les flottants restent précis même loin de l'origine ;
 ; une face est éliminée si la caméra est derrière son plan (avant toute transformation). Les coins d'une
 ; face sont transformés par la matrice vue-projection de façon incrémentale :
 ; P = M·(origine du tronçon) + x·colonne0 + y·colonne1 + z·colonne2.
@@ -29,10 +36,12 @@
 %define Q_SZ            5
 %define Q_DIR           6
 %define Q_TEX           7
-%define QUAD_POOL       (1 << 21)               ; octets réservés aux faces de tout le monde (2 Mio)
+%define PAGE_BYTES      4096
+%define PAGE_QUADS      ((PAGE_BYTES - 8) / QUAD_SIZE)  ; 511 faces après le pointeur vers la page suivante
+%define MESH_PAGES      4096                    ; réserve : 16 Mio
 
-; Descripteur de tronçon (CH_SIZE octets), dans l'ordre (cy, cz, cx)
-%define CH_QUADS        0                       ; u64 première face
+; Descripteur de tronçon (CH_SIZE octets) : tronçon cy de la case s au numéro s × WORLD_CY + cy
+%define CH_PAGES        0                       ; u64 première page (0 : aucune face)
 %define CH_COUNT        8                       ; u32 nombre de faces
 %define CH_SIZE         16
 
@@ -40,60 +49,112 @@
 
 mesh_init:
         sub     rsp, 40
-        mov     ecx, QUAD_POOL
+        mov     ecx, WORLD_CHUNKS * CH_SIZE
         call    platform_alloc
-        mov     [quad_pool], rax
         test    rax, rax
-        setnz   al
-        movzx   eax, al
+        jz      .fail
+        mov     [chunk_desc], rax
+        mov     ecx, MESH_PAGES * PAGE_BYTES
+        call    platform_alloc
+        test    rax, rax
+        jz      .fail
+        ; toutes les pages dans la liste des pages libres
+        mov     ecx, MESH_PAGES
+        xor     edx, edx
+.page:
+        mov     [rax], rdx
+        mov     rdx, rax
+        add     rax, PAGE_BYTES
+        dec     ecx
+        jnz     .page
+        mov     [page_free], rdx
+        mov     eax, 1
+        add     rsp, 40
+        ret
+.fail:
+        xor     eax, eax
         add     rsp, 40
         ret
 
-mesh_build_all:
+mesh_column:
         push    rbx
         push    rsi
+        push    rdi
+        push    r12
         sub     rsp, 40
-        mov     rax, [quad_pool]
-        mov     [quad_next], rax
-        mov     dword [mesh_faces], 0
-        mov     dword [mesh_quads], 0
-        mov     byte [mesh_full], 0
-        xor     ebx, ebx                        ; tronçon
-.chunk:
-        ; coordonnées du tronçon depuis son numéro : (cy × WORLD_CZ + cz) × WORLD_CX + cx
-        xor     edx, edx
-        mov     eax, ebx
-        mov     ecx, WORLD_CX
-        div     ecx
+        mov     ebx, ecx
         shl     edx, CHUNK_SHIFT
         mov     [mesh_ox], edx
-        xor     edx, edx
-        mov     ecx, WORLD_CZ
-        div     ecx
-        shl     edx, CHUNK_SHIFT
-        mov     [mesh_oz], edx
+        shl     r8d, CHUNK_SHIFT
+        mov     [mesh_oz], r8d
+        call    mesh_free_column                ; (ecx = case)
+        mov     rdi, [chunk_desc]
+        mov     eax, ebx
+        shl     eax, 6                          ; × WORLD_CY × CH_SIZE
+        add     rdi, rax
+        xor     esi, esi                        ; cy
+.chunk:
+        mov     eax, esi
         shl     eax, CHUNK_SHIFT
         mov     [mesh_oy], eax
-        lea     rsi, [world_chunks]
-        mov     eax, ebx
-        shl     eax, 4                          ; × CH_SIZE
-        add     rsi, rax
-        mov     rax, [quad_next]
-        mov     [rsi + CH_QUADS], rax
+        lea     rax, [rdi + CH_PAGES]           ; la première page s'accrochera ici
+        mov     [mesh_link], rax
+        mov     qword [rdi + CH_PAGES], 0
+        mov     dword [mesh_left], 0
+        mov     dword [mesh_count], 0
         call    mesh_chunk
-        mov     rax, [quad_next]
-        sub     rax, [rsi + CH_QUADS]
-        shr     rax, 3                          ; / QUAD_SIZE
-        mov     [rsi + CH_COUNT], eax
-        inc     ebx
-        cmp     ebx, WORLD_CHUNKS
+        mov     eax, [mesh_count]
+        mov     [rdi + CH_COUNT], eax
+        add     [mesh_quads], eax
+        add     rdi, CH_SIZE
+        inc     esi
+        cmp     esi, WORLD_CY
         jb      .chunk
+        mov     rax, [col_info]
+        shl     ebx, 4
+        or      byte [rax + rbx + CO_STATE], COL_MESHED
         add     rsp, 40
+        pop     r12
+        pop     rdi
         pop     rsi
         pop     rbx
         ret
 
-; mesh_chunk() : maille le tronçon d'origine (mesh_ox, mesh_oy, mesh_oz) ; ajoute ses faces à quad_next.
+; Feuille : utilise eax, ecx, edx, r8, r9.
+mesh_free_column:
+        mov     rax, [col_info]
+        mov     edx, ecx
+        shl     edx, 4
+        and     byte [rax + rdx + CO_STATE], 0xFF ^ COL_MESHED
+        mov     rdx, [chunk_desc]
+        mov     eax, ecx
+        shl     eax, 6
+        add     rdx, rax
+        mov     ecx, WORLD_CY
+.chunk:
+        mov     eax, [rdx + CH_COUNT]
+        sub     [mesh_quads], eax
+        mov     dword [rdx + CH_COUNT], 0
+        mov     rax, [rdx + CH_PAGES]
+        mov     qword [rdx + CH_PAGES], 0
+.page:
+        test    rax, rax
+        jz      .next
+        mov     r8, [rax]                       ; page suivante
+        mov     r9, [page_free]
+        mov     [rax], r9
+        mov     [page_free], rax
+        dec     dword [pages_used]
+        mov     rax, r8
+        jmp     .page
+.next:
+        add     rdx, CH_SIZE
+        dec     ecx
+        jnz     .chunk
+        ret
+
+; mesh_chunk() : maille le tronçon d'origine (mesh_ox, mesh_oy, mesh_oz) ; ajoute ses faces à la chaîne de
+; pages commencée en mesh_link (mesh_left places dans la page en cours, à mesh_write).
 mesh_chunk:
         push    rbx
         push    rsi
@@ -161,7 +222,6 @@ mesh_chunk:
         mov     ecx, [face_slot_cur]
         movzx   ebx, byte [rax + rcx]
         inc     ebx
-        inc     dword [mesh_faces]
 .store:
         mov     [rdi], bl
         inc     rdi
@@ -229,12 +289,24 @@ mesh_chunk:
         inc     r8d
         cmp     r8d, edi
         jb      .clear_row
-        ; écrit la face
-        mov     rdx, [quad_next]
-        mov     r8, [quad_pool]
-        add     r8, QUAD_POOL - QUAD_SIZE
-        cmp     rdx, r8
-        ja      .pool_full
+        ; écrit la face (dans une nouvelle page si la page en cours est pleine)
+        cmp     dword [mesh_left], 0
+        jne     .room
+        mov     rdx, [page_free]
+        test    rdx, rdx
+        jz      .pool_full
+        mov     r8, [rdx]
+        mov     [page_free], r8
+        mov     qword [rdx], 0
+        mov     r8, [mesh_link]
+        mov     [r8], rdx                       ; accrochée à la fin de la chaîne
+        mov     [mesh_link], rdx
+        add     rdx, 8
+        mov     [mesh_write], rdx
+        mov     dword [mesh_left], PAGE_QUADS
+        inc     dword [pages_used]
+.room:
+        mov     rdx, [mesh_write]
         lea     r9, [mesh_pos]                  ; coin de départ : (n = tranche, a = i, b = j)
         mov     eax, [axis_n]
         mov     [r9 + rax*4], r13d
@@ -264,8 +336,9 @@ mesh_chunk:
         mov     [rdx + Q_DIR], r12b
         lea     eax, [rbx - 1]
         mov     [rdx + Q_TEX], al
-        add     qword [quad_next], QUAD_SIZE
-        inc     dword [mesh_quads]
+        add     qword [mesh_write], QUAD_SIZE
+        dec     dword [mesh_left]
+        inc     dword [mesh_count]
         jmp     .greedy_next
 .pool_full:
         mov     byte [mesh_full], 1             ; réserve pleine : face abandonnée
@@ -318,7 +391,7 @@ world_draw:
         push    r14
         push    r15
         sub     rsp, 32
-        ; colonnes de la matrice (rangée par colonnes) et position de la caméra
+        ; colonnes de la matrice (rangée par colonnes)
         movups  xmm0, [rcx]
         movaps  [vp_col0], xmm0
         movups  xmm0, [rcx + 16]
@@ -327,124 +400,131 @@ world_draw:
         movaps  [vp_col2], xmm0
         movups  xmm0, [rcx + 48]
         movaps  [vp_col3], xmm0
-        mov     eax, [rdx]
-        mov     [camera_pos], eax
-        mov     eax, [rdx + 4]
-        mov     [camera_pos + 4], eax
-        mov     eax, [rdx + 8]
-        mov     [camera_pos + 8], eax
+        ; caméra : parties entière et fractionnaire
+        movss   xmm0, [rdx]
+        FLOOR   xmm0, eax, xmm1
+        mov     [cam_int], eax
+        movss   [cam_frac], xmm0
+        movss   xmm0, [rdx + 4]
+        FLOOR   xmm0, eax, xmm1
+        mov     [cam_int + 4], eax
+        movss   [cam_frac + 4], xmm0
+        movss   xmm0, [rdx + 8]
+        FLOOR   xmm0, eax, xmm1
+        mov     [cam_int + 8], eax
+        movss   [cam_frac + 8], xmm0
         mov     dword [quads_drawn], 0
+        mov     dword [chunks_drawn], 0
+        mov     eax, [cam_int]
+        sar     eax, CHUNK_SHIFT
+        mov     [center_cx], eax
+        mov     eax, [cam_int + 8]
+        sar     eax, CHUNK_SHIFT
+        mov     [center_cz], eax
+        ; tronçons d'une colonne : du haut vers le bas si la caméra est dans la moitié haute du monde
+        xor     eax, eax
+        cmp     dword [cam_int + 4], WORLD_Y / 2
+        jl      .order
+        mov     eax, WORLD_CY - 1
+.order:
+        mov     [draw_flip], eax
+        mov     eax, [view_distance]
+        mov     r12d, eax
+        imul    r12d, eax
+        add     r12d, eax                       ; distance² limite
 
-        ; 1. Tronçons non vides dans le champ de vision, avec le carré de leur distance à la caméra
-        xor     edi, edi                        ; nombre retenu
-        xor     ebx, ebx                        ; tronçon
-.select:
-        lea     r12, [world_chunks]
-        mov     eax, ebx
+        xor     ebx, ebx                        ; entrée de ring
+.column:
+        cmp     ebx, [ring_count]
+        jae     .done
+        lea     rax, [ring]
+        mov     eax, [rax + rbx*4]
+        RING_ENTRY r8d
+        cmp     r8d, r12d
+        ja      .done
+        mov     [draw_cx], ecx
+        mov     [draw_cz], edx
+        call    column_state
+        test    eax, COL_MESHED
+        jz      .next_column
+        mov     r13d, r10d                      ; case
+        xor     r14d, r14d                      ; k : cy = k xor draw_flip
+.chunk:
+        mov     edx, r14d
+        xor     edx, [draw_flip]
+        mov     eax, r13d
+        shl     eax, 2
+        add     eax, edx
         shl     eax, 4
-        cmp     dword [r12 + rax + CH_COUNT], 0
-        je      .select_next
-        mov     ecx, ebx
+        mov     rdi, [chunk_desc]
+        add     rdi, rax
+        cmp     dword [rdi + CH_COUNT], 0
+        je      .next_chunk
+        mov     ecx, [draw_cx]
+        mov     r8d, [draw_cz]
         call    chunk_setup
-        mov     r14d, 0xFFFF                    ; ET des codes de sortie des coins
-        xor     r15d, r15d                      ; coin
+        ; élimination : les 8 coins du tronçon hors d'un même plan du champ de vision
+        mov     r15d, 0xFFFF                    ; ET des codes de sortie des coins
+        xor     esi, esi                        ; coin
 .box_corner:
         xorps   xmm1, xmm1
         xorps   xmm2, xmm2
         xorps   xmm3, xmm3
-        test    r15d, 1
+        test    esi, 1
         jz      .box_y
         movss   xmm1, [f16]
 .box_y:
-        test    r15d, 2
+        test    esi, 2
         jz      .box_z
         movss   xmm2, [f16]
 .box_z:
-        test    r15d, 4
+        test    esi, 4
         jz      .box_clip
         movss   xmm3, [f16]
 .box_clip:
         CORNER_CLIP
         movaps  [box_vertex], xmm0
+        push    rsi
+        sub     rsp, 8
         lea     rsi, [box_vertex]
         call    outcode
-        and     r14d, eax
-        jz      .keep                           ; un coin du bon côté de chaque plan
-        inc     r15d
-        cmp     r15d, 8
+        add     rsp, 8
+        pop     rsi
+        and     r15d, eax
+        jz      .visible                        ; un coin du bon côté de chaque plan
+        inc     esi
+        cmp     esi, 8
         jb      .box_corner
-        jmp     .select_next                    ; tous hors d'un même plan : invisible
-.keep:
-        ; distance² entre la caméra et le centre du tronçon (flottant positif : se trie comme un entier)
-        movaps  xmm0, [chunk_origin]
-        addps   xmm0, [chunk_half]
-        subps   xmm0, [camera_pos]
-        mulps   xmm0, xmm0
-        movaps  xmm1, xmm0
-        shufps  xmm1, xmm1, 0x55
-        addss   xmm0, xmm1
-        movhlps xmm1, xmm1
-        addss   xmm0, xmm1                      ; (la 4e composante est nulle)
-        movd    eax, xmm0
-        shl     rax, 32
-        or      rax, rbx                        ; clé : distance, puis numéro du tronçon
-        lea     rcx, [draw_order]
-        mov     [rcx + rdi*8], rax
-        inc     edi
-.select_next:
-        inc     ebx
-        cmp     ebx, WORLD_CHUNKS
-        jb      .select
-        mov     [chunks_drawn], edi
-
-        ; 2. Tri par insertion, du plus proche au plus lointain
-        lea     rcx, [draw_order]
-        mov     r8d, 1
-.sort:
-        cmp     r8d, edi
-        jae     .draw
-        mov     rax, [rcx + r8*8]               ; clé à insérer
-        mov     r9d, r8d
-.shift:
-        test    r9d, r9d
-        jz      .insert
-        mov     rdx, [rcx + r9*8 - 8]
-        cmp     rdx, rax
-        jbe     .insert
-        mov     [rcx + r9*8], rdx
-        dec     r9d
-        jmp     .shift
-.insert:
-        mov     [rcx + r9*8], rax
-        inc     r8d
-        jmp     .sort
-
-        ; 3. Dessin dans cet ordre : les pixels cachés échouent au test de profondeur sans être texturés
-.draw:
-        xor     r15d, r15d
-.draw_chunk:
-        cmp     r15d, edi
-        jae     .done
-        lea     rcx, [draw_order]
-        mov     ebx, [rcx + r15*8]              ; numéro du tronçon (32 bits bas de la clé)
-        mov     ecx, ebx
-        call    chunk_setup
-        movaps  xmm0, [camera_pos]
-        subps   xmm0, [chunk_origin]
+        jmp     .next_chunk
+.visible:
+        inc     dword [chunks_drawn]
+        movaps  xmm0, [chunk_origin]            ; caméra vue depuis le coin du tronçon
+        xorps   xmm0, [sign_all]
         movaps  [camera_local], xmm0
-        lea     r12, [world_chunks]
-        mov     eax, ebx
-        shl     eax, 4
-        add     r12, rax
-        mov     r13d, [r12 + CH_COUNT]
-        mov     rsi, [r12 + CH_QUADS]
+        mov     r15d, [rdi + CH_COUNT]          ; faces restantes
+        mov     rdi, [rdi + CH_PAGES]
+.page:
+        lea     rsi, [rdi + 8]
+        mov     eax, PAGE_QUADS
+        cmp     r15d, eax
+        cmovb   eax, r15d
+        sub     r15d, eax
+        mov     [draw_left], eax
 .quad:
         call    draw_quad
         add     rsi, QUAD_SIZE
-        dec     r13d
+        dec     dword [draw_left]
         jnz     .quad
-        inc     r15d
-        jmp     .draw_chunk
+        mov     rdi, [rdi]
+        test    r15d, r15d
+        jnz     .page
+.next_chunk:
+        inc     r14d
+        cmp     r14d, WORLD_CY
+        jb      .chunk
+.next_column:
+        inc     ebx
+        jmp     .column
 .done:
         add     rsp, 32
         pop     r15
@@ -456,22 +536,21 @@ world_draw:
         pop     rbx
         ret
 
-; chunk_setup(ecx = numéro du tronçon) : chunk_origin = coin du tronçon (x, y, z, 0),
-; chunk_base = M·(origine, 1). Feuille ; utilise eax, ecx, edx, xmm0..xmm3.
+; chunk_setup(ecx = cx, edx = cy, r8d = cz) : chunk_origin = coin du tronçon relatif à la caméra (x, y, z, 0),
+; chunk_base = M·(origine, 1). Feuille ; utilise ecx, edx, r8, xmm0..xmm3.
 chunk_setup:
-        xor     edx, edx
-        mov     eax, ecx
-        mov     ecx, WORLD_CX
-        div     ecx
+        shl     ecx, CHUNK_SHIFT
+        sub     ecx, [cam_int]
+        cvtsi2ss xmm1, ecx
+        subss   xmm1, [cam_frac]
         shl     edx, CHUNK_SHIFT
-        cvtsi2ss xmm1, edx
-        xor     edx, edx
-        mov     ecx, WORLD_CZ
-        div     ecx
-        shl     edx, CHUNK_SHIFT
-        cvtsi2ss xmm3, edx
-        shl     eax, CHUNK_SHIFT
-        cvtsi2ss xmm2, eax
+        sub     edx, [cam_int + 4]
+        cvtsi2ss xmm2, edx
+        subss   xmm2, [cam_frac + 4]
+        shl     r8d, CHUNK_SHIFT
+        sub     r8d, [cam_int + 8]
+        cvtsi2ss xmm3, r8d
+        subss   xmm3, [cam_frac + 8]
         movss   [chunk_origin], xmm1
         movss   [chunk_origin + 4], xmm2
         movss   [chunk_origin + 8], xmm3
@@ -614,12 +693,17 @@ vp_col3:                times 4 dd 0
 chunk_base:             times 4 dd 0
 box_vertex:             times 4 dd 0
 sign_mask:              dd 0x80000000, 0, 0, 0
+sign_all:               times 4 dd 0x80000000
 ; 4 sommets de découpage, plus un 5e : le sommet 0 y est recopié pour former (2, 3, 0)
 quad_vertices:          times 5 * CV_SIZE db 0
-camera_pos:             times 4 dd 0              ; (4e composante nulle)
 camera_local:           times 4 dd 0
 chunk_origin:           times 4 dd 0
-chunk_half:             dd 8.0, 8.0, 8.0, 0.0     ; centre d'un tronçon depuis son coin
+cam_int:                dd 0, 0, 0              ; position de la caméra : partie entière
+cam_frac:               dd 0, 0, 0              ; … et fractionnaire
+draw_cx:                dd 0
+draw_cz:                dd 0
+draw_flip:              dd 0
+draw_left:              dd 0
 f16:                    dd 16.0
 uv_inset:               dd 0.02
 
@@ -655,17 +739,19 @@ normal_y:               dd 0
 normal_z:               dd 0
 face_slot_cur:          dd 0
 mesh_mask:              times CHUNK_SIZE * CHUNK_SIZE db 0
-quad_pool:              dq 0
-quad_next:              dq 0
-world_chunks:           times WORLD_CHUNKS * CH_SIZE db 0
+mesh_left:              dd 0                    ; places restantes dans la page en cours
+mesh_count:             dd 0                    ; faces du tronçon en cours
+        align   8
+mesh_write:             dq 0                    ; prochaine face dans la page en cours
+mesh_link:              dq 0                    ; où accrocher la prochaine page
+page_free:              dq 0                    ; liste des pages libres
+chunk_desc:             dq 0                    ; WORLD_CHUNKS descripteurs
 
 ; Statistiques (infos F3)
-mesh_faces:             dd 0                    ; faces visibles avant fusion
-mesh_quads:             dd 0                    ; rectangles après fusion
-mesh_full:              db 0                    ; 1 = réserve de faces pleine (monde incomplet)
+mesh_quads:             dd 0                    ; faces en mémoire (rectangles après fusion)
+pages_used:             dd 0
+mesh_full:              db 0                    ; 1 = réserve de pages épuisée (faces abandonnées)
         align   4
 chunks_drawn:           dd 0
-        align   8
-draw_order:             times WORLD_CHUNKS dq 0       ; tronçons à dessiner : (distance² << 32) | numéro
 quads_drawn:            dd 0
 %endif

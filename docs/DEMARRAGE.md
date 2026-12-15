@@ -31,10 +31,11 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 6)
+## Ce que fait la version actuelle (phase 7, premier volet)
 
-Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs de 128 × 64 × 128 généré à partir
-d'une graine tirée au hasard (affichée au démarrage et dans les infos F3) : îles et continents, collines,
+Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
+haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
+au démarrage et dans les infos F3) : îles et continents, collines,
 montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est dessiné par le processeur avec des
 textures que le jeu dessine lui-même au démarrage. Une nouvelle partie donne un nouveau monde ; une partie
 reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` sur la clé (ou dans `build/esp/` sur le
@@ -46,6 +47,7 @@ banc d'essai). On vole librement au-dessus ; il n'y a pas encore de collisions. 
 | Q/A, D | pas de côté |
 | Flèches ou souris | regarder (tourner, lever/baisser la tête) |
 | Espace, C | monter, descendre |
+| + (ou =), − | distance de vue : de 2 à 12 tronçons de 16 blocs (6 au départ ; gardée dans la sauvegarde) |
 | F3 | afficher ou masquer les infos (images/s, triangles, position) |
 
 Le firmware UEFI ne signale pas quand une touche est relâchée : une touche compte comme tenue tant que

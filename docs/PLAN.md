@@ -104,9 +104,17 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Nouveaux blocs et textures : neige, gravier, trois minerais. Le joueur apparaît sur la terre ferme la plus
   proche du centre. Génération : ~0,2 s sur le banc d'essai, ~0,4 s dans QEMU.
 
-### Phase 7 — Monde infini et performances ⬜
-- Chargement/déchargement des chunks autour du joueur, distance de vue réglable.
-- **Plusieurs cœurs** via `EFI_MP_SERVICES_PROTOCOL` : génération et rendu répartis par tuiles d'écran.
+### Phase 7 — Monde infini et performances (premier volet ✅, plusieurs cœurs ⬜)
+- ✅ Monde infini à l'horizontale : fenêtre de 32 × 32 colonnes de tronçons en mémoire (16 Mio), où la colonne
+  (cx, cz) occupe la case (cx mod 32, cz mod 32). Les colonnes sont générées (rayon distance + 1), maillées
+  (rayon distance, il faut les 4 voisines) puis dessinées autour du joueur, les plus proches d'abord, avec
+  un budget de 4 ms par image ; les maillages au-delà de distance + 2 sont libérés.
+- ✅ Génération par colonne sans dépendance aux autres (arbres des voisines recalculés) : une colonne jetée puis
+  regénérée revient à l'identique (vérifié dans QEMU : même vue après une marche et après un redémarrage).
+- ✅ Faces rangées dans des pages de 4 Kio chaînées (réserve de 4096 pages), rendues à la réserve.
+- ✅ Distance de vue réglable (touches + et −, de 2 à 12 tronçons), gardée dans la sauvegarde.
+- ✅ Dessin relatif à la caméra (entiers des tronçons − position) : précis loin de l'origine (testé à x = −5000).
+- ⬜ **Plusieurs cœurs** via `EFI_MP_SERVICES_PROTOCOL` : génération et rendu répartis par tuiles d'écran.
 
 ## Gameplay
 
