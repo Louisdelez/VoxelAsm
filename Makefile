@@ -38,6 +38,7 @@ qemu-test: image
 # Le jeu : image PE32+ construite par NASM en sortie brute.
 $(EFI): $(GAME_SRCS) | $(BUILD) $(NASM)
 	$(NASM) -f bin -I src/ -o $@ src/uefi/image.asm
+	/usr/bin/python3 -I tools/check-pic.py $@ || { rm -f $@; exit 1; }
 
 # Arborescence de la partition EFI, telle qu'elle doit être sur la clé USB.
 $(ESP)/EFI/BOOT/BOOTX64.EFI: $(EFI)

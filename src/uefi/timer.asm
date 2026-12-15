@@ -1,18 +1,21 @@
 ; timer.asm — horloge en microsecondes à partir du compteur du processeur (rdtsc).
 ;
-;   timer_init()          étalonne le compteur avec Stall(50 ms)
+;   timer_init()          étalonne le compteur avec Stall(100 ms)
 ;   rax = time_now_us()   microsecondes écoulées depuis timer_init
 ;
 ; L'UEFI n'offre pas d'horloge précise ; le compteur rdtsc des processeurs x86-64 récents avance
 ; à fréquence constante (« invariant TSC »), il suffit de mesurer combien il avance par microseconde.
 
-%define CALIBRATION_US  50000
+%define CALIBRATION_US  100000
 
 %ifdef PART_CODE
 
 timer_init:
         push    rbx
         sub     rsp, 32
+        mov     ecx, 1                          ; premier appel à part : il peut être lent (banc d'essai)
+        mov     rax, [boot_services]
+        call    [rax + BS_STALL]
         rdtsc
         shl     rdx, 32
         or      rax, rdx

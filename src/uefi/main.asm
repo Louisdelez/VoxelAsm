@@ -1,11 +1,17 @@
 ; main.asm — point d'entrée UEFI : efi_main(ImageHandle, SystemTable).
 ;
-; Désactive le chien de garde, trouve l'écran (GOP), prépare horloge et vue interne, puis fait
-; tourner la boucle du jeu (~60 images par seconde) jusqu'à ce que le jeu demande à quitter ;
-; rend alors la main au firmware.
+; Désactive le chien de garde, prépare écran, horloge, clavier/souris et fichiers, reprend la partie
+; sauvegardée, puis fait tourner la boucle du jeu (~60 images par seconde). Quand le jeu le demande,
+; sauvegarde la partie puis éteint, redémarre, ou rend la main au firmware.
 
 %define FRAME_US        16666                   ; durée visée d'une image
 %define MAX_DT_US       100000                  ; pas de temps maximal transmis au jeu
+
+; Résultats de video_init
+%define VIDEO_OK        0
+%define VIDEO_NO_GOP    1
+%define VIDEO_NO_MODE   2
+%define VIDEO_NO_MEMORY 3
 
 %ifdef PART_CODE
 
@@ -45,33 +51,18 @@ efi_main:
         lea     rcx, [msg_hello]
         call    console_print
 
-        ; Écran : LocateProtocol(&GOP_GUID, NULL, &gop)
-        lea     rcx, [gop_guid]
-        xor     edx, edx
-        lea     r8, [gop]
-        mov     rax, [boot_services]
-        call    [rax + BS_LOCATE_PROTOCOL]
-        test    rax, rax
-        jnz     .no_gop
-
-        mov     rax, [gop]
-        mov     rax, [rax + GOP_MODE]
-        mov     rcx, [rax + GOPMODE_FB_BASE]
-        mov     [screen + SURF_BASE], rcx
-        mov     rdx, [rax + GOPMODE_INFO]
-        mov     ecx, [rdx + GOPINFO_HRES]
-        mov     [screen + SURF_WIDTH], ecx
-        mov     ecx, [rdx + GOPINFO_VRES]
-        mov     [screen + SURF_HEIGHT], ecx
-        mov     ecx, [rdx + GOPINFO_PIXELS_PER_LINE]
-        mov     [screen + SURF_PITCH], ecx
-        mov     ecx, [rdx + GOPINFO_PIXEL_FORMAT]
-        mov     [screen + SURF_FORMAT], ecx
-        cmp     ecx, PIXEL_BGRX
-        ja      .bad_format                     ; masque de bits ou Blt seul : pas encore géré
-
-        ; « Écran : L x H »
-        lea     rcx, [msg_screen]
+        ; --- Écran ---
+        call    video_init
+        lea     rcx, [msg_no_gop]
+        cmp     eax, VIDEO_NO_GOP
+        je      .fail
+        lea     rcx, [msg_no_mode]
+        cmp     eax, VIDEO_NO_MODE
+        je      .fail
+        lea     rcx, [msg_no_memory]
+        cmp     eax, VIDEO_NO_MEMORY
+        je      .fail
+        lea     rcx, [msg_screen]               ; « Ecran : L x H »
         call    console_print
         mov     ecx, [screen + SURF_WIDTH]
         call    console_print_u32
@@ -81,18 +72,47 @@ efi_main:
         call    console_print_u32
         lea     rcx, [msg_newline]
         call    console_print
-
-        call    timer_init
-        call    video_init
-        test    eax, eax
-        jz      .no_memory
-        ; « Rendu : 640 x 360, agrandi x N »
-        lea     rcx, [msg_render]
+        lea     rcx, [msg_render]               ; « Rendu : 640 x 360, agrandi x N »
         call    console_print
         mov     ecx, [video_scale]
         call    console_print_u32
         lea     rcx, [msg_newline]
         call    console_print
+
+        ; --- Horloge, souris, fichiers ---
+        call    timer_init
+        call    input_init
+        mov     ebx, eax
+        lea     rcx, [msg_mouse]                ; « Souris : N peripherique(s) de pointage »
+        call    console_print
+        mov     ecx, ebx
+        call    console_print_u32
+        lea     rcx, [msg_mouse_end]
+        call    console_print
+        call    fs_init
+        lea     rcx, [msg_fs_no]
+        test    eax, eax
+        jz      .fs_msg
+        lea     rcx, [msg_fs_yes]
+.fs_msg:
+        call    console_print
+
+        ; --- Partie : nouvelle, ou reprise depuis la sauvegarde ---
+        call    game_init
+        lea     rcx, [path_save]
+        lea     rdx, [save_buffer]
+        mov     r8d, SAVE_MAX
+        call    file_load
+        test    rax, rax
+        jle     .new_game
+        lea     rcx, [save_buffer]
+        mov     edx, eax
+        call    game_load
+        test    eax, eax
+        jz      .new_game
+        lea     rcx, [msg_resumed]
+        call    console_print
+.new_game:
         lea     rcx, [msg_press_esc]
         call    console_print
 
@@ -100,7 +120,6 @@ efi_main:
         mov     rax, [boot_services]
         call    [rax + BS_STALL]
 
-        call    game_init
         call    time_now_us
         mov     r13, rax                        ; début de l'image précédente
         mov     r14, rax                        ; début de la mesure des images/s
@@ -138,8 +157,8 @@ efi_main:
         lea     rcx, [input]
         lea     rdx, [frame]
         call    game_update
-        test    eax, eax
-        jz      .quit
+        cmp     eax, GAME_CONTINUE
+        jne     .leave
         lea     rcx, [view]
         lea     rdx, [frame]
         call    game_draw
@@ -156,22 +175,48 @@ efi_main:
         call    [rax + BS_STALL]
         jmp     .frame
 
-.quit:
+        ; --- Fin : sauvegarde, puis action demandée par le jeu (eax) ---
+.leave:
+        mov     r12d, eax
         call    console_clear
+        lea     rcx, [save_buffer]
+        call    game_save
+        lea     rcx, [path_save]
+        lea     rdx, [save_buffer]
+        mov     r8d, eax
+        call    file_save
+        lea     rcx, [msg_save_failed]
+        test    eax, eax
+        jz      .save_msg
+        lea     rcx, [msg_saved]
+.save_msg:
+        call    console_print
+
+        cmp     r12d, GAME_SHUTDOWN
+        jne     .not_shutdown
+        lea     rcx, [msg_shutdown]
+        call    console_print
+        mov     ecx, RESET_SHUTDOWN
+        jmp     .reset
+.not_shutdown:
+        cmp     r12d, GAME_REBOOT
+        jne     .exit
+        lea     rcx, [msg_reboot]
+        call    console_print
+        mov     ecx, RESET_COLD
+.reset:
+        xor     edx, edx                        ; EFI_SUCCESS, sans données
+        xor     r8d, r8d
+        xor     r9d, r9d
+        mov     rax, [runtime_services]
+        call    [rax + RS_RESET_SYSTEM]         ; ne revient pas… sauf firmware défaillant
+.exit:
         lea     rcx, [msg_bye]
         call    console_print
         xor     eax, eax                        ; EFI_SUCCESS : retour au firmware
         jmp     .return
 
-.no_gop:
-        lea     rcx, [msg_no_gop]
-        jmp     .fail
-.bad_format:
-        lea     rcx, [msg_bad_format]
-        jmp     .fail
-.no_memory:
-        lea     rcx, [msg_no_memory]
-.fail:
+.fail:                                          ; rcx = message d'erreur
         call    console_print
         mov     ecx, 5000000
         mov     rax, [boot_services]
@@ -201,23 +246,31 @@ boot_services:          dq 0
 runtime_services:       dq 0
 con_out:                dq 0
 con_in:                 dq 0
-gop:                    dq 0
-        align   8
 screen:                 times SURF_SIZE db 0    ; surface = framebuffer de l'écran
 frame:                  times FR_SIZE db 0
 input:                  times IN_SIZE db 0
+        align   8
+save_buffer:            times SAVE_MAX db 0
 
-gop_guid:               GUID GOP_GUID_VALUE
-
+path_save:              WSTR `\\VOXELASM\\PARTIE.DAT`
 msg_hello:              WSTR `VoxelAsm demarre sans systeme d'exploitation.\r\n`
 msg_screen:             WSTR `Ecran : `
 msg_times:              WSTR ` x `
 msg_newline:            WSTR `\r\n`
 msg_render:             WSTR `Rendu : 640 x 360, agrandi x `
-msg_press_esc:          WSTR `Echap pour quitter.\r\n`
+msg_mouse:              WSTR `Souris : `
+msg_mouse_end:          WSTR ` peripherique(s) de pointage\r\n`
+msg_fs_yes:             WSTR `Sauvegarde : sur le volume de demarrage\r\n`
+msg_fs_no:              WSTR `Sauvegarde : indisponible\r\n`
+msg_resumed:            WSTR `Partie reprise.\r\n`
+msg_press_esc:          WSTR `Echap : pause (eteindre, redemarrer, quitter).\r\n`
+msg_saved:              WSTR `Partie sauvegardee.\r\n`
+msg_save_failed:        WSTR `Partie non sauvegardee.\r\n`
+msg_shutdown:           WSTR `VoxelAsm : extinction.\r\n`
+msg_reboot:             WSTR `VoxelAsm : redemarrage.\r\n`
 msg_bye:                WSTR `VoxelAsm : au revoir.\r\n`
 msg_no_gop:             WSTR `Erreur : aucun ecran graphique (GOP) trouve.\r\n`
-msg_bad_format:         WSTR `Erreur : format de pixels non gere.\r\n`
-msg_no_memory:          WSTR `Erreur : memoire ou ecran insuffisant.\r\n`
+msg_no_mode:            WSTR `Erreur : aucun mode video utilisable (640 x 360 minimum, 32 bits).\r\n`
+msg_no_memory:          WSTR `Erreur : memoire insuffisante.\r\n`
 
 %endif

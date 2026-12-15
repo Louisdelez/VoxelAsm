@@ -8,6 +8,7 @@
 %define EFI_SUCCESS             0
 %define EFI_ERROR_BIT           0x8000000000000000
 %define EFI_UNSUPPORTED         (EFI_ERROR_BIT | 3)
+%define EFI_DEVICE_ERROR        (EFI_ERROR_BIT | 7)
 %define EFI_NOT_READY           (EFI_ERROR_BIT | 6)
 %define EFI_OUT_OF_RESOURCES    (EFI_ERROR_BIT | 9)
 %define EFI_NOT_FOUND           (EFI_ERROR_BIT | 14)
@@ -38,6 +39,7 @@
 %define SCAN_LEFT               0x04
 %define SCAN_F3                 0x0D
 %define SCAN_ESC                0x17
+%define CHAR_CARRIAGE_RETURN    0x0D
 
 ; --- EFI_BOOT_SERVICES ----------------------------------------------------------------------
 %define BS_ALLOCATE_PAGES       40
@@ -48,6 +50,7 @@
 %define BS_EXIT                 216
 %define BS_STALL                248
 %define BS_SET_WATCHDOG_TIMER   256
+%define BS_LOCATE_HANDLE_BUFFER 312
 %define BS_LOCATE_PROTOCOL      320
 %define BS_SIZE                 376
 ; AllocatePages : type d'allocation et type de mémoire
@@ -59,6 +62,7 @@
 %define RS_RESET_SYSTEM         104
 %define RS_SIZE                 112
 %define RESET_COLD              0
+%define RESET_WARM              1
 %define RESET_SHUTDOWN          2
 
 ; --- EFI_GRAPHICS_OUTPUT_PROTOCOL -----------------------------------------------------------
@@ -86,6 +90,42 @@
 %define PIXEL_BITMASK           2
 %define PIXEL_BLT_ONLY          3
 
+; --- EFI_SIMPLE_POINTER_PROTOCOL (souris) --------------------------------------------------
+%define POINTER_RESET           0
+%define POINTER_GET_STATE       8
+%define POINTER_MODE            24
+; EFI_SIMPLE_POINTER_MODE : résolution en « pas » par millimètre (0 = inconnue)
+%define PMODE_RESOLUTION_X      0       ; u64
+%define PMODE_RESOLUTION_Y      8       ; u64
+; EFI_SIMPLE_POINTER_STATE
+%define PSTATE_DX               0       ; i32
+%define PSTATE_DY               4       ; i32
+%define PSTATE_DZ               8       ; i32
+%define PSTATE_LEFT             12      ; u8
+%define PSTATE_RIGHT            13      ; u8
+%define PSTATE_SIZE             16
+
+; --- EFI_LOADED_IMAGE_PROTOCOL --------------------------------------------------------------
+%define LI_DEVICE_HANDLE        24      ; volume d'où l'application a été chargée
+
+; --- EFI_SIMPLE_FILE_SYSTEM_PROTOCOL et EFI_FILE_PROTOCOL -----------------------------------
+%define SFS_OPEN_VOLUME         8
+%define FILE_OPEN               8
+%define FILE_CLOSE              16
+%define FILE_DELETE             24
+%define FILE_READ               32
+%define FILE_WRITE              40
+%define FILE_GET_POSITION       48
+%define FILE_SET_POSITION       56
+%define FILE_GET_INFO           64
+%define FILE_SET_INFO           72
+%define FILE_FLUSH              80
+%define FILE_PROTOCOL_SIZE      88
+%define FILE_MODE_READ          0x1
+%define FILE_MODE_WRITE         0x2
+%define FILE_MODE_CREATE        0x8000000000000000
+%define FILE_DIRECTORY          0x10
+
 ; --- GUID -----------------------------------------------------------------------------------
 %macro GUID 11
         dd %1
@@ -93,6 +133,9 @@
         db %4, %5, %6, %7, %8, %9, %10, %11
 %endmacro
 %define GOP_GUID_VALUE  0x9042a9de, 0x23dc, 0x4a38, 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a
+%define POINTER_GUID_VALUE      0x31878c87, 0x0b75, 0x11d5, 0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
+%define LOADED_IMAGE_GUID_VALUE 0x5b1b31a1, 0x9562, 0x11d2, 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+%define SIMPLE_FS_GUID_VALUE    0x964e5b22, 0x6459, 0x11d2, 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
 
 ; --- Chaînes UTF-16 (CHAR16) ----------------------------------------------------------------
 %macro WSTR 1

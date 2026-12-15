@@ -23,7 +23,7 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - Démarrage validé dans QEMU avec le firmware OVMF (`make qemu-test`).
 - Premier test sur vraie machine depuis une clé USB (voir [DEMARRAGE.md](DEMARRAGE.md)).
 
-### Phase 2 — Couche plateforme 🚧
+### Phase 2 — Couche plateforme ✅
 - ✅ Vue interne 640×360 (`src/uefi/video.asm`), agrandie du plus grand facteur entier et centrée ;
   conversion RGBX/BGRX.
 - ✅ Horloge (`src/uefi/timer.asm`) : `rdtsc` calibré avec `Stall` ; temps par image, ~60 images/s, images/s mesurées.
@@ -32,12 +32,18 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   (l'entrée texte UEFI ne signale pas les relâchements : un appui bref compte ~½ s).
   À terme : lire le clavier USB directement (`EFI_USB_IO_PROTOCOL`) pour l'état exact.
 - ✅ Dessin (`src/game/draw.asm`) et police 5×7 propre au jeu (`src/game/font.asm`).
-- ✅ Scène d'essai (`src/game/game.asm`) : bloc qui se déplace et saute, nuages, infos F3 ;
-  validée dans QEMU/OVMF (`make qemu-test` bouge, fait sauter, masque les infos, quitte).
-- Souris : `EFI_SIMPLE_POINTER_PROTOCOL` quand le firmware le fournit, sinon contrôle de la vue au clavier.
-- Fichiers : lecture/écriture sur la partition EFI (Simple File System).
-- Quitter : `ResetSystem` (éteindre ou redémarrer).
-- Choix du mode vidéo (`QueryMode`/`SetMode`) quand le mode par défaut est mal adapté.
+- ✅ Souris : tous les périphériques `EFI_SIMPLE_POINTER_PROTOCOL` lus et additionnés, mouvement en 1/8 mm
+  (selon la résolution annoncée). ⚠️ L'OVMF fourni avec QEMU n'a pas de pilote de souris : la souris se
+  vérifie sur le banc d'essai et sur vraie machine ; sans souris, le jeu reste jouable au clavier.
+- ✅ Fichiers (`src/uefi/file.asm`) : volume de démarrage (LoadedImage → Simple File System),
+  dossier `\VOXELASM`, sauvegarde `\VOXELASM\PARTIE.DAT` écrite en quittant, reprise au démarrage.
+- ✅ Menu pause (Échap) : reprendre, éteindre (`ResetSystem` shutdown), redémarrer, revenir au firmware.
+- ✅ Mode vidéo : celui du firmware s'il convient, sinon le mode qui permet le plus grand agrandissement.
+- ✅ Scène d'essai (`src/game/game.asm`) : bloc qui se déplace, saute, se place au clic ; nuages ; infos F3.
+- ✅ `make qemu-test` : joue, met en pause, redémarre, vérifie la reprise de la partie, éteint
+  (QEMU doit s'arrêter seul).
+- ✅ Contrôle à chaque construction (`tools/check-pic.py`) : aucune adresse absolue dans l'image.
+- Plus tard : clavier USB lu directement (état exact des touches), souris absolue (écrans tactiles).
 
 ### Phase 3 — Rendu logiciel ⬜
 - Maths 3D en SSE : vecteurs, matrices 4×4, projection perspective.

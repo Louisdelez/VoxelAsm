@@ -31,6 +31,8 @@ Aucun asset ni nom repris d'un jeu existant.
   `src/modules.inc`, inclus deux fois (code puis données) ; un nouveau module s'ajoute là.
 - Le code doit être **indépendant de la position** : adressage relatif à RIP (`default rel`),
   pas d'adresse absolue en dur dans les données (le firmware peut charger l'image n'importe où).
+  Piège : `[etiquette + rsi*8]` ne peut pas être relatif à RIP et NASM l'encode en absolu sans prévenir ;
+  écrire `lea rax, [etiquette]` puis `[rax + rsi*8]`. `tools/check-pic.py` le vérifie à chaque `make`.
 - Convention d'appel : **Microsoft x64** (celle de l'UEFI), partout dans le jeu :
   arguments rcx, rdx, r8, r9 puis pile ; 32 octets d'« espace fantôme » réservés par l'appelant ;
   pile alignée sur 16 octets avant `call` ; rbx, rbp, rdi, rsi, r12–r15, xmm6–xmm15 préservés.

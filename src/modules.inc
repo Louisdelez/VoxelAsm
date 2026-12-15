@@ -7,6 +7,7 @@
 %include "uefi/timer.asm"
 %include "uefi/input.asm"
 %include "uefi/video.asm"
+%include "uefi/file.asm"
 
 ; Cœur du jeu (indépendant de la plateforme)
 %include "game/draw.asm"

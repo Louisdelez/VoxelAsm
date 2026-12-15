@@ -1,11 +1,14 @@
 ; game.asm — cœur du jeu, sans dépendance à la plateforme.
 ;
 ;   game_init()
-;   eax = game_update(rcx = INPUT, rdx = FRAME)   0 = quitter
+;   eax = game_update(rcx = INPUT, rdx = FRAME)   GAME_CONTINUE, GAME_EXIT, GAME_SHUTDOWN, GAME_REBOOT
 ;   game_draw(rcx = surface, rdx = FRAME)
+;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
+;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
 ;
 ; Phase 2 : scène d'essai de la couche plateforme. Un bloc se déplace (flèches, Q/D ou A/D) et saute
-; (Espace), avec une gravité simple ; nuages animés ; informations de mise au point (F3).
+; (Espace), avec une gravité simple ; un clic place le bloc sous le curseur de la souris ; nuages
+; animés ; informations de mise au point (F3) ; menu pause (Échap) pour éteindre ou redémarrer.
 ; Positions et vitesses en virgule fixe 16.16 (pixels de la vue).
 
 %define GROUND_Y        280             ; haut du sol
@@ -24,8 +27,32 @@
 %define SHADOW          0x3F7A30
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
+%define PANEL           0x1A2230
+%define PANEL_BORDER    0x8E99A6
+
+; Sauvegarde : « VXAS », version, puis l'état du bloc.
+%define SAVE_MAGIC      'VXAS'
+%define SAVE_VERSION    1
+%define SV_MAGIC        0               ; u32
+%define SV_VERSION      4               ; u32
+%define SV_BLOCK_X      8               ; i64 16.16
+%define SV_BLOCK_Y      16              ; i64 16.16
+%define SV_SHOW_DEBUG   24              ; u8
+%define SV_SIZE         32
 
 %ifdef PART_CODE
+
+; CLAMP registre 32 bits, min, max (signé)
+%macro CLAMP 3
+        cmp     %1, %2
+        jge     %%above
+        mov     %1, %2
+%%above:
+        cmp     %1, %3
+        jle     %%below
+        mov     %1, %3
+%%below:
+%endmacro
 
 game_init:
         mov     qword [block_x], ((VIEW_W - BLOCK) / 2) << 16
@@ -33,12 +60,116 @@ game_init:
         mov     qword [vel_y], 0
         mov     byte [on_ground], 1
         mov     byte [show_debug], 1
+        mov     byte [paused], 0
+        mov     byte [resumed], 0
+        mov     dword [cursor_x], VIEW_W / 2
+        mov     dword [cursor_y], VIEW_H / 2
+        ret
+
+game_save:
+        push    rdi
+        mov     rdx, rcx
+        mov     rdi, rcx
+        xor     eax, eax
+        mov     ecx, SV_SIZE / 8
+        rep     stosq
+        pop     rdi
+        mov     dword [rdx + SV_MAGIC], SAVE_MAGIC
+        mov     dword [rdx + SV_VERSION], SAVE_VERSION
+        mov     rax, [block_x]
+        mov     [rdx + SV_BLOCK_X], rax
+        mov     rax, [block_y]
+        mov     [rdx + SV_BLOCK_Y], rax
+        mov     al, [show_debug]
+        mov     [rdx + SV_SHOW_DEBUG], al
+        mov     eax, SV_SIZE
+        ret
+
+game_load:
+        cmp     edx, SV_SIZE
+        jne     .reject
+        cmp     dword [rcx + SV_MAGIC], SAVE_MAGIC
+        jne     .reject
+        cmp     dword [rcx + SV_VERSION], SAVE_VERSION
+        jne     .reject
+        mov     rax, [rcx + SV_BLOCK_X]         ; valeurs hors de la scène : refusées
+        test    rax, rax
+        js      .reject
+        mov     rdx, (VIEW_W - BLOCK) << 16
+        cmp     rax, rdx
+        jg      .reject
+        mov     r8, [rcx + SV_BLOCK_Y]
+        test    r8, r8
+        js      .reject
+        mov     rdx, (GROUND_Y - BLOCK) << 16
+        cmp     r8, rdx
+        jg      .reject
+        mov     [block_x], rax
+        mov     [block_y], r8
+        mov     qword [vel_y], 0
+        xor     eax, eax
+        cmp     r8, rdx
+        sete    al
+        mov     [on_ground], al                 ; en l'air : il retombe
+        mov     al, [rcx + SV_SHOW_DEBUG]
+        and     al, 1
+        mov     [show_debug], al
+        mov     byte [resumed], 1
+        mov     eax, 1
+        ret
+.reject:
+        xor     eax, eax
         ret
 
 game_update:
         mov     r8, rdx                         ; FRAME
+        cmp     byte [paused], 0
+        jne     .pause_menu
         cmp     byte [rcx + IN_PRESSED + KEY_ESC], 0
-        jne     .quit
+        je      .playing
+        mov     byte [paused], 1
+        mov     eax, GAME_CONTINUE
+        ret
+.pause_menu:                                    ; en pause : le monde est figé
+        mov     al, [rcx + IN_PRESSED + KEY_ESC]
+        or      al, [rcx + IN_PRESSED + KEY_ENTER]
+        jz      .menu_keys
+        mov     byte [paused], 0
+.menu_keys:
+        movzx   edx, word [rcx + IN_CHAR]
+        mov     eax, GAME_SHUTDOWN
+        cmp     edx, 'e'
+        je      .menu_done
+        mov     eax, GAME_REBOOT
+        cmp     edx, 'r'
+        je      .menu_done
+        mov     eax, GAME_EXIT
+        cmp     edx, 'f'
+        je      .menu_done
+        mov     eax, GAME_CONTINUE
+.menu_done:
+        ret
+.playing:
+        ; Souris : le curseur suit les déplacements (1 pixel de la vue par 1/8 mm), un clic gauche
+        ; place le bloc sous le curseur.
+        mov     eax, [cursor_x]
+        add     eax, [rcx + IN_MOUSE_DX]
+        CLAMP   eax, 0, VIEW_W - 1
+        mov     [cursor_x], eax
+        mov     eax, [cursor_y]
+        add     eax, [rcx + IN_MOUSE_DY]
+        CLAMP   eax, 0, VIEW_H - 1
+        mov     [cursor_y], eax
+        mov     al, [rcx + IN_MOUSE]
+        mov     [mouse_present], al
+        test    byte [rcx + IN_CLICKS], MOUSE_LEFT
+        jz      .keys
+        mov     eax, [cursor_x]
+        sub     eax, BLOCK / 2
+        CLAMP   eax, 0, VIEW_W - BLOCK
+        shl     rax, 16
+        mov     [block_x], rax
+.keys:
         cmp     byte [rcx + IN_PRESSED + KEY_F3], 0
         je      .move
         xor     byte [show_debug], 1
@@ -96,10 +227,7 @@ game_update:
         mov     byte [on_ground], 1
 .y_store:
         mov     [block_y], rax
-        mov     eax, 1
-        ret
-.quit:
-        xor     eax, eax
+        mov     eax, GAME_CONTINUE
         ret
 
 ; RECT x, y, largeur, hauteur, couleur — registres ou constantes, sur la surface r12.
@@ -258,7 +386,26 @@ game_draw:
         APPEND_U32 r13d
         APPEND_STR str_comma
         APPEND_U32 r14d
+        APPEND_STR str_mouse
+        cmp     byte [mouse_present], 0
+        jne     .mouse_pos
+        APPEND_STR str_absent
+        jmp     .game_kind
+.mouse_pos:
+        APPEND_STR str_x
+        APPEND_U32 [cursor_x]
+        APPEND_STR str_comma
+        APPEND_U32 [cursor_y]
+.game_kind:
+        APPEND_STR str_game
+        lea     rdx, [str_new]
+        lea     rcx, [str_resumed]
+        cmp     byte [resumed], 0
+        cmovne  rdx, rcx
+        mov     rcx, rax
+        call    str_append
         APPEND_STR str_hide
+
         mov     ecx, 8
         mov     edx, 30
         lea     r8, [hud_buffer]
@@ -270,6 +417,36 @@ game_draw:
         lea     r8, [str_help]
         mov     r9d, 1
         call    hud_print
+
+        ; Curseur de la souris : une croix avec un contour sombre
+        cmp     byte [mouse_present], 0
+        je      .pause
+        mov     r13d, [cursor_x]
+        mov     r14d, [cursor_y]
+        BRECT   -6, -2, 13, 5, TEXT_SHADOW
+        BRECT   -2, -6, 5, 13, TEXT_SHADOW
+        BRECT   -5, -1, 11, 3, TEXT_COLOR
+        BRECT   -1, -5, 3, 11, TEXT_COLOR
+
+        ; Menu pause : scène assombrie, panneau au centre
+.pause:
+        cmp     byte [paused], 0
+        je      .done
+        mov     rcx, r12
+        call    draw_dim
+        RECT    150, 96, 340, 156, PANEL_BORDER
+        RECT    152, 98, 336, 152, PANEL
+        mov     ecx, 290
+        mov     edx, 110
+        lea     r8, [str_pause]
+        mov     r9d, 2
+        call    hud_print
+        mov     ecx, 172
+        mov     edx, 146
+        lea     r8, [str_pause_menu]
+        mov     r9d, 1
+        call    hud_print
+.done:
 
         add     rsp, 48
         pop     r15
@@ -322,6 +499,12 @@ block_y:                dq 0
 vel_y:                  dq 0
 on_ground:              db 0
 show_debug:             db 0
+paused:                 db 0
+resumed:                db 0                    ; 1 = partie reprise depuis une sauvegarde
+mouse_present:          db 0
+        align   4
+cursor_x:               dd 0
+cursor_y:               dd 0
 
 ; Nuages : (départ, hauteur)
         align   2
@@ -334,7 +517,19 @@ str_time:               db 10, "Temps : ", 0
 str_seconds:            db " s", 0
 str_block:              db 10, "Bloc : x ", 0
 str_comma:              db ", y ", 0
+str_mouse:              db 10, "Souris : ", 0
+str_absent:             db "absente", 0
+str_x:                  db "x ", 0
+str_game:               db 10, "Partie : ", 0
+str_new:                db "nouvelle", 0
+str_resumed:            db "reprise", 0
 str_hide:               db 10, "F3 : masquer ces infos", 0
-str_help:               db "Fleches ou Q/D : bouger   Espace : sauter   F3 : infos   Echap : quitter", 0
+str_help:               db "Fleches ou Q/D : bouger   Espace : sauter   Clic : placer   Echap : pause", 0
+str_pause:              db "Pause", 0
+str_pause_menu:         db "Entree ou Echap : reprendre", 10
+                        db "E : eteindre la machine", 10
+                        db "R : redemarrer", 10
+                        db "F : revenir au firmware", 10, 10
+                        db "La partie est sauvegardee en quittant.", 0
 hud_buffer:             times 256 db 0
 %endif

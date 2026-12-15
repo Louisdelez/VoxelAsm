@@ -27,17 +27,35 @@
 %define KEY_SPACE           8
 %define KEY_ESC             9
 %define KEY_F3              10
+%define KEY_ENTER           11
 %define KEY_COUNT           16
 
-; INPUT : état du clavier, rempli par la plateforme à chaque image.
+; INPUT : état du clavier et de la souris, rempli par la plateforme à chaque image.
 %define IN_DOWN         0               ; u8[KEY_COUNT] 1 = touche tenue
 %define IN_PRESSED      KEY_COUNT       ; u8[KEY_COUNT] 1 = enfoncée pendant cette image
-%define IN_SIZE         (2 * KEY_COUNT)
+%define IN_CHAR         (2 * KEY_COUNT) ; u16 dernier caractère tapé pendant l'image (lettres en minuscule), 0 sinon
+%define IN_MOUSE        (IN_CHAR + 2)   ; u8  1 = une souris est présente
+%define IN_BUTTONS      (IN_CHAR + 3)   ; u8  boutons tenus : bit 0 gauche, bit 1 droit
+%define IN_CLICKS       (IN_CHAR + 4)   ; u8  boutons enfoncés pendant cette image
+%define IN_MOUSE_DX     (IN_CHAR + 8)   ; i32 déplacement depuis l'image précédente, en 1/8 mm
+%define IN_MOUSE_DY     (IN_CHAR + 12)  ; i32 (positif vers le bas)
+%define IN_SIZE         (IN_CHAR + 16)
+%define MOUSE_LEFT      1
+%define MOUSE_RIGHT     2
 
 ; FRAME : informations de temps, remplies par la plateforme à chaque image.
 %define FR_TIME_US      0               ; u64 temps écoulé depuis le démarrage (µs)
 %define FR_DT_US        8               ; u32 durée de l'image précédente (µs, bornée à 100 ms)
 %define FR_FPS          12              ; u32 images par seconde (mesure sur la dernière seconde)
 %define FR_SIZE         16
+
+; Ce que game_update demande à la plateforme.
+%define GAME_EXIT       0               ; revenir au firmware
+%define GAME_CONTINUE   1
+%define GAME_SHUTDOWN   2               ; éteindre la machine
+%define GAME_REBOOT     3               ; redémarrer
+
+; Sauvegarde : game_save remplit au plus SAVE_MAX octets ; la plateforme les écrit sur le volume de démarrage.
+%define SAVE_MAX        256
 
 %endif

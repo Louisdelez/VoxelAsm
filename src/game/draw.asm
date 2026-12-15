@@ -2,6 +2,7 @@
 ;
 ;   draw_rect(rcx = surface, edx = x, r8d = y, r9d = largeur, [pile] hauteur, [pile] couleur)
 ;   draw_vgradient(rcx = surface, edx = y, r8d = hauteur, r9d = couleur du haut, [pile] couleur du bas)
+;   draw_dim(rcx = surface)              assombrit toute la surface de moitié (fond d'un menu)
 ;
 ; Coordonnées signées ; tout ce qui sort de la surface est coupé.
 
@@ -118,6 +119,30 @@ draw_vgradient:
         pop     rdi
         pop     rsi
         pop     rbx
+        ret
+
+draw_dim:
+        push    rdi
+        mov     r8, [rcx + SURF_BASE]
+        mov     r9d, [rcx + SURF_HEIGHT]
+        mov     r10d, [rcx + SURF_PITCH]
+        shl     r10, 2
+        mov     r11d, [rcx + SURF_WIDTH]
+.row:
+        mov     rdi, r8
+        mov     edx, r11d
+.pixel:
+        mov     eax, [rdi]
+        shr     eax, 1
+        and     eax, 0x7F7F7F
+        mov     [rdi], eax
+        add     rdi, 4
+        dec     edx
+        jnz     .pixel
+        add     r8, r10
+        dec     r9d
+        jnz     .row
+        pop     rdi
         ret
 
 %endif

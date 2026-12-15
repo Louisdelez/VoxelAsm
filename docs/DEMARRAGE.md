@@ -29,7 +29,12 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 1)
+## Ce que fait la version actuelle (phase 2)
 
-Message texte, résolution de l'écran, puis une animation plein écran.
-**Échap** rend la main au firmware (retour au menu de démarrage ou démarrage normal).
+Messages de démarrage (écran, souris, sauvegarde), puis une scène d'essai : un bloc qu'on déplace
+(flèches ou Q/D, A/D), qui saute (Espace) et qu'un clic place sous le curseur de la souris ; F3 affiche
+ou masque les infos.
+
+**Échap** ouvre le menu pause : **E** éteint la machine, **R** redémarre, **F** revient au firmware,
+Entrée ou Échap reprend. En quittant, la partie est sauvegardée sur la clé dans `VOXELASM/PARTIE.DAT`
+et reprise au démarrage suivant.

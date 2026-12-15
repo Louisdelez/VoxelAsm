@@ -2,7 +2,8 @@
 ;
 ; 1. Charge l'image PE32+ en mémoire exécutable et applique ses relocations.
 ; 2. Prépare de fausses tables UEFI : console (texte vers le terminal), clavier (touches de la fenêtre),
-;    écran GOP (framebuffer affiché dans la fenêtre), mémoire, Stall, ResetSystem.
+;    souris (mouvements dans la fenêtre), écran GOP (framebuffer affiché dans la fenêtre), mémoire,
+;    Stall, ResetSystem, et fichiers : le volume de démarrage imité est le dossier build/esp/.
 ; 3. Appelle efi_main(ImageHandle, SystemTable) avec la convention Microsoft x64.
 ;
 ; Le code macOS suit la convention System V ; chaque service appelé par le jeu (convention Microsoft)
@@ -22,6 +23,13 @@
 %define KEY_RING        64                      ; puissance de 2
 %define EFI_INVALID_PARAMETER   (EFI_ERROR_BIT | 2)
 %define EFI_LOAD_ERROR          (EFI_ERROR_BIT | 1)
+%define ESP_ROOT                "build/esp"     ; dossier qui tient lieu de partition EFI
+%define FILE_OBJ_FD             FILE_PROTOCOL_SIZE          ; descripteur Unix
+%define FILE_OBJ_PATH           (FILE_PROTOCOL_SIZE + 8)    ; chemin Unix (pour Delete)
+%define FILE_OBJ_SIZE           (FILE_OBJ_PATH + 512)
+%define O_RDONLY                0
+%define O_RDWR                  2
+%define O_CREAT                 0x200
 
 extern _objc_msgSend, _objc_getClass, _sel_registerName
 extern _objc_autoreleasePoolPush, _objc_autoreleasePoolPop
@@ -29,6 +37,7 @@ extern _NSDefaultRunLoopMode, _kCAFilterNearest
 extern _CGColorSpaceCreateDeviceRGB, _CGBitmapContextCreate, _CGBitmapContextCreateImage, _CGImageRelease
 extern _fopen, _fseek, _ftell, _fread, _fclose, _malloc, _calloc, _free, _memcpy
 extern _mmap, _munmap, _usleep, _write, _printf, _fflush, _exit, _clock_gettime_nsec_np
+extern _open, _close, _read, _mkdir, _unlink
 
 global _main
 
@@ -416,6 +425,8 @@ window_create:
         mov     rdx, rax
         MSG     rbx, sel_setTitle
         MSG     rbx, sel_center
+        mov     edx, 1
+        MSG     rbx, sel_setAcceptsMouseMovedEvents
 
         MSG     [cls_CALayer], sel_layer
         MSG     rax, sel_retain
@@ -471,10 +482,16 @@ host_pump:
         mov     rbx, rax
         MSG     rbx, sel_type
         cmp     rax, 10                         ; NSEventTypeKeyDown
-        jne     .forward
+        jne     .mouse
         mov     rdi, rbx
         call    key_from_event
         jmp     .next_event
+.mouse:
+        cmp     rax, 7                          ; 1..7 : boutons et déplacements de la souris
+        ja      .forward
+        mov     rdi, rbx
+        mov     rsi, rax
+        call    mouse_from_event
 .forward:
         mov     rdx, rbx
         MSG     [g_app], sel_sendEvent
@@ -526,6 +543,45 @@ host_present:
         mov     rdi, rbx
         call    _CGImageRelease
         add     rsp, 8
+        pop     rbx
+        pop     rbp
+        ret
+
+; --- mouse_from_event(rdi = NSEvent, rsi = type) : boutons et déplacement de la souris -----------
+; Types : 1/2 bouton gauche enfoncé/relâché, 3/4 bouton droit, 5 déplacement, 6/7 glissement.
+mouse_from_event:
+        push    rbp
+        mov     rbp, rsp
+        push    rbx
+        push    r12
+        mov     rbx, rdi
+        mov     r12, rsi
+        cmp     r12, 1
+        jne     .left_up
+        or      byte [mouse_buttons], 1
+.left_up:
+        cmp     r12, 2
+        jne     .right_down
+        and     byte [mouse_buttons], ~1
+.right_down:
+        cmp     r12, 3
+        jne     .right_up
+        or      byte [mouse_buttons], 2
+.right_up:
+        cmp     r12, 4
+        jne     .moved
+        and     byte [mouse_buttons], ~2
+.moved:
+        cmp     r12, 5
+        jb      .done
+        MSG     rbx, sel_deltaX                 ; CGFloat dans xmm0
+        addsd   xmm0, [mouse_dx]
+        movsd   [mouse_dx], xmm0
+        MSG     rbx, sel_deltaY                 ; positif vers le bas, comme en UEFI
+        addsd   xmm0, [mouse_dy]
+        movsd   [mouse_dy], xmm0
+.done:
+        pop     r12
         pop     rbx
         pop     rbp
         ret
@@ -709,21 +765,250 @@ bs_stall:
         xor     eax, eax
         MSABI_LEAVE
 
+; GUID_IS guid : ZF = 1 si le GUID pointé par rcx est celui-là (utilise rax).
+%macro GUID_IS 1
+        mov     rax, [rcx]
+        cmp     rax, [%1]
+        jne     %%done
+        mov     rax, [rcx + 8]
+        cmp     rax, [%1 + 8]
+%%done:
+%endmacro
+
 ; EFI_STATUS LocateProtocol(EFI_GUID *Protocole, VOID *Registration, VOID **Interface)
 bs_locate_protocol:
-        mov     rax, [rcx]
-        cmp     rax, [gop_guid]
-        jne     .not_found
-        mov     rax, [rcx + 8]
-        cmp     rax, [gop_guid + 8]
-        jne     .not_found
-        lea     rax, [fake_gop]
-        mov     [r8], rax
-        xor     eax, eax
-        ret
-.not_found:
+        lea     rdx, [fake_gop]
+        GUID_IS gop_guid
+        je      .found
+        lea     rdx, [fake_pointer]
+        GUID_IS pointer_guid
+        je      .found
         mov     rax, EFI_NOT_FOUND
         ret
+.found:
+        mov     [r8], rdx
+        xor     eax, eax
+        ret
+
+; EFI_STATUS HandleProtocol(Handle, EFI_GUID *Protocole, VOID **Interface) : image chargée et volume
+bs_handle_protocol:
+        mov     rcx, rdx
+        lea     rdx, [fake_loaded_image]
+        GUID_IS loaded_image_guid
+        je      .found
+        lea     rdx, [fake_sfs]
+        GUID_IS simple_fs_guid
+        je      .found
+        lea     rdx, [fake_pointer]
+        GUID_IS pointer_guid
+        je      .found
+        mov     rax, EFI_UNSUPPORTED
+        ret
+.found:
+        mov     [r8], rdx
+        xor     eax, eax
+        ret
+
+; EFI_STATUS LocateHandleBuffer(SearchType, EFI_GUID *Protocole, SearchKey, UINTN *Nombre, HANDLE **Tampon)
+; Seule la souris est imitée : une poignée. Le tampon est libéré par FreePool (free).
+bs_locate_handle_buffer:
+        MSABI_ENTER
+        mov     rcx, rdx
+        GUID_IS pointer_guid
+        jne     .not_found
+        mov     rbx, r9                         ; *Nombre
+        mov     r12, [rbp + 48]                 ; **Tampon
+        mov     edi, 8
+        call    _malloc
+        test    rax, rax
+        jz      .not_found
+        lea     rcx, [fake_pointer_handle]
+        mov     [rax], rcx
+        mov     [r12], rax
+        mov     qword [rbx], 1
+        xor     eax, eax
+        MSABI_LEAVE
+.not_found:
+        mov     rax, EFI_NOT_FOUND
+        MSABI_LEAVE
+
+; EFI_STATUS GetState(This, EFI_SIMPLE_POINTER_STATE *State) : déplacement accumulé (en points de la
+; fenêtre, la résolution annoncée en tient compte) et boutons.
+pointer_get_state:
+        movsd   xmm0, [mouse_dx]
+        cvttsd2si eax, xmm0                     ; partie entière ; le reste attend l'appel suivant
+        mov     [rdx + PSTATE_DX], eax
+        cvtsi2sd xmm1, eax
+        subsd   xmm0, xmm1
+        movsd   [mouse_dx], xmm0
+        movsd   xmm0, [mouse_dy]
+        cvttsd2si eax, xmm0
+        mov     [rdx + PSTATE_DY], eax
+        cvtsi2sd xmm1, eax
+        subsd   xmm0, xmm1
+        movsd   [mouse_dy], xmm0
+        mov     dword [rdx + PSTATE_DZ], 0
+        movzx   eax, byte [mouse_buttons]
+        mov     ecx, eax
+        and     eax, 1
+        mov     [rdx + PSTATE_LEFT], al
+        shr     ecx, 1
+        mov     [rdx + PSTATE_RIGHT], cl
+        xor     eax, eax
+        ret
+
+; EFI_STATUS OpenVolume(This, EFI_FILE_PROTOCOL **Root)
+sfs_open_volume:
+        lea     rax, [fake_root]
+        mov     [rdx], rax
+        xor     eax, eax
+        ret
+
+; EFI_STATUS Open(This, **NewHandle, CHAR16 *FileName, UINT64 OpenMode, UINT64 Attributes)
+; Chemins pris depuis la racine du volume (build/esp), quel que soit le dossier This.
+file_open:
+        MSABI_ENTER
+        mov     rbx, rdx                        ; **NewHandle
+        mov     r12, r9                         ; mode
+        mov     rax, [rbp + 48]
+        mov     [open_attributes], rax
+        ; chemin Unix : ESP_ROOT + nom, « \ » → « / »
+        lea     rdi, [open_path]
+        lea     rsi, [esp_root]
+.prefix:
+        mov     al, [rsi]
+        test    al, al
+        jz      .name
+        mov     [rdi], al
+        inc     rsi
+        inc     rdi
+        jmp     .prefix
+.name:
+        cmp     word [r8], '\'
+        je      .copy
+        mov     byte [rdi], '/'
+        inc     rdi
+.copy:
+        movzx   eax, word [r8]
+        add     r8, 2
+        cmp     eax, '\'
+        jne     .char
+        mov     eax, '/'
+.char:
+        mov     [rdi], al
+        inc     rdi
+        test    eax, eax
+        jnz     .copy
+
+        test    qword [open_attributes], FILE_DIRECTORY
+        jz      .file
+        mov     rax, FILE_MODE_CREATE
+        test    r12, rax
+        jz      .open_dir
+        lea     rdi, [open_path]
+        mov     esi, 0o755
+        call    _mkdir                          ; déjà là : sans importance
+.open_dir:
+        lea     rdi, [open_path]
+        mov     esi, O_RDONLY
+        jmp     .open
+.file:
+        mov     esi, O_RDONLY
+        test    r12, FILE_MODE_WRITE
+        jz      .create
+        mov     esi, O_RDWR
+.create:
+        mov     rax, FILE_MODE_CREATE
+        test    r12, rax
+        jz      .flags
+        or      esi, O_CREAT
+.flags:
+        lea     rdi, [open_path]
+.open:
+        mov     edx, 0o644
+        xor     eax, eax
+        call    _open
+        test    eax, eax
+        js      .not_found
+        mov     r12d, eax                       ; descripteur
+        mov     edi, FILE_OBJ_SIZE
+        call    _malloc
+        test    rax, rax
+        jz      .no_memory
+        mov     rdi, rax
+        lea     rsi, [file_template]
+        mov     ecx, FILE_PROTOCOL_SIZE / 8
+        rep     movsq
+        mov     [rax + FILE_OBJ_FD], r12
+        lea     rdi, [rax + FILE_OBJ_PATH]
+        lea     rsi, [open_path]
+        mov     ecx, 512 / 8
+        rep     movsq
+        mov     [rbx], rax
+        xor     eax, eax
+        MSABI_LEAVE
+.not_found:
+        mov     rax, EFI_NOT_FOUND
+        MSABI_LEAVE
+.no_memory:
+        mov     edi, r12d
+        call    _close
+        mov     rax, EFI_OUT_OF_RESOURCES
+        MSABI_LEAVE
+
+; EFI_STATUS Close(This)
+file_close:
+        MSABI_ENTER
+        lea     rax, [fake_root]
+        cmp     rcx, rax
+        je      .done
+        mov     rbx, rcx
+        mov     rdi, [rbx + FILE_OBJ_FD]
+        call    _close
+        mov     rdi, rbx
+        call    _free
+.done:
+        xor     eax, eax
+        MSABI_LEAVE
+
+; EFI_STATUS Delete(This) : supprime le fichier et ferme la poignée
+file_delete:
+        MSABI_ENTER
+        mov     rbx, rcx
+        lea     rdi, [rbx + FILE_OBJ_PATH]
+        call    _unlink
+        mov     rdi, [rbx + FILE_OBJ_FD]
+        call    _close
+        mov     rdi, rbx
+        call    _free
+        xor     eax, eax
+        MSABI_LEAVE
+
+; EFI_STATUS Read(This, UINTN *Size, VOID *Buffer) et Write(This, UINTN *Size, VOID *Buffer)
+file_read:
+        MSABI_ENTER
+        mov     rbx, rdx
+        mov     rdi, [rcx + FILE_OBJ_FD]
+        mov     rsi, r8
+        mov     rdx, [rbx]
+        call    _read
+        jmp     file_rw_result
+file_write:
+        MSABI_ENTER
+        mov     rbx, rdx
+        mov     rdi, [rcx + FILE_OBJ_FD]
+        mov     rsi, r8
+        mov     rdx, [rbx]
+        call    _write
+file_rw_result:                                 ; rax = octets lus/écrits ou −1, rbx = *Size
+        test    rax, rax
+        js      .error
+        mov     [rbx], rax
+        xor     eax, eax
+        MSABI_LEAVE
+.error:
+        mov     rax, EFI_DEVICE_ERROR
+        MSABI_LEAVE
 
 ; EFI_STATUS AllocatePages(Type, MemoryType, Pages, EFI_PHYSICAL_ADDRESS *Adresse)
 bs_allocate_pages:
@@ -832,6 +1117,7 @@ gop_set_mode:
         UNSUPPORTED_STUBS bs, (BS_SIZE - 24) / 8
         UNSUPPORTED_STUBS rs, (RS_SIZE - 24) / 8
         UNSUPPORTED_STUBS gop, 4
+        UNSUPPORTED_STUBS file, FILE_PROTOCOL_SIZE / 8
 
 unsupported_common:                             ; eax = décalage dans la table, r10 = nom de la table
         MSABI_ENTER
@@ -865,6 +1151,8 @@ msg_err_window:         db "impossible de créer la fenêtre", 0
 name_bs:                db "BootServices", 0
 name_rs:                db "RuntimeServices", 0
 name_gop:               db "GOP", 0
+name_file:              db "EFI_FILE_PROTOCOL", 0
+esp_root:               db ESP_ROOT, 0
 
         align   8
 window_rect:            dq 0.0, 0.0, 1280.0, 720.0
@@ -908,6 +1196,9 @@ sn_begin:               db "begin", 0
 sn_commit:              db "commit", 0
 sn_setDisableActions:   db "setDisableActions:", 0
 sn_setContents:         db "setContents:", 0
+sn_setAcceptsMouseMovedEvents: db "setAcceptsMouseMovedEvents:", 0
+sn_deltaX:              db "deltaX", 0
+sn_deltaY:              db "deltaY", 0
 
         align   8
         align   8
@@ -952,11 +1243,17 @@ sel_table:
         dq sn_commit, sel_commit
         dq sn_setDisableActions, sel_setDisableActions
         dq sn_setContents, sel_setContents
+        dq sn_setAcceptsMouseMovedEvents, sel_setAcceptsMouseMovedEvents
+        dq sn_deltaX, sel_deltaX
+        dq sn_deltaY, sel_deltaY
         dq 0
 
 ; --- Fausses tables UEFI --------------------------------------------------------------------
 fake_image_handle:      dq 0
 gop_guid:               GUID GOP_GUID_VALUE
+pointer_guid:           GUID POINTER_GUID_VALUE
+loaded_image_guid:      GUID LOADED_IMAGE_GUID_VALUE
+simple_fs_guid:         GUID SIMPLE_FS_GUID_VALUE
 
         align   8
 system_table:
@@ -1010,6 +1307,10 @@ fake_bs:
         dq svc_success
   %elif off == BS_LOCATE_PROTOCOL
         dq bs_locate_protocol
+  %elif off == BS_HANDLE_PROTOCOL
+        dq bs_handle_protocol
+  %elif off == BS_LOCATE_HANDLE_BUFFER
+        dq bs_locate_handle_buffer
   %elif off == BS_ALLOCATE_PAGES
         dq bs_allocate_pages
   %elif off == BS_FREE_PAGES
@@ -1058,6 +1359,73 @@ gop_info:
         dd 0, 0, 0, 0                           ; PixelInformation
         dd FB_WIDTH                             ; PixelsPerScanLine
 
+        align   8
+fake_pointer:
+        dq svc_success                          ; Reset
+        dq pointer_get_state                    ; GetState
+        dq 0                                    ; WaitForInput (événement non imité)
+        dq pointer_mode
+pointer_mode:
+        dq 16, 16, 0                            ; 16 pas/mm : 1 point de fenêtre = ½ pixel de la vue
+        db 1, 1                                 ; boutons gauche et droit
+
+        align   8
+fake_loaded_image:
+        dd 0x1000, 0                            ; Revision
+        dq 0                                    ; ParentHandle
+        dq system_table                         ; SystemTable
+        dq fake_device_handle                   ; DeviceHandle
+        times 8 dq 0                            ; le reste n'est pas imité
+fake_device_handle:     dq 0
+fake_pointer_handle:    dq 0
+
+        align   8
+fake_sfs:
+        dq 0x00010000                           ; Revision
+        dq sfs_open_volume
+
+; Objets fichier : table de fonctions EFI_FILE_PROTOCOL, puis descripteur et chemin Unix.
+        align   8
+file_template:
+%assign i 0
+%rep FILE_PROTOCOL_SIZE / 8
+  %assign off i*8
+  %if off == 0
+        dq 0x00010000                           ; Revision
+  %elif off == FILE_OPEN
+        dq file_open
+  %elif off == FILE_CLOSE
+        dq file_close
+  %elif off == FILE_DELETE
+        dq file_delete
+  %elif off == FILE_READ
+        dq file_read
+  %elif off == FILE_WRITE
+        dq file_write
+  %elif off == FILE_FLUSH
+        dq svc_success
+  %else
+        dq file_stub_ %+ i
+  %endif
+  %assign i i+1
+%endrep
+fake_root:                                      ; racine du volume : même table, sans descripteur
+%assign i 0
+%rep FILE_PROTOCOL_SIZE / 8
+  %assign off i*8
+  %if off == 0
+        dq 0x00010000
+  %elif off == FILE_OPEN
+        dq file_open
+  %elif off == FILE_CLOSE
+        dq file_close
+  %else
+        dq file_stub_ %+ i
+  %endif
+  %assign i i+1
+%endrep
+        dq -1                                   ; pas de descripteur
+
 ; --- État -----------------------------------------------------------------------------------
 section .bss
         alignb  8
@@ -1076,6 +1444,13 @@ g_last_present:         resq 1
 key_head:               resd 1
 key_tail:               resd 1
 key_ring:               resd KEY_RING
+        alignb  8
+mouse_dx:               resq 1                  ; double : déplacement pas encore transmis
+mouse_dy:               resq 1
+mouse_buttons:          resb 1
+        alignb  8
+open_attributes:        resq 1
+open_path:              resb 512
 
 cls_NSApplication:      resq 1
 cls_NSWindow:           resq 1
@@ -1115,5 +1490,8 @@ sel_begin:              resq 1
 sel_commit:             resq 1
 sel_setDisableActions:  resq 1
 sel_setContents:        resq 1
+sel_setAcceptsMouseMovedEvents: resq 1
+sel_deltaX:             resq 1
+sel_deltaY:             resq 1
 
 utf8_buffer:            resb 1024
