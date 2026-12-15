@@ -135,9 +135,15 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - ✅ Départ debout sur la terre ferme (pas sur un arbre).
 - Test QEMU : marche en sautant par-dessus les marches du terrain, saut, vol, reprise en vol après redémarrage.
 
-### Phase 9 — Interaction avec les blocs ⬜
-- Lancer de rayon DDA, contour du bloc visé, casser et poser, remaillage.
-- Réticule et barre d'objets, police bitmap originale.
+### Phase 9 — Interaction avec les blocs ✅
+- ✅ Lancer de rayon DDA depuis les yeux (5 blocs de portée) : premier bloc ni air ni eau visé, case d'avant
+  pour poser ; on ne pose pas là où se tient le joueur.
+- ✅ Contour du bloc visé : arêtes des faces tournées vers la caméra et découvertes, coupées devant la caméra.
+- ✅ Casser (clic gauche ou X) et poser (clic droit ou E), répétés si l'on tient ; remaillage immédiat de la
+  colonne du bloc, et de la voisine quand le bloc est au bord.
+- ✅ Réticule, barre de 9 blocs (touches 1 à 9, gardée dans la sauvegarde) avec leur texture et le nom du bloc
+  choisi ; police bitmap 5 × 7 dessinée pour le jeu (phase 2).
+- Les blocs changés ne sont gardés que tant que leur colonne reste en mémoire : leur sauvegarde est la phase 11.
 
 ### Phase 10 — Lumière et ambiance ⬜
 - Occlusion ambiante, lumière du ciel, torches, brouillard, cycle jour/nuit, eau transparente.

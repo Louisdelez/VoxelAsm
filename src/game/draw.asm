@@ -2,6 +2,8 @@
 ;
 ;   draw_rect(rcx = surface, edx = x, r8d = y, r9d = largeur, [pile] hauteur, [pile] couleur)
 ;   draw_vgradient(rcx = surface, edx = y, r8d = hauteur, r9d = couleur du haut, [pile] couleur du bas)
+;   draw_line(rcx = surface, edx = x0, r8d = y0, r9d = x1, [pile] y1, [pile] couleur)   segment d'un pixel
+;                                        d'épaisseur (Bresenham), extrémités comprises
 ;   draw_dim(rcx = surface)              assombrit toute la surface de moitié (fond d'un menu)
 ;   eax = color_scale(ecx = couleur, edx = facteur 0…256)   chaque composante × facteur / 256
 ;
@@ -134,6 +136,73 @@ draw_vgradient:
         inc     ebx
         cmp     ebx, r14d
         jb      .row
+.done:
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+draw_line:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        push    r14
+        push    r15
+        mov     r12, rcx
+        mov     ebx, edx                        ; x
+        mov     esi, r8d                        ; y
+        mov     edi, r9d                        ; x1
+        mov     r13d, [rsp + 56 + 40]           ; y1
+        mov     r14d, [rsp + 56 + 48]           ; couleur
+        mov     r8d, edi
+        sub     r8d, ebx
+        mov     r10d, 1                         ; pas en x
+        jns     .dx
+        neg     r8d
+        neg     r10d
+.dx:                                            ; r8d = |x1 − x0|
+        mov     r9d, r13d
+        sub     r9d, esi
+        mov     r11d, 1                         ; pas en y
+        jns     .dy
+        neg     r9d
+        neg     r11d
+.dy:
+        neg     r9d                             ; r9d = −|y1 − y0|
+        lea     r15d, [r8 + r9]                 ; erreur
+.pixel:
+        cmp     ebx, [r12 + SURF_WIDTH]
+        jae     .step                           ; (non signé : négatif aussi)
+        cmp     esi, [r12 + SURF_HEIGHT]
+        jae     .step
+        mov     eax, [r12 + SURF_PITCH]
+        imul    eax, esi
+        add     eax, ebx
+        mov     rcx, [r12 + SURF_BASE]
+        mov     [rcx + rax*4], r14d
+.step:
+        cmp     ebx, edi
+        jne     .move
+        cmp     esi, r13d
+        je      .done
+.move:
+        lea     eax, [r15 + r15]                ; 2 × erreur
+        cmp     eax, r9d
+        jl      .no_x
+        add     r15d, r9d
+        add     ebx, r10d
+.no_x:
+        cmp     eax, r8d
+        jg      .pixel
+        add     r15d, r8d
+        add     esi, r11d
+        jmp     .pixel
 .done:
         pop     r15
         pop     r14

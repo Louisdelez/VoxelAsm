@@ -62,6 +62,12 @@ capture ecran-avance
 for i in $(seq 1 8); do monitor "sendkey left"; sleep 0.1; done
 sleep 0.8
 capture ecran-tourne
+# Blocs : casser le bloc visé (X) deux fois, puis poser des pavés (touche 2, puis E) dans le trou.
+monitor "sendkey x"; sleep 0.5
+monitor "sendkey x"; sleep 0.5
+capture ecran-casse
+monitor "sendkey 2"; sleep 0.2; monitor "sendkey e"; sleep 0.5
+capture ecran-pose
 # Distance de vue + 2 (touche =), puis longue marche en sautant (W et Espace tenus : frappes alternées) par-dessus
 # les marches du terrain : le monde se charge en route (environ 50 blocs).
 monitor "sendkey equal"; sleep 0.3; monitor "sendkey equal"; sleep 0.3

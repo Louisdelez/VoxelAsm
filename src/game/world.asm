@@ -8,6 +8,8 @@
 ;                                          (parallel_run) ; budget 0 = sans limite ;
 ;                                          rend 1 si tout est prêt, 0 s'il reste du travail (pour l'image suivante)
 ;   eax = world_get(ecx = x, edx = y, r8d = z)  bloc à ces coordonnées (n'utilise que eax, r9, r10, r11)
+;   eax = world_set(ecx = x, edx = y, r8d = z, r9d = bloc)  change un bloc ; 1 = fait, 0 = hors du monde ou
+;                                          colonne pas générée (le maillage n'est pas refait : voir interact.asm)
 ;   eax = world_top(ecx = x, edx = z)           hauteur du dessus de la colonne (y du premier bloc d'air)
 ;   view_distance (u32) : distance de vue en tronçons (VIEW_MIN … VIEW_MAX)
 ;
@@ -308,6 +310,45 @@ world_get:
         mov     eax, BLOCK_STONE
         ret
 .air:
+        xor     eax, eax
+        ret
+
+world_set:
+        test    edx, edx
+        js      .refused
+        cmp     edx, WORLD_Y
+        jae     .refused
+        push    rcx
+        push    rdx
+        push    r8
+        push    r9
+        sar     ecx, CHUNK_SHIFT
+        mov     edx, r8d
+        sar     edx, CHUNK_SHIFT
+        call    column_state                    ; (feuille : eax, r10, r11)
+        pop     r9
+        pop     r8
+        pop     rdx
+        pop     rcx
+        test    al, COL_GENERATED
+        jz      .refused
+        mov     eax, r10d
+        shl     eax, COLUMN_SHIFT
+        mov     r10d, edx
+        shl     r10d, 8
+        add     eax, r10d
+        mov     r10d, r8d
+        and     r10d, CHUNK_SIZE - 1
+        shl     r10d, 4
+        add     eax, r10d
+        mov     r10d, ecx
+        and     r10d, CHUNK_SIZE - 1
+        add     eax, r10d
+        add     rax, [world_blocks]
+        mov     [rax], r9b
+        mov     eax, 1
+        ret
+.refused:
         xor     eax, eax
         ret
 

@@ -21,4 +21,5 @@
 %include "game/mesh.asm"
 %include "game/game.asm"
 %include "game/player.asm"
+%include "game/interact.asm"
 %include "game/context.asm"

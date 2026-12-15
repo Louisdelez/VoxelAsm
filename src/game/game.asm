@@ -8,6 +8,7 @@
 ;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde autour du joueur
 ;                           (graine de la sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
+; Phase 9 : on vise un bloc (contour), on le casse ou on en pose un, choisi dans la barre d'objets (interact.asm).
 ; Phase 8 : le joueur marche (gravité, saut, nage) ou vole (touche V), arrêté par les blocs (player.asm).
 ; Phase 7 : un monde infini généré à partir d'une graine (world.asm, noise.asm), chargé par colonnes de
 ; tronçons de 16 × 16 × 16 autour du joueur jusqu'à la distance de vue (touches + et −), maillés en ne
@@ -36,6 +37,7 @@
 %define SV_SHOW_DEBUG   32              ; u8
 %define SV_VIEW         33              ; u8 distance de vue (0 : par défaut)
 %define SV_FLY          34              ; u8 1 = en vol, 0 = à pied (les sauvegardes d'avant : à pied)
+%define SV_SLOT         35              ; u8 case choisie dans la barre d'objets (0 à 8)
 %define SV_SEED         36              ; u32 graine du monde
 %define SV_SIZE         40
 
@@ -123,6 +125,8 @@ game_init:
         mov     byte [paused], 0
         mov     byte [resumed], 0
         mov     byte [pl_fly], 0
+        mov     dword [hotbar_slot], 0
+        mov     byte [target_valid], 0
         lea     rcx, [m_proj]
         movss   xmm1, [proj_f]
         movss   xmm2, [aspect]
@@ -158,6 +162,8 @@ game_save:
         mov     [rdx + SV_VIEW], al
         mov     al, [pl_fly]
         mov     [rdx + SV_FLY], al
+        mov     al, [hotbar_slot]
+        mov     [rdx + SV_SLOT], al
         mov     eax, SV_SIZE
         ret
 
@@ -195,6 +201,12 @@ game_load:
         mov     al, [rcx + SV_FLY]
         and     al, 1
         mov     [pl_fly], al
+        movzx   eax, byte [rcx + SV_SLOT]
+        cmp     eax, HOTBAR_SLOTS
+        jb      .slot
+        xor     eax, eax
+.slot:
+        mov     [hotbar_slot], eax
         mov     eax, [rcx + SV_SEED]
         mov     [world_seed], eax
         movzx   eax, byte [rcx + SV_VIEW]
@@ -402,6 +414,8 @@ game_update:
         ; Déplacement : marche ou vol, arrêté par les blocs
         mov     rcx, rbx
         call    player_update
+        mov     rcx, rbx                        ; bloc visé, casser, poser
+        call    interact_update
 .continue:
         ; monde autour du joueur : quelques millisecondes de génération et de maillage par image
         cvttss2si ecx, [cam_x]
@@ -457,6 +471,8 @@ game_draw:
         lea     rcx, [m_vp]
         lea     rdx, [cam_x]
         call    world_draw
+        mov     rcx, r12                        ; contour du bloc visé, barre d'objets
+        call    interact_draw
 
         ; Réticule au centre
         RECT    VIEW_W / 2 - 4, VIEW_H / 2, 9, 1, TEXT_COLOR
@@ -548,6 +564,26 @@ game_draw:
         cmovne  rdx, rcx
         mov     rcx, rax
         call    str_append
+        APPEND_STR str_target
+        cmp     byte [target_valid], 0
+        jne     .target
+        APPEND_STR str_nothing
+        jmp     .target_done
+.target:
+        mov     r15, rax
+        mov     ecx, [target_block]
+        call    block_name
+        mov     rdx, rax
+        mov     rcx, r15
+        call    str_append
+        APPEND_STR str_at
+        APPEND_I32 [target_x]
+        APPEND_STR str_comma
+        APPEND_I32 [target_y]
+        APPEND_STR str_comma
+        APPEND_I32 [target_z]
+        APPEND_STR str_close
+.target_done:
         APPEND_STR str_game
         lea     rdx, [str_new]
         lea     rcx, [str_resumed]
@@ -563,7 +599,7 @@ game_draw:
         call    hud_print
 .help:
         mov     ecx, 8
-        mov     edx, VIEW_H - 12
+        mov     edx, VIEW_H - 22
         lea     r8, [str_help]
         lea     rax, [str_help_fly]
         cmp     byte [pl_fly], 0
@@ -698,8 +734,15 @@ str_game:               db 10, "Partie : ", 0
 str_new:                db "nouvelle", 0
 str_resumed:            db "reprise", 0
 str_hide:               db 10, "F3 : masquer ces infos", 0
-str_help:               db "ZQSD/WASD : avancer  Fleches/souris : regarder  Espace : sauter  V : voler  Echap : pause", 0
-str_help_fly:           db "ZQSD/WASD : avancer  Souris : regarder  Espace/C : haut/bas  V : marcher  Echap : pause", 0
+str_help:               db "ZQSD/WASD : avancer  Fleches/souris : regarder  Espace : sauter  V : voler  Echap : pause", 10
+                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : choisir le bloc", 0
+str_help_fly:           db "ZQSD/WASD : avancer  Souris : regarder  Espace/C : haut/bas  V : marcher  Echap : pause", 10
+                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : choisir le bloc", 0
+str_target:             db 10, "Vise : ", 0
+str_nothing:            db "rien", 0
+str_at:                 db " (", 0
+str_comma:              db ", ", 0
+str_close:              db ")", 0
 str_mode:               db 10, "Joueur : ", 0
 str_walking:            db "a pied (V : voler)", 0
 str_swimming:           db "dans l'eau (V : voler)", 0

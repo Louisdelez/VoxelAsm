@@ -60,6 +60,7 @@
 
 ; Plusieurs cœurs : la plateforme en utilise au plus MAX_CORES (parallel_run, platform_cores).
 %define MAX_CORES       16
+%define HOTBAR_SLOTS    9               ; cases de la barre d'objets (interact.asm)
 
 ; Sauvegarde : game_save remplit au plus SAVE_MAX octets ; la plateforme les écrit sur le volume de démarrage.
 %define SAVE_MAX        256
