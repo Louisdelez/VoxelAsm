@@ -27,7 +27,10 @@
 %ifdef PART_CODE
 
 block_name:
-        and     ecx, BLOCK_COUNT - 1
+        cmp     ecx, BLOCK_COUNT
+        jb      .known
+        xor     ecx, ecx
+.known:
         shl     ecx, 4
         lea     rax, [block_names]
         add     rax, rcx
@@ -186,67 +189,13 @@ raycast:
         pop     rbx
         ret
 
-; remesh_column(ecx = cx, edx = cz) : refait le maillage de la colonne si elle en a un.
-remesh_column:
-        push    rbx
-        push    rsi
-        push    rdi
-        push    rbp
-        sub     rsp, 40
-        mov     ebx, ecx
-        mov     esi, edx
-        call    column_state
-        test    al, COL_MESHED
-        jz      .done
-        mov     edi, r10d                       ; case
-        mov     ecx, edi
-        call    mesh_free_column
-        xor     ecx, ecx
-        call    context_of                      ; contexte du cœur principal
-        mov     rbp, rax
-        mov     ecx, edi
-        mov     edx, ebx
-        mov     r8d, esi
-        call    mesh_column
-.done:
-        add     rsp, 40
-        pop     rbp
-        pop     rdi
-        pop     rsi
-        pop     rbx
-        ret
-
-; block_changed(ecx = x, edx = z) : remaille la colonne du bloc, et la voisine s'il est au bord.
+; block_changed(ecx = x, edx = z) : remaille la colonne du bloc et ses voisines (faces du bord, lumière).
 block_changed:
-        push    rbx
-        push    rsi
         sub     rsp, 40
-        mov     ebx, ecx
-        mov     esi, edx
         sar     ecx, CHUNK_SHIFT
         sar     edx, CHUNK_SHIFT
-        call    remesh_column
-%macro NEIGHBOR 4                               ; coordonnée, valeur au bord, décalage cx, décalage cz
-        mov     eax, %1
-        and     eax, CHUNK_SIZE - 1
-        cmp     eax, %2
-        jne     %%skip
-        mov     ecx, ebx
-        sar     ecx, CHUNK_SHIFT
-        add     ecx, %3
-        mov     edx, esi
-        sar     edx, CHUNK_SHIFT
-        add     edx, %4
-        call    remesh_column
-%%skip:
-%endmacro
-        NEIGHBOR ebx, 0, -1, 0
-        NEIGHBOR ebx, CHUNK_SIZE - 1, 1, 0
-        NEIGHBOR esi, 0, 0, -1
-        NEIGHBOR esi, CHUNK_SIZE - 1, 0, 1
+        call    world_remesh
         add     rsp, 40
-        pop     rsi
-        pop     rbx
         ret
 
 ; eax = player_overlaps(ecx = x, edx = y, r8d = z) : 1 si la boîte du joueur touche cette case.
@@ -361,12 +310,17 @@ interact_update:
         cmp     eax, BLOCK_WATER
         jne     .acted                          ; déjà occupée
 .free:
+        mov     eax, [hotbar_slot]
+        lea     rcx, [hotbar]
+        cmp     byte [rcx + rax], BLOCK_TORCH
+        je      .put                            ; (une torche n'arrête pas le joueur)
         mov     ecx, [place_x]
         mov     edx, [place_y]
         mov     r8d, [place_z]
         call    player_overlaps
         test    eax, eax
         jnz     .acted                          ; le joueur est là
+.put:
         mov     eax, [hotbar_slot]
         lea     rcx, [hotbar]
         movzx   r9d, byte [rcx + rax]
@@ -753,7 +707,7 @@ screen_min:             dd -4096.0
 screen_max:             dd 4096.0
 target_valid:           db 0
 hotbar:                 db BLOCK_STONE, BLOCK_COBBLE, BLOCK_DIRT, BLOCK_GRASS, BLOCK_PLANKS
-                        db BLOCK_LOG, BLOCK_BRICK, BLOCK_SAND, BLOCK_LEAVES
+                        db BLOCK_LOG, BLOCK_BRICK, BLOCK_LEAVES, BLOCK_TORCH
 azerty_digits:          db '&', 0xE9, '"', "'", '(', 0, 0xE8, '_', 0xE7   ; 1 à 9 sans Maj (6 : aucun)
 %macro BLOCK_NAME 1
 %%name: db %1, 0
@@ -776,6 +730,7 @@ block_names:
         BLOCK_NAME "Minerai sombre"
         BLOCK_NAME "Minerai de fer"
         BLOCK_NAME "Cristal"
+        BLOCK_NAME "Torche"
 %if VIEW_W != 640 || VIEW_H != 360
   %error "interact.asm : half_view_w/half_view_h à mettre à jour avec VIEW_W/VIEW_H"
 %endif

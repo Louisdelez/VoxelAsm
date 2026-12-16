@@ -8,15 +8,21 @@
 ;                               dessine sur tous les cœurs (parallel_run) : l'écran est découpé en bandes
 ;                               de lignes, que les cœurs se partagent au fur et à mesure (draw_job)
 ;
-; Maillage : seules les faces visibles sont gardées (bloc plein contre de l'air ou de l'eau ; eau contre
-; de l'air, dans une seconde liste, maillée seulement si le tronçon contient de l'eau), et les faces voisines de
-; même orientation et de même texture sont fusionnées en rectangles (« maillage glouton ») : pour chaque
+; Maillage : la lumière de la colonne est d'abord calculée (light.asm) ; seules les faces visibles sont gardées
+; (bloc opaque contre un bloc transparent : air, eau, torche ; eau contre de l'air, dans une seconde liste,
+; maillée seulement si le tronçon contient de l'eau), avec la lumière de leurs 4 coins. Les faces voisines de
+; même orientation, de même texture et de même lumière sont fusionnées en rectangles, le long d'un axe
+; seulement si leur lumière ne varie pas le long de cet axe (un rectangle ne peut pas répéter un dégradé)
+; (« maillage glouton ») : pour chaque
 ; orientation et chaque tranche de 16 × 16 faces, on prend la première face libre, on l'étend le plus
 ; loin possible sur la ligne, puis sur les lignes suivantes tant qu'elles sont pleines sur cette largeur.
 ; La texture se répète sur le rectangle (le rasteriseur fait boucler les coordonnées de texture).
 ;
 ; Une face (« quad », QUAD_SIZE octets) : coin de départ (x, y, z) dans le tronçon, étendue (sx, sy, sz)
-; en blocs (1 sur l'axe de la normale), orientation (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z), texture.
+; en blocs (1 sur l'axe de la normale), orientation (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z), texture, puis
+; la lumière de ses 4 coins (ciel, torches : 0 … 255, dans l'ordre des coins de cube_faces).
+; Torches : 5 faces d'orientation 6 + (0, 1, 2, 4, 5), d'étendue nulle, dessinées comme un bâton de
+; 2/16 × 10/16 × 2/16 au milieu de la case (torch_box).
 ;
 ; Les faces d'un tronçon sont rangées dans des pages de PAGE_BYTES octets chaînées entre elles (pointeur
 ; vers la suivante au début de la page), prises dans une réserve de MESH_PAGES pages et rendues quand le
@@ -33,7 +39,7 @@
 ; face sont transformés par la matrice vue-projection de façon incrémentale :
 ; P = M·(origine du tronçon) + x·colonne0 + y·colonne1 + z·colonne2.
 
-%define QUAD_SIZE       8
+%define QUAD_SIZE       16
 %define Q_X             0
 %define Q_Y             1
 %define Q_Z             2
@@ -42,9 +48,11 @@
 %define Q_SZ            5
 %define Q_DIR           6
 %define Q_TEX           7
+%define Q_LIGHT         8                       ; 4 × (ciel, torches)
+%define DIR_TORCH       6                       ; orientations 6 … 11 : faces de torche
 %define PAGE_BYTES      4096
-%define PAGE_QUADS      ((PAGE_BYTES - 8) / QUAD_SIZE)  ; 511 faces après le pointeur vers la page suivante
-%define MESH_PAGES      4096                    ; réserve : 16 Mio
+%define PAGE_QUADS      ((PAGE_BYTES - 8) / QUAD_SIZE)  ; 255 faces après le pointeur vers la page suivante
+%define MESH_PAGES      8192                    ; réserve : 32 Mio
 
 ; Descripteur de tronçon (CH_SIZE octets) : tronçon cy de la case s au numéro s × WORLD_CY + cy.
 ; Deux listes de faces de même forme : les blocs pleins, puis l'eau (dessinée à part, transparente).
@@ -108,6 +116,15 @@ mesh_column:
         push    r12
         sub     rsp, 40
         mov     ebx, ecx
+        push    rdx
+        push    r8
+        mov     ecx, edx
+        mov     edx, r8d
+        sub     rsp, 32
+        call    light_compute
+        add     rsp, 32
+        pop     r8
+        pop     rdx
         shl     edx, CHUNK_SHIFT
         mov     [rbp + C_mesh_ox], edx
         shl     r8d, CHUNK_SHIFT
@@ -233,7 +250,8 @@ mesh_chunk:
         mov     [rbp + C_face_slot_cur], eax
         xor     r13d, r13d                      ; tranche
 .slice:
-        ; 1. Masque 16 × 16 : texture + 1 des faces visibles de la tranche, 0 sinon
+        ; 1. Masque 16 × 16 : texture + 1 des faces visibles de la tranche (+ 0x80 si la lumière de ses coins
+        ;    varie le long de l'axe a, + 0x40 le long de b), 0 sinon ; lumière des coins dans C_mesh_light
         lea     rdi, [rbp + C_mesh_mask]
         xor     r15d, r15d                      ; j (axe b)
 .mask_row:
@@ -257,6 +275,8 @@ mesh_chunk:
         test    eax, eax
         jz      .store
         mov     esi, eax                        ; bloc
+        cmp     esi, BLOCK_TORCH
+        je      .torch
         add     ecx, [rbp + C_normal_x]
         add     edx, [rbp + C_normal_y]
         add     r8d, [rbp + C_normal_z]
@@ -265,24 +285,41 @@ mesh_chunk:
         cmp     dword [rbp + C_mesh_pass], 0
         jne     .store                          ; passe de l'eau : rien d'autre
         call    world_get                       ; voisin dans la direction de la face
-        test    eax, eax
-        jz      .visible
-        cmp     eax, BLOCK_WATER
+        lea     rcx, [block_opaque]
+        cmp     byte [rcx + rax], 0
         jne     .store                          ; couvert : face invisible
-        jmp     .visible                        ; (vue à travers l'eau)
+        jmp     .visible                        ; (vue à travers l'air, l'eau, une torche)
 .water_block:
         mov     dword [rbp + C_mesh_water], 1
         cmp     dword [rbp + C_mesh_pass], 0
         je      .store                          ; l'eau a sa propre passe
         call    world_get
         test    eax, eax
-        jnz     .store                          ; seulement contre de l'air
+        jz      .visible
+        cmp     eax, BLOCK_TORCH
+        jne     .store                          ; seulement contre de l'air (ou une torche)
+        jmp     .visible
+.torch:                                         ; ses faces, une fois (première orientation, première passe)
+        test    r12d, r12d
+        jnz     .store
+        cmp     dword [rbp + C_mesh_pass], 0
+        jne     .store
+        call    emit_torch
+        jmp     .store
 .visible:
+        mov     ecx, r12d
+        call    face_light
+        mov     r8d, edx                        ; axes le long desquels la lumière varie
+        mov     edx, r15d
+        shl     edx, 4
+        add     edx, r14d
+        mov     [rbp + C_mesh_light + rdx*8], rax
         lea     rax, [block_textures]
         lea     rax, [rax + rsi*4]
         mov     ecx, [rbp + C_face_slot_cur]
         movzx   ebx, byte [rax + rcx]
         inc     ebx
+        or      ebx, r8d
 .store:
         mov     [rdi], bl
         inc     rdi
@@ -293,7 +330,7 @@ mesh_chunk:
         cmp     r15d, CHUNK_SIZE
         jb      .mask_row
 
-        ; 2. Rectangles : première case non vide, étendue en largeur puis en hauteur
+        ; 2. Rectangles : première case non vide, étendue en largeur puis en hauteur (même masque, même lumière)
         lea     rsi, [rbp + C_mesh_mask]
         xor     r15d, r15d                      ; j
 .greedy_row:
@@ -302,22 +339,28 @@ mesh_chunk:
         mov     eax, r15d
         shl     eax, 4
         add     eax, r14d
-        movzx   ebx, byte [rsi + rax]           ; texture + 1
+        movzx   ebx, byte [rsi + rax]           ; texture + 1 (+ 0x80)
         test    ebx, ebx
         jz      .greedy_next
+        mov     r11, [rbp + C_mesh_light + rax*8]
         mov     ecx, 1                          ; largeur
+        mov     edi, 1                          ; hauteur
+        test    bl, 0x80
+        jnz     .heighten                       ; la lumière varie le long de a : pas d'élargissement
 .widen:
         lea     edx, [r14 + rcx]
         cmp     edx, CHUNK_SIZE
-        jae     .heighten_start
+        jae     .heighten
         lea     edx, [rax + rcx]
         cmp     [rsi + rdx], bl
-        jne     .heighten_start
+        jne     .heighten
+        cmp     [rbp + C_mesh_light + rdx*8], r11
+        jne     .heighten
         inc     ecx
         jmp     .widen
-.heighten_start:
-        mov     edi, 1                          ; hauteur
 .heighten:
+        test    bl, 0x40
+        jnz     .emit                           ; … le long de b : une seule ligne
         lea     edx, [r15 + rdi]
         cmp     edx, CHUNK_SIZE
         jae     .emit
@@ -327,6 +370,8 @@ mesh_chunk:
 .check_row:
         lea     r9d, [rdx + r8]
         cmp     [rsi + r9], bl
+        jne     .emit
+        cmp     [rbp + C_mesh_light + r9*8], r11
         jne     .emit
         inc     r8d
         cmp     r8d, ecx
@@ -350,26 +395,6 @@ mesh_chunk:
         inc     r8d
         cmp     r8d, edi
         jb      .clear_row
-        ; écrit la face (dans une nouvelle page si la page en cours est pleine)
-        cmp     dword [rbp + C_mesh_left], 0
-        jne     .room
-        PAGE_LOCK
-        mov     rdx, [page_free]
-        test    rdx, rdx
-        jz      .pool_full
-        mov     r8, [rdx]
-        mov     [page_free], r8
-        inc     dword [pages_used]
-        mov     dword [page_lock], 0
-        mov     qword [rdx], 0
-        mov     r8, [rbp + C_mesh_link]
-        mov     [r8], rdx                       ; accrochée à la fin de la chaîne
-        mov     [rbp + C_mesh_link], rdx
-        add     rdx, 8
-        mov     [rbp + C_mesh_write], rdx
-        mov     dword [rbp + C_mesh_left], PAGE_QUADS
-.room:
-        mov     rdx, [rbp + C_mesh_write]
         lea     r9, [rbp + C_mesh_pos]                  ; coin de départ : (n = tranche, a = i, b = j)
         mov     eax, [rbp + C_axis_n]
         mov     [r9 + rax*4], r13d
@@ -384,28 +409,12 @@ mesh_chunk:
         mov     [r9 + rax*4], ecx
         mov     eax, [rbp + C_axis_b]
         mov     [r9 + rax*4], edi
-        mov     al, [rbp + C_mesh_pos]
-        mov     [rdx + Q_X], al
-        mov     al, [rbp + C_mesh_pos + 4]
-        mov     [rdx + Q_Y], al
-        mov     al, [rbp + C_mesh_pos + 8]
-        mov     [rdx + Q_Z], al
-        mov     al, [rbp + C_mesh_ext]
-        mov     [rdx + Q_SX], al
-        mov     al, [rbp + C_mesh_ext + 4]
-        mov     [rdx + Q_SY], al
-        mov     al, [rbp + C_mesh_ext + 8]
-        mov     [rdx + Q_SZ], al
-        mov     [rdx + Q_DIR], r12b
-        lea     eax, [rbx - 1]
-        mov     [rdx + Q_TEX], al
-        add     qword [rbp + C_mesh_write], QUAD_SIZE
-        dec     dword [rbp + C_mesh_left]
-        inc     dword [rbp + C_mesh_count]
-        jmp     .greedy_next
-.pool_full:
-        mov     dword [page_lock], 0
-        mov     byte [mesh_full], 1             ; réserve pleine : face abandonnée
+        mov     ecx, r12d
+        mov     edx, ebx
+        and     edx, 0x3F
+        dec     edx
+        mov     r8, r11
+        call    emit_quad
 .greedy_next:
         inc     r14d
         cmp     r14d, CHUNK_SIZE
@@ -426,6 +435,86 @@ mesh_chunk:
         pop     r13
         pop     r12
         pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; emit_quad(ecx = orientation, edx = texture, r8 = lumière des coins) [rbp : C_mesh_pos, C_mesh_ext] : ajoute une
+; face à la chaîne du tronçon (nouvelle page si la page en cours est pleine). Feuille : rax, r9 … r11.
+emit_quad:
+        cmp     dword [rbp + C_mesh_left], 0
+        jne     .room
+        PAGE_LOCK
+        mov     r11, [page_free]
+        test    r11, r11
+        jz      .pool_full
+        mov     r9, [r11]
+        mov     [page_free], r9
+        inc     dword [pages_used]
+        mov     dword [page_lock], 0
+        mov     qword [r11], 0
+        mov     r9, [rbp + C_mesh_link]
+        mov     [r9], r11                       ; accrochée à la fin de la chaîne
+        mov     [rbp + C_mesh_link], r11
+        add     r11, 8
+        mov     [rbp + C_mesh_write], r11
+        mov     dword [rbp + C_mesh_left], PAGE_QUADS
+.room:
+        mov     r11, [rbp + C_mesh_write]
+        mov     al, [rbp + C_mesh_pos]
+        mov     [r11 + Q_X], al
+        mov     al, [rbp + C_mesh_pos + 4]
+        mov     [r11 + Q_Y], al
+        mov     al, [rbp + C_mesh_pos + 8]
+        mov     [r11 + Q_Z], al
+        mov     al, [rbp + C_mesh_ext]
+        mov     [r11 + Q_SX], al
+        mov     al, [rbp + C_mesh_ext + 4]
+        mov     [r11 + Q_SY], al
+        mov     al, [rbp + C_mesh_ext + 8]
+        mov     [r11 + Q_SZ], al
+        mov     [r11 + Q_DIR], cl
+        mov     [r11 + Q_TEX], dl
+        mov     [r11 + Q_LIGHT], r8
+        add     qword [rbp + C_mesh_write], QUAD_SIZE
+        dec     dword [rbp + C_mesh_left]
+        inc     dword [rbp + C_mesh_count]
+        ret
+.pool_full:
+        mov     dword [page_lock], 0
+        mov     byte [mesh_full], 1             ; réserve pleine : face abandonnée
+        ret
+
+; emit_torch() [rbp : C_mesh_pos = case de la torche dans le tronçon] : ses 5 faces, éclairées par la torche.
+emit_torch:
+        push    rbx
+        push    rsi
+        sub     rsp, 40
+        mov     ecx, [rbp + C_mesh_pos]
+        mov     edx, [rbp + C_mesh_pos + 4]
+        add     edx, [rbp + C_mesh_oy]
+        mov     r8d, [rbp + C_mesh_pos + 8]
+        call    cell_light
+        shr     eax, 4
+        lea     rcx, [light_curve]
+        movzx   esi, byte [rcx + rax]           ; ciel
+        or      esi, 0xFF00                     ; torche : pleine lumière
+        mov     rax, 0x0001000100010001
+        imul    rsi, rax                        ; les 4 coins
+        xor     eax, eax
+        mov     [rbp + C_mesh_ext], eax
+        mov     [rbp + C_mesh_ext + 4], eax
+        mov     [rbp + C_mesh_ext + 8], eax
+        lea     rbx, [torch_dirs]
+.face:
+        movzx   ecx, byte [rbx]
+        mov     edx, TEX_TORCH
+        mov     r8, rsi
+        call    emit_quad
+        inc     rbx
+        cmp     byte [rbx], 0
+        jne     .face
+        add     rsp, 40
         pop     rsi
         pop     rbx
         ret
@@ -795,15 +884,29 @@ draw_quad:
         push    r15
         sub     rsp, 32
         movzx   r14d, byte [rsi + Q_DIR]
+        mov     dword [rbp + C_quad_torch], 0
+        cmp     r14d, DIR_TORCH
+        jb      .cube
+        sub     r14d, DIR_TORCH
+        mov     dword [rbp + C_quad_torch], 1
+.cube:
         ; face tournée vers la caméra ? distance au plan = caméra[n] − (coin[n] + 1 si normale positive)
         lea     rax, [dir_axes]
         movzx   ecx, byte [rax + r14*4]         ; axe de la normale
         movzx   eax, byte [rsi + rcx]           ; coin[n]
+        cmp     dword [rbp + C_quad_torch], 0
+        jne     .torch_plane
         mov     edx, r14d
         and     edx, 1                          ; 0 : normale positive
         xor     edx, 1
         add     eax, edx
         cvtsi2ss xmm0, eax
+        jmp     .plane
+.torch_plane:                                   ; (plan d'une face de la torche, à l'intérieur de la case)
+        cvtsi2ss xmm0, eax
+        lea     rax, [torch_plane]
+        addss   xmm0, [rax + r14*4]
+.plane:
         lea     rax, [rbp + C_camera_local]
         movss   xmm1, [rax + rcx*4]
         subss   xmm1, xmm0
@@ -843,6 +946,21 @@ draw_quad:
         add     ecx, edx
 .cz:
         cvtsi2ss xmm3, ecx
+        cmp     dword [rbp + C_quad_torch], 0
+        je      .box_done
+        lea     rcx, [torch_box]                ; torche : coin du bâton
+        mov     edx, eax
+        and     edx, 1
+        addss   xmm1, [rcx + rdx*4]
+        mov     edx, eax
+        shr     edx, 1
+        and     edx, 1
+        addss   xmm2, [rcx + 8 + rdx*4]
+        mov     edx, eax
+        shr     edx, 2
+        and     edx, 1
+        addss   xmm3, [rcx + 16 + rdx*4]
+.box_done:
         ; brouillard : (distance à la caméra − fog_start) × fog_scale
         movss   xmm4, xmm1
         addss   xmm4, [rbp + C_chunk_origin]
@@ -870,6 +988,20 @@ draw_quad:
         lea     rax, [face_uv01]
         lea     rax, [rax + r14*8]
         lea     rax, [rax + r15*2]
+        cmp     dword [rbp + C_quad_torch], 0
+        je      .cube_uv
+        lea     rcx, [torch_uv]                 ; torche : bâton et flamme au milieu de la texture
+        mov     edx, r14d
+        shl     edx, 4
+        add     rcx, rdx
+        movzx   edx, byte [rax]
+        movss   xmm0, [rcx + rdx*4]
+        movss   [rdi + CV_U], xmm0
+        movzx   edx, byte [rax + 1]
+        movss   xmm0, [rcx + 8 + rdx*4]
+        movss   [rdi + CV_V], xmm0
+        jmp     .light
+.cube_uv:
         lea     r8, [dir_uv_axes]
         movzx   ecx, byte [r8 + r14*2]          ; axe de u
         movzx   ecx, byte [rsi + Q_SX + rcx]
@@ -882,6 +1014,20 @@ draw_quad:
         movzx   edx, byte [rax + 1]
         call    uv_coordinate
         movss   [rdi + CV_V], xmm0
+.light:
+        ; lumière du coin : max(ciel × lumière du moment, torches) × luminosité de l'orientation
+        movzx   eax, byte [rsi + Q_LIGHT + r15*2]
+        imul    eax, [light_level]
+        shr     eax, 8
+        movzx   edx, byte [rsi + Q_LIGHT + r15*2 + 1]
+        cmp     eax, edx
+        cmovb   eax, edx
+        lea     rcx, [dir_shade]
+        movzx   edx, word [rcx + r14*2]
+        imul    eax, edx
+        shr     eax, 8
+        cvtsi2ss xmm0, eax
+        movss   [rdi + CV_L], xmm0
         add     rdi, CV_SIZE
         inc     r15d
         cmp     r15d, 4
@@ -890,16 +1036,11 @@ draw_quad:
         jne     .done                           ; les 4 coins hors d'un même plan : rien à dessiner
         inc     dword [rbp + C_quads_drawn]
         ; deux triangles : (0, 1, 2) et (0, 2, 3)
-        lea     rax, [dir_shade]
-        movzx   r15d, word [rax + r14*2]        ; luminosité de l'orientation …
-        imul    r15d, [light_level]             ; … × lumière du moment
-        shr     r15d, 8
         movzx   ecx, byte [rsi + Q_TEX]
         call    tex_address
         mov     r14, rax
         lea     rcx, [rbp + C_quad_vertices]
         mov     rdx, r14
-        mov     r8d, r15d
         call    raster_triangle
         lea     rdi, [rbp + C_quad_vertices]            ; (2, 3, 0) : le sommet 0 est recopié après le 3
         movups  xmm0, [rdi]
@@ -908,7 +1049,6 @@ draw_quad:
         movups  [rdi + 4*CV_SIZE + 16], xmm1
         lea     rcx, [rdi + 2*CV_SIZE]
         mov     rdx, r14
-        mov     r8d, r15d
         call    raster_triangle
 .done:
         add     rsp, 32
@@ -964,6 +1104,20 @@ dir_shade:              dw 218, 178, 256, 128, 198, 158 ; luminosité de chaque 
 ; Coins de chaque face (bits x, y, z du cube unité), dans le sens direct vus de l'extérieur
 cube_faces:             db 1, 3, 7, 5,  0, 4, 6, 2,  2, 6, 7, 3,  0, 1, 5, 4,  4, 5, 7, 6,  0, 2, 3, 1
 ; Coordonnées de texture de ces coins : (u, v) valant 0 ou 1 ; côtés : v = 0 en haut, u vers la droite
+; Torche : plans de ses faces dans la case, bornes du bâton (x, y, z : bas, haut), et coordonnées de texture
+; (u bas, u haut, v bas, v haut) de chaque orientation ; orientations des faces (terminées par 0)
+torch_plane:            dd 0.5625, 0.4375, 0.625, 0.0, 0.5625, 0.4375
+torch_box:              dd 0.4375, 0.5625,  0.0, 0.625,  0.4375, 0.5625
+torch_uv:               dd 7.02, 8.98, 6.02, 15.98      ; +X
+                        dd 7.02, 8.98, 6.02, 15.98      ; −X
+                        dd 7.02, 8.98, 7.02, 8.98       ; +Y (flamme)
+                        dd 7.02, 8.98, 7.02, 8.98       ; −Y (pas dessinée)
+                        dd 7.02, 8.98, 6.02, 15.98      ; +Z
+                        dd 7.02, 8.98, 6.02, 15.98      ; −Z
+%if TEX_COUNT >= 64
+  %error "mesh.asm : le masque garde la texture sur 6 bits"
+%endif
+torch_dirs:             db DIR_TORCH + 0, DIR_TORCH + 1, DIR_TORCH + 2, DIR_TORCH + 4, DIR_TORCH + 5, 0
 face_uv01:              db 1,1, 1,0, 0,0, 0,1       ; +X
                         db 0,1, 1,1, 1,0, 0,0       ; −X
                         db 0,0, 0,1, 1,1, 1,0       ; +Y

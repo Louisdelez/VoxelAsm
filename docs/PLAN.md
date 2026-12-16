@@ -145,7 +145,7 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   choisi ; police bitmap 5 × 7 dessinée pour le jeu (phase 2).
 - Les blocs changés ne sont gardés que tant que leur colonne reste en mémoire : leur sauvegarde est la phase 11.
 
-### Phase 10 — Lumière et ambiance (premier volet ✅)
+### Phase 10 — Lumière et ambiance ✅
 - ✅ Cycle jour/nuit : une journée de 20 minutes de jeu (`ambiance.asm`) ; lumière des faces de 22 % la nuit
   à 100 % le jour ; ciel en dégradé de la nuit au jour, horizon orangé à l'aube et au crépuscule ; soleil et
   lune (carrés projetés, sous l'horizon : cachés) ; heure dans les infos F3, T avance d'une heure.
@@ -155,7 +155,18 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 - ✅ Eau transparente : maillée dans une seconde liste par tronçon (le fond, sous l'eau, est maintenant
   maillé), dessinée après les blocs pleins, des colonnes lointaines aux proches, mélangée à moitié avec ce
   qui est derrière, sans écrire la profondeur.
-- Second volet : lumière du ciel (ombre sous les surplombs, grottes sombres), torches, occlusion ambiante.
+- ✅ Lumière du ciel et des torches (`light.asm`), de 0 à 15, −1 par case : calculée à chaque maillage d'une
+  colonne sur une région de 3 × 3 colonnes (rien au-delà ne l'atteint), donc jamais gardée ; propagation en
+  largeur depuis les cases sous le ciel qui touchent un surplomb et depuis les torches. Ombre sous les
+  arbres et les surplombs, grottes noires, fond de l'eau plus sombre avec la profondeur. La nuit n'assombrit
+  que la lumière du ciel.
+- ✅ Lissage et occlusion ambiante : chaque coin de face prend la moyenne des 4 cases qui le touchent devant
+  la face, assombrie par les blocs voisins ; la lumière est interpolée par pixel (avec la perspective).
+  Les faces ne fusionnent que le long des axes où leur lumière ne varie pas (≈ 1,8 fois plus de faces).
+- ✅ Torche (case 9 de la barre) : bâton de 2/16 × 10/16 au milieu de la case, lumière 14, traversable.
+- Après un bloc changé, la colonne et ses 8 voisines sont remaillées sur tous les cœurs ; une colonne
+  n'est maillée que quand ses 8 voisines sont générées (génération jusqu'à view_distance + 2).
+- Test QEMU (4 cœurs, distance 6) : 59 images/s, dessin 8 à 12 ms ; monde de départ en ~110 ms.
 
 ### Phase 11 — Sauvegarde ⬜
 - Chunks modifiés et position du joueur dans `\VOXELASM\SAVES\` sur la partition EFI.

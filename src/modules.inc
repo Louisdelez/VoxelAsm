@@ -19,6 +19,7 @@
 %include "game/noise.asm"
 %include "game/world.asm"
 %include "game/mesh.asm"
+%include "game/light.asm"
 %include "game/game.asm"
 %include "game/player.asm"
 %include "game/interact.asm"

@@ -59,6 +59,8 @@ block_solid:
         jz      .free
         cmp     eax, BLOCK_WATER
         je      .free
+        cmp     eax, BLOCK_TORCH
+        je      .free
 .solid:
         mov     eax, 1
         jmp     .done

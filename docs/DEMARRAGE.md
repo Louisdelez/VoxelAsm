@@ -32,7 +32,7 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 10, premier volet)
+## Ce que fait la version actuelle (phase 10)
 
 Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -46,7 +46,8 @@ les blocs arrêtent le joueur dans les deux modes. On casse le bloc visé (entou
 plus) et on en pose d'autres, choisis dans la barre en bas de l'écran. Ces changements ne sont pas encore
 sauvegardés : ils disparaissent quand on s'éloigne beaucoup ou qu'on redémarre. Le jour et la nuit
 alternent (une journée dure 20 minutes ; l'heure est gardée dans la sauvegarde), le lointain se perd dans le
-brouillard et l'eau laisse voir le fond. Commandes :
+brouillard et l'eau laisse voir le fond. Le soleil n'entre pas sous les arbres ni dans les grottes, les coins
+sont ombrés, et des torches (case 9 de la barre) éclairent la nuit et les souterrains. Commandes :
 
 | Touche | Action |
 |---|---|

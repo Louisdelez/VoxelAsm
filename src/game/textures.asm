@@ -30,7 +30,9 @@
 %define TEX_COAL        15
 %define TEX_IRON        16
 %define TEX_CRYSTAL     17
-%define TEX_COUNT       18
+%define TEX_TORCH       18
+%define TEX_COUNT       19
+%define TORCH_BACK      0x1A2230        ; fond de la texture de torche (= PANEL de game.asm : fond des cases)
 
 ; Recette (16 octets)
 %define R_COLOR_A       0               ; u32 couleur principale
@@ -51,6 +53,7 @@
 %define P_WAVES         7               ; A, reflets B en tirets
 %define P_BLOTCH        8               ; A par plaques irrégulières de 4 pixels, taches B
 %define P_ORE           9               ; pierre (A) en plaques, amas de minerai B (densité R_PARAM / 256)
+%define P_TORCH         10              ; bâton A (colonnes 7 et 8, lignes 9 à 15), flamme B (lignes 6 à 8), fond
 
 %ifdef PART_CODE
 
@@ -164,7 +167,29 @@ tex_pattern:
         je      .blotch
         cmp     eax, P_ORE
         je      .ore
+        cmp     eax, P_TORCH
+        je      .torch
         ret                                     ; P_PLAIN
+
+.torch:
+        mov     ecx, TORCH_BACK
+        cmp     r14d, 7
+        jb      .torch_done
+        cmp     r14d, 8
+        ja      .torch_done
+        cmp     r13d, 6
+        jb      .torch_done
+        mov     ecx, 0xFFF6C0                   ; pointe de la flamme
+        je      .torch_done
+        mov     ecx, [r15 + R_COLOR_B]
+        cmp     r13d, 8
+        jbe     .torch_done
+        mov     ecx, [r15 + R_COLOR_A]
+        cmp     r14d, 8
+        jne     .torch_done
+        mov     edx, 190                        ; côté ombré du bâton
+.torch_done:
+        ret
 
 .speckle:
         mov     eax, esi
@@ -403,5 +428,6 @@ tex_recipes:
         RECIPE  0x8E9298, 0x2B2B30, P_ORE,        30, 70, 0     ; minerai sombre (charbon)
         RECIPE  0x8E9298, 0xD09A6C, P_ORE,        30, 60, 0     ; minerai de fer
         RECIPE  0x8E9298, 0x5FD6EC, P_ORE,        24, 50, 0     ; cristal
+        RECIPE  0x7A5432, 0xFFB43C, P_TORCH,      0,  0,  0     ; torche
 tex_data:               dq 0
 %endif

@@ -18,16 +18,22 @@ C_poly_b:               resb POLY_MAX * CV_SIZE
 C_screen_x:             resd POLY_MAX
 C_screen_y:             resd POLY_MAX
         alignb  16
-C_screen_a:             resd POLY_MAX * 4       ; (1/w, u/w, v/w, 0) par sommet
+C_screen_a:             resd POLY_MAX * 4       ; (1/w, u/w, v/w, l/w) par sommet
+C_screen_b:             resd POLY_MAX * 4       ; (s/w, 0, 0, 0) par sommet (juste après C_screen_a)
 C_tri_a0:               resd 4
 C_tri_a1:               resd 4
 C_tri_a2:               resd 4
+C_tri_b0:               resd 4
+C_tri_b1:               resd 4
+C_tri_b2:               resd 4
 C_attr_row:             resd 4
 C_attr_dx:              resd 4
 C_attr_dy:              resd 4
+C_fog_row:              resd 4
+C_fog_dx:               resd 4
+C_fog_dy:               resd 4
 C_raster_texture:       resq 1
 C_tri_area:             resq 1
-C_raster_shade:         resd 1
 C_raster_mode:          resd 1                  ; boucle du triangle : 1 brouillard + 2 mélange
 C_raster_blend:         resd 1                  ; 1 = eau (mélangée, sans profondeur)
 C_raster_drawn:         resd 1                  ; compteurs de ce cœur (additionnés pour l'affichage)
@@ -70,6 +76,7 @@ C_draw_slot:            resd 1                  ; case de la colonne dessinée
 C_chunks_drawn:         resd 1
 C_quads_drawn:          resd 1
 C_quad_out:             resd 1                  ; ET des codes de sortie des coins de la face en cours
+C_quad_torch:           resd 1                  ; 1 = face de torche
 ; Maillage
 C_mesh_ox:              resd 1
 C_mesh_oy:              resd 1
@@ -91,6 +98,16 @@ C_mesh_link:            resq 1
 C_mesh_pass:            resd 1                  ; 0 blocs pleins, 1 eau
 C_mesh_water:           resd 1                  ; 1 = le tronçon contient de l'eau
 C_mesh_mask:            resb CHUNK_SIZE * CHUNK_SIZE
+        alignb  8
+C_mesh_light:           resq CHUNK_SIZE * CHUNK_SIZE    ; lumière des coins des faces du masque
+; Lumière (light.asm) : région de 3 × 3 colonnes, hauteurs, file de propagation
+C_light_head:           resd 1
+C_light_tail:           resd 1
+C_light_top:            resb LR_SY
+        alignb  8
+C_light:                resb LR_SIZE
+        alignb  4
+C_light_queue:          resd LR_QUEUE
 ; Bruit
         alignb  16
 C_noise_f:              resd 4

@@ -11,6 +11,7 @@
 ;   eax = world_set(ecx = x, edx = y, r8d = z, r9d = bloc)  change un bloc ; 1 = fait, 0 = hors du monde ou
 ;                                          colonne pas générée (le maillage n'est pas refait : voir interact.asm)
 ;   eax = world_top(ecx = x, edx = z)           hauteur du dessus de la colonne (y du premier bloc d'air)
+;   world_remesh(ecx = cx, edx = cz)            remaille la colonne et ses voisines (après un bloc changé)
 ;   view_distance (u32) : distance de vue en tronçons (VIEW_MIN … VIEW_MAX)
 ;
 ; Le monde est infini à l'horizontale (coordonnées entières sur 32 bits) et haut de WORLD_Y blocs.
@@ -20,9 +21,9 @@
 ; chargées : de l'air ; sous y = 0 : de la pierre. Dans une colonne, le bloc (x, y, z) est à l'octet
 ; (y × 16 + z) × 16 + x (le tronçon cy commence donc à l'octet cy × 4096).
 ;
-; Autour de la colonne du joueur, sur des cercles : les colonnes à moins de view_distance + 1 sont générées,
-; celles à moins de view_distance sont maillées (il faut leurs 4 voisines pour savoir quelles faces du bord
-; sont visibles) et dessinées ; les maillages au-delà de view_distance + 2 sont libérés. Une colonne se
+; Autour de la colonne du joueur, sur des cercles : les colonnes à moins de view_distance + 2 sont générées,
+; celles à moins de view_distance sont maillées (il faut leurs 8 voisines : faces du bord et lumière qui
+; vient d'à côté) et dessinées ; les maillages au-delà de view_distance + 2 sont libérés. Une colonne se
 ; génère sans rien savoir des autres : c'est une fonction de la graine et de sa position (les arbres des
 ; colonnes voisines qui débordent sur elle sont recalculés), si bien qu'une colonne jetée puis regénérée
 ; revient à l'identique ; plusieurs colonnes se génèrent donc en même temps sur plusieurs cœurs (chacune
@@ -92,7 +93,8 @@
 %define BLOCK_COAL      13              ; minerais
 %define BLOCK_IRON      14
 %define BLOCK_CRYSTAL   15
-%define BLOCK_COUNT     16
+%define BLOCK_TORCH     16              ; posée par le joueur seulement
+%define BLOCK_COUNT     17
 
 ; Génération
 %define BIOME_TEMPERATE 0
@@ -433,12 +435,11 @@ world_update:
         call    platform_cores
         mov     r13d, eax                       ; taille des lots : une colonne par cœur
 
-        ; 2. Génère les colonnes manquantes à moins de view_distance + 1, les plus proches d'abord
+        ; 2. Génère les colonnes manquantes à moins de view_distance + 2 (les 8 voisines de toutes les colonnes
+        ;    à mailler), les plus proches d'abord
         mov     eax, [view_distance]
-        inc     eax
-        mov     ecx, eax
+        add     eax, 2
         imul    eax, eax
-        add     eax, ecx
         mov     r12d, eax
 .generate_round:
         xor     edi, edi                        ; colonnes du lot
@@ -495,7 +496,7 @@ world_update:
         BUDGET  .unfinished
         jmp     .generate_round
 
-        ; 3. Maille les colonnes à moins de view_distance dont les 4 voisines sont générées
+        ; 3. Maille les colonnes à moins de view_distance dont les 8 voisines sont générées
 .mesh_pass:
         mov     eax, [view_distance]
         mov     ecx, eax
@@ -530,7 +531,7 @@ world_update:
         test    eax, COL_GENERATED
         jz      .mesh_next
         inc     esi
-        cmp     esi, 4
+        cmp     esi, 8
         jb      .neighbor
         lea     rsi, [job_list]
         mov     ecx, edi
@@ -567,6 +568,66 @@ world_update:
         add     rsp, 48
         pop     r15
         pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; world_remesh(ecx = cx, edx = cz) : remaille, sur tous les cœurs, la colonne et ses 8 voisines déjà maillées
+; (un bloc changé modifie leurs faces ou leur lumière) ; cœur principal, hors d'un travail parallèle.
+world_remesh:
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        sub     rsp, 32
+        mov     r12d, ecx
+        mov     r13d, edx
+        xor     edi, edi                        ; colonnes du lot
+        mov     ebx, -1                         ; −1 : la colonne elle-même, puis ses voisines
+.column:
+        mov     ecx, r12d
+        mov     edx, r13d
+        test    ebx, ebx
+        js      .state
+        lea     rax, [neighbor_offsets]
+        movsx   r8d, byte [rax + rbx*2]
+        add     ecx, r8d
+        movsx   r8d, byte [rax + rbx*2 + 1]
+        add     edx, r8d
+.state:
+        mov     esi, ecx
+        mov     [rsp + 24], edx
+        call    column_state
+        test    eax, COL_MESHED
+        jz      .next
+        lea     rax, [job_list]
+        mov     ecx, edi
+        shl     ecx, 4
+        add     rax, rcx
+        mov     [rax + JOB_CX], esi
+        mov     ecx, [rsp + 24]
+        mov     [rax + JOB_CZ], ecx
+        mov     [rax + JOB_SLOT], r10d
+        inc     edi
+        mov     ecx, r10d
+        call    mesh_free_column                ; (feuille)
+.next:
+        inc     ebx
+        cmp     ebx, 8
+        jb      .column
+        test    edi, edi
+        jz      .done
+        mov     [job_count], edi
+        mov     dword [job_next], 0
+        lea     rcx, [mesh_job]
+        xor     edx, edx
+        call    parallel_run
+.done:
+        add     rsp, 32
         pop     r13
         pop     r12
         pop     rdi
@@ -661,7 +722,7 @@ column_prepare:
         call    mesh_free_column
 .old_next:
         inc     edi
-        cmp     edi, 4
+        cmp     edi, 8
         jb      .old_neighbor
 .fresh:
         mov     [rsi + CO_CX], r12d
@@ -1197,6 +1258,7 @@ block_textures:         db 0, 0, 0, 0                                        ; a
                         db TEX_COAL, TEX_COAL, TEX_COAL, 0                   ; minerai sombre
                         db TEX_IRON, TEX_IRON, TEX_IRON, 0                   ; minerai de fer
                         db TEX_CRYSTAL, TEX_CRYSTAL, TEX_CRYSTAL, 0          ; cristal
+                        db TEX_TORCH, TEX_TORCH, TEX_TORCH, 0                ; torche (faces : mesh.asm)
 
 ; Feuillage d'un arbre : décalages (x, y, z) depuis le pied du tronc, terminés par −128
 tree_leaves:
@@ -1227,9 +1289,13 @@ tree_leaves:
         db 0, 6, 0,  -1, 6, 0,  1, 6, 0,  0, 6, -1,  0, 6, 1
         db -128
 
-neighbor_offsets:       db 1, 0,  -1, 0,  0, 1,  0, -1          ; (dx, dz) des 4 colonnes voisines
+neighbor_offsets:       db 1, 0,  -1, 0,  0, 1,  0, -1          ; (dx, dz) des 8 colonnes voisines
+                        db 1, 1,  -1, 1,  1, -1,  -1, -1
         align   16
 job_list:               times MAX_CORES * JOB_SIZE db 0       ; lot de colonnes à générer ou à mailler
+%if MAX_CORES < 9
+  %error "world.asm : job_list doit tenir les 9 colonnes de world_remesh"
+%endif
 job_count:              dd 0
 job_next:               dd 0                    ; prochaine colonne du lot à prendre (lock xadd)
 

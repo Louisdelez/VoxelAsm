@@ -25,6 +25,9 @@
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
 %define PANEL_BORDER    0x8E99A6
+%if PANEL != TORCH_BACK
+  %error "game.asm : TORCH_BACK (textures.asm) doit valoir PANEL"
+%endif
 
 ; Sauvegarde : « VXAS », version, caméra, temps de l'animation.
 %define SAVE_MAGIC      'VXAS'
