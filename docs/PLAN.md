@@ -51,6 +51,12 @@ autre jeu.
 
 ### Les règles qui en font un OS
 
+0. **Le monde est le cœur du système.** Il n'existe aucune autre interface : ni bureau, ni fenêtres, ni
+   explorateur de fichiers, ni écran de connexion hors du monde. Tout ce que fait le système a une place dans le
+   monde (un bloc, un objet, une machine, une créature, un son). Les fichiers n'existent pas « à côté » du monde :
+   un document **est** un objet du monde, et l'endroit où il est rangé (quel coffre, dans quelle pièce) est son
+   chemin. Le noyau et les pilotes, invisibles, ne servent qu'à faire vivre le monde ; les programmes ne
+   s'affichent que sur des écrans posés dans le monde.
 1. **Les données d'abord.** La survie ne détruit jamais un document : carnets, toiles, cristaux, bobines et
    boîtes ne brûlent pas, ne disparaissent pas, ne sont pas volés. Les coffres de documents résistent aux
    créatures et aux explosions. À la mort, on perd ses outils et ses ressources, jamais ses documents.
@@ -92,8 +98,10 @@ autre jeu.
 - **Noyau** (`x86_64-unknown-none`), monolithique et modulaire : vraies interruptions (APIC, IOAPIC, MSI),
   ordonnanceur préemptif sur tous les cœurs, mémoire virtuelle, **processus en mode utilisateur** (anneau 3) avec
   appels système, pilotes qui pourront sortir du noyau plus tard.
-- **Le monde** est le premier programme du système : le moteur (rendu, génération, physique, survie) tourne au
-  plus près du noyau pour rester fluide, et affiche les écrans des machines.
+- **Le monde est le cœur** : son moteur (rendu, génération, physique, survie) est le service central du système,
+  lancé juste après le noyau, au plus près de lui, et c'est lui qui donne l'écran, le clavier et la souris aux
+  programmes (sur les écrans des machines). Le magasin du monde est le seul stockage : il n'y a pas de système
+  de fichiers caché dessous, les documents sont des objets du monde.
 - **Rendu logiciel** multicœur avec AVX2, puis accélération graphique là où un pilote existe (`virtio-gpu`,
   Intel).
 - **Stockage** : le **magasin du monde**, un format à nous, transactionnel, avec sommes de contrôle et
