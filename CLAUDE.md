@@ -4,6 +4,10 @@ Jeu voxel original (monde en cubes, minage, construction), écrit en assembleur 
 qui **démarre seul sans système d'exploitation** : c'est une application UEFI (`BOOTX64.EFI`)
 qu'on lance depuis une clé USB ou un SSD. Le jeu est son propre « OS ».
 
+**Nouvelle direction (plan v2, `docs/PLAN.md`)** : un vrai système d'exploitation dont le bureau est le monde de
+blocs, écrit surtout en Rust (assembleur là où c'est obligatoire). Le passage à Rust se fait en phase A, qui
+réécrira aussi ce fichier ; d'ici là, les règles ci-dessous (assembleur, NASM) restent celles du code actuel.
+
 ## Isolation du projet (règle absolue)
 
 - Ce projet est **totalement indépendant**. Il n'a aucun lien avec les autres dossiers du disque Dev

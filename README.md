@@ -55,7 +55,10 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 | 19 | Réseau et multijoueur en réseau local (option) | ⬜ |
 
 Tout est vérifié dans QEMU avec un vrai firmware UEFI (OVMF) ; les essais sur vraies machines suivent.
-Détails : [docs/PLAN.md](docs/PLAN.md).
+Détails de cette première version : [docs/historique/PLAN-v1-assembleur.md](docs/historique/PLAN-v1-assembleur.md).
+
+**Nouvelle direction** : un système d'exploitation dont le bureau est le monde de blocs, en survie (documents
+dans des coffres, applications en machines). Feuille de route : [docs/PLAN.md](docs/PLAN.md).
 
 ## Essayer
 
