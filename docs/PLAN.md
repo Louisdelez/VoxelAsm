@@ -7,6 +7,11 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
 ## La vision
 
+> **Un OS vivant, en 3D, qu'on utilise en y jouant.** On vit dans son ordinateur comme dans le monde réel :
+> on écrit à son pupitre, on range ses documents dans ses coffres, on allume une machine pour lancer un
+> programme, on reçoit ses messages par un messager, on éteint en allant se coucher. Le monde vit sans nous
+> (jour et nuit, météo, créatures, plantes), et plus la base grandit, plus l'ordinateur nous ressemble.
+
 **Le jeu est l'OS.** Sur un PC classique, Windows est l'OS : c'est lui qui démarre, et c'est lui qui lance
 Word, un jeu ou un navigateur. Ici, c'est le monde de blocs qui démarre sur la machine nue, et c'est **lui qui
 lance les programmes** :
