@@ -57,6 +57,7 @@
 %define GAME_CONTINUE   1
 %define GAME_SHUTDOWN   2               ; éteindre la machine
 %define GAME_REBOOT     3               ; redémarrer
+%define GAME_SAVE       4               ; sauvegarder (automatiquement), puis continuer
 
 ; Plusieurs cœurs : la plateforme en utilise au plus MAX_CORES (parallel_run, platform_cores).
 %define MAX_CORES       16

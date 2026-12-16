@@ -8,8 +8,9 @@
 ;                                          (parallel_run) ; budget 0 = sans limite ;
 ;                                          rend 1 si tout est prêt, 0 s'il reste du travail (pour l'image suivante)
 ;   eax = world_get(ecx = x, edx = y, r8d = z)  bloc à ces coordonnées (n'utilise que eax, r9, r10, r11)
-;   eax = world_set(ecx = x, edx = y, r8d = z, r9d = bloc)  change un bloc ; 1 = fait, 0 = hors du monde ou
-;                                          colonne pas générée (le maillage n'est pas refait : voir interact.asm)
+;   eax = world_set(ecx = x, edx = y, r8d = z, r9d = bloc)  change un bloc et le garde (edits.asm) ; 1 = fait,
+;                                          0 = hors du monde, colonne pas générée ou table des changements
+;                                          pleine (le maillage n'est pas refait : voir interact.asm)
 ;   eax = world_top(ecx = x, edx = z)           hauteur du dessus de la colonne (y du premier bloc d'air)
 ;   world_remesh(ecx = cx, edx = cz)            remaille la colonne et ses voisines (après un bloc changé)
 ;   view_distance (u32) : distance de vue en tronçons (VIEW_MIN … VIEW_MAX)
@@ -316,42 +317,59 @@ world_get:
         ret
 
 world_set:
-        test    edx, edx
+        push    rbx
+        push    rsi
+        push    rdi
+        push    r12
+        push    r13
+        sub     rsp, 32
+        mov     ebx, ecx
+        mov     esi, edx
+        mov     edi, r8d
+        mov     r12d, r9d
+        test    esi, esi
         js      .refused
-        cmp     edx, WORLD_Y
+        cmp     esi, WORLD_Y
         jae     .refused
-        push    rcx
-        push    rdx
-        push    r8
-        push    r9
         sar     ecx, CHUNK_SHIFT
-        mov     edx, r8d
+        mov     edx, edi
         sar     edx, CHUNK_SHIFT
-        call    column_state                    ; (feuille : eax, r10, r11)
-        pop     r9
-        pop     r8
-        pop     rdx
-        pop     rcx
+        call    column_state
         test    al, COL_GENERATED
         jz      .refused
-        mov     eax, r10d
+        mov     r13d, r10d                      ; case
+        mov     ecx, ebx
+        mov     edx, esi
+        mov     r8d, edi
+        mov     r9d, r12d
+        call    edits_record
+        test    eax, eax
+        jz      .refused                        ; table pleine : le changement ne serait pas gardé
+        mov     eax, r13d
         shl     eax, COLUMN_SHIFT
-        mov     r10d, edx
+        mov     r10d, esi
         shl     r10d, 8
         add     eax, r10d
-        mov     r10d, r8d
+        mov     r10d, edi
         and     r10d, CHUNK_SIZE - 1
         shl     r10d, 4
         add     eax, r10d
-        mov     r10d, ecx
+        mov     r10d, ebx
         and     r10d, CHUNK_SIZE - 1
         add     eax, r10d
         add     rax, [world_blocks]
-        mov     [rax], r9b
+        mov     [rax], r12b
         mov     eax, 1
-        ret
+        jmp     .return
 .refused:
         xor     eax, eax
+.return:
+        add     rsp, 32
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
         ret
 
 world_top:
@@ -949,6 +967,14 @@ generate_column:
         add     eax, CHUNK_SIZE + TREE_REACH
         cmp     r12d, eax
         jl      .tree_x
+
+        ; 5. Blocs changés par le joueur dans cette colonne
+        mov     ecx, [rbp + C_gen_ox]
+        sar     ecx, CHUNK_SHIFT
+        mov     edx, [rbp + C_gen_oz]
+        sar     edx, CHUNK_SHIFT
+        mov     r8, [rbp + C_gen_base]
+        call    edits_apply
 
         add     rsp, 48
         pop     r15

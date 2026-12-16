@@ -32,7 +32,7 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 10)
+## Ce que fait la version actuelle (phase 11)
 
 Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -40,11 +40,12 @@ au démarrage et dans les infos F3) : îles et continents, collines,
 montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est dessiné par le processeur avec des
 textures que le jeu dessine lui-même au démarrage, en se servant de tous les cœurs du processeur
 (16 au plus ; le nombre est affiché au démarrage). Une nouvelle partie donne un nouveau monde ; une partie
-reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` sur la clé (ou dans `build/esp/` sur le
+reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` (et `BLOCS.DAT`, les blocs changés,
+qui seraient de toute façon ignorés dans un autre monde) sur la clé (ou dans `build/esp/` sur le
 banc d'essai). On s'y promène à pied (on saute pour monter d'un bloc, on nage dans l'eau) ou en vol ;
 les blocs arrêtent le joueur dans les deux modes. On casse le bloc visé (entouré d'un contour, à 5 blocs au
-plus) et on en pose d'autres, choisis dans la barre en bas de l'écran. Ces changements ne sont pas encore
-sauvegardés : ils disparaissent quand on s'éloigne beaucoup ou qu'on redémarre. Le jour et la nuit
+plus) et on en pose d'autres, choisis dans la barre en bas de l'écran ; ces changements sont gardés et
+sauvegardés avec la partie. Le jour et la nuit
 alternent (une journée dure 20 minutes ; l'heure est gardée dans la sauvegarde), le lointain se perd dans le
 brouillard et l'eau laisse voir le fond. Le soleil n'entre pas sous les arbres ni dans les grottes, les coins
 sont ombrés, et des torches (case 9 de la barre) éclairent la nuit et les souterrains. Commandes :
@@ -69,4 +70,6 @@ le clavier répète la frappe, d'où un léger temps d'arrêt au relâchement.
 
 **Échap** ouvre le menu pause : **E** éteint la machine, **R** redémarre, **F** revient au firmware,
 Entrée ou Échap reprend. En quittant, la partie est sauvegardée sur la clé dans `VOXELASM/PARTIE.DAT`
-et reprise au démarrage suivant.
+(joueur, heure, réglages) et `VOXELASM/BLOCS.DAT` (blocs changés), et reprise au démarrage suivant. Elle l'est
+aussi automatiquement toutes les 2 minutes (« Partie sauvegardee » en haut à droite) : éteindre la machine
+d'un coup ne fait perdre que les dernières minutes.

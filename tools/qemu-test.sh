@@ -68,6 +68,7 @@ monitor "sendkey x"; sleep 0.5
 capture ecran-casse
 monitor "sendkey 2"; sleep 0.2; monitor "sendkey e"; sleep 0.5
 capture ecran-pose
+# (Pavés puis torche reposés dans le trou : 2 blocs changés, retrouvés à la reprise.)
 # Nuit (T avance d'une heure : 14 fois, vers 22 h), puis une torche (case 9) posée contre le bloc visé ;
 # l'heure est sauvegardée et retrouvée à la reprise.
 for i in $(seq 1 14); do monitor "sendkey t"; sleep 0.1; done
@@ -119,7 +120,7 @@ LC_ALL=C sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//g' "$OUT/console.log" | 
 echo "---"
 ok=0
 for msg in "VoxelAsm demarre" "Ecran :" "Rendu :" "peripherique(s) de pointage" "Sauvegarde : sur le volume" \
-           "Partie sauvegardee" "redemarrage" "Partie reprise" "extinction"; do
+           "Partie sauvegardee" "redemarrage" "Partie reprise" "Blocs changes : 2" "extinction"; do
     if LC_ALL=C grep -q "$msg" "$OUT/console.log"; then echo "OK      « $msg »"; else echo "MANQUE  « $msg »"; ok=1; fi
 done
 if [ $stopped -eq 0 ]; then echo "OK      la machine s'est éteinte (QEMU arrêté seul)"

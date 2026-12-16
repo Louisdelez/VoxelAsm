@@ -1,13 +1,17 @@
 ; game.asm — cœur du jeu, sans dépendance à la plateforme (hormis platform_alloc et time_now_us).
 ;
 ;   eax = game_init()                             1 = prêt, 0 = mémoire insuffisante
-;   eax = game_update(rcx = INPUT, rdx = FRAME)   GAME_CONTINUE, GAME_EXIT, GAME_SHUTDOWN, GAME_REBOOT
+;   eax = game_update(rcx = INPUT, rdx = FRAME)   GAME_CONTINUE, GAME_SAVE (toutes les AUTOSAVE_US),
+;                                                 GAME_EXIT, GAME_SHUTDOWN, GAME_REBOOT
+;   game_saved(ecx = 1 réussie, 0 ratée)          la plateforme a sauvegardé (affiché quelques secondes)
 ;   game_draw(rcx = surface, rdx = FRAME)
 ;   eax = game_save(rcx = tampon de SAVE_MAX octets)   taille écrite
 ;   eax = game_load(rcx = données, edx = taille)        1 = partie reprise, 0 = données refusées
 ;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde autour du joueur
 ;                           (graine de la sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
+; Phase 11 : les blocs changés sont gardés et sauvegardés (edits.asm), et la partie l'est aussi toutes les
+; deux minutes.
 ; Phase 10 : jour et nuit, brouillard, eau transparente (ambiance.asm, raster.asm).
 ; Phase 9 : on vise un bloc (contour), on le casse ou on en pose un, choisi dans la barre d'objets (interact.asm).
 ; Phase 8 : le joueur marche (gravité, saut, nage) ou vole (touche V), arrêté par les blocs (player.asm).
@@ -21,6 +25,8 @@
 %define SPAWN_X         8               ; point de départ de la recherche (centre de la colonne 0, 0)
 %define SPAWN_Z         8
 %define LOAD_BUDGET_US  4000            ; temps par image pour générer et mailler autour du joueur
+%define AUTOSAVE_US     120000000       ; sauvegarde automatique toutes les 2 minutes de jeu
+%define NOTICE_US       2500000         ; durée du message « sauvegardée »
 %define TEXT_SHADOW     0x101418
 %define TEXT_COLOR      0xFFFFFF
 %define PANEL           0x1A2230
@@ -117,6 +123,9 @@ game_init:
         test    eax, eax
         jz      .return
         call    world_init
+        test    eax, eax
+        jz      .return
+        call    edits_init
         test    eax, eax
         jz      .return
         mov     dword [cam_yaw], 0
@@ -234,6 +243,8 @@ game_start:
         call    random_seed                     ; nouvelle partie : nouveau monde
         mov     [world_seed], eax
 .build:
+        mov     ecx, [world_seed]
+        call    edits_begin                     ; blocs changés de ce monde (ou aucun)
         mov     ecx, [world_seed]
         call    world_start
         cmp     byte [resumed], 0
@@ -435,7 +446,17 @@ game_update:
         cvttss2si edx, [cam_z]
         mov     r8d, LOAD_BUDGET_US
         call    world_update
+        mov     eax, [rsi + FR_DT_US]           ; message de sauvegarde, sauvegarde automatique
+        sub     [notice_left], eax
+        jns     .notice_ok
+        mov     dword [notice_left], 0
+.notice_ok:
+        add     [autosave_us], eax
         mov     eax, GAME_CONTINUE
+        cmp     dword [autosave_us], AUTOSAVE_US
+        jb      .return
+        mov     dword [autosave_us], 0
+        mov     eax, GAME_SAVE
 .return:
         add     rsp, 40
         pop     rsi
@@ -636,6 +657,24 @@ game_draw:
         mov     r9d, 1
         call    hud_print
 
+        ; Message de sauvegarde, en haut à droite
+        cmp     dword [notice_left], 0
+        je      .no_notice
+        mov     r8, [notice_text]
+        xor     ecx, ecx
+.notice_length:
+        cmp     byte [r8 + rcx], 0
+        je      .notice_measured
+        inc     ecx
+        jmp     .notice_length
+.notice_measured:
+        imul    ecx, ecx, -6
+        add     ecx, VIEW_W - 8
+        mov     edx, 8
+        mov     r9d, 1
+        call    hud_print
+.no_notice:
+
         ; Menu pause : scène assombrie, panneau au centre
         cmp     byte [paused], 0
         je      .done
@@ -679,6 +718,15 @@ append_2digits:
         mov     byte [rbx + 2], 0
         lea     rax, [rbx + 2]
         pop     rbx
+        ret
+
+game_saved:
+        lea     rax, [str_saved]
+        lea     rdx, [str_save_failed]
+        test    ecx, ecx
+        cmovz   rax, rdx
+        mov     [notice_text], rax
+        mov     dword [notice_left], NOTICE_US
         ret
 
 ; hud_print(ecx = x, edx = y, r8 = chaîne, r9d = taille) : texte blanc avec ombre, sur la surface r12.
@@ -735,6 +783,10 @@ dt:                     dd 0.0
 
 ; Réglages
 half_block:             dd 0.5
+autosave_us:            dd 0                    ; temps de jeu depuis la dernière sauvegarde automatique
+notice_left:            dd 0                    ; µs restantes du message de sauvegarde
+        align   8
+notice_text:            dq 0
 one_hour:               dd 50.0                 ; DAY_LENGTH / 24
 time_wrap:              dd 72000.0              ; DAY_LENGTH × 60 : game_time reste loin de la limite de la sauvegarde
 time_unwrap:            dd 60000.0              ; DAY_LENGTH × 50
@@ -759,6 +811,8 @@ str_title:              db "VoxelAsm", 0
 str_fps:                db "Images/s : ", 0
 str_time:               db 10, "Temps : ", 0
 str_seconds:            db " s", 0
+str_saved:              db "Partie sauvegardee", 0
+str_save_failed:        db "Sauvegarde impossible", 0
 str_hour:               db "   Heure : ", 0
 str_work:               db "   Dessin : ", 0
 str_ms:                 db " ms", 0

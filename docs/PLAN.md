@@ -143,7 +143,7 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   colonne du bloc, et de la voisine quand le bloc est au bord.
 - ✅ Réticule, barre de 9 blocs (touches 1 à 9, gardée dans la sauvegarde) avec leur texture et le nom du bloc
   choisi ; police bitmap 5 × 7 dessinée pour le jeu (phase 2).
-- Les blocs changés ne sont gardés que tant que leur colonne reste en mémoire : leur sauvegarde est la phase 11.
+- (Les blocs changés sont gardés et sauvegardés depuis la phase 11.)
 
 ### Phase 10 — Lumière et ambiance ✅
 - ✅ Cycle jour/nuit : une journée de 20 minutes de jeu (`ambiance.asm`) ; lumière des faces de 22 % la nuit
@@ -168,8 +168,17 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   n'est maillée que quand ses 8 voisines sont générées (génération jusqu'à view_distance + 2).
 - Test QEMU (4 cœurs, distance 6) : 59 images/s, dessin 8 à 12 ms ; monde de départ en ~110 ms.
 
-### Phase 11 — Sauvegarde ⬜
-- Chunks modifiés et position du joueur dans `\VOXELASM\SAVES\` sur la partition EFI.
+### Phase 11 — Sauvegarde ✅
+- ✅ Blocs changés (`edits.asm`) : une colonne se regénère toujours à l'identique depuis la graine, donc seuls
+  les blocs changés par le joueur sont gardés (un par endroit, le dernier posé), dans une table chaînée par
+  colonne (hachage) ; ils sont remis chaque fois que leur colonne est générée (sur tous les cœurs : lecture
+  seule). Jusqu'à 131 072 endroits ; table pleine : le changement est refusé plutôt que perdu.
+- ✅ Fichiers sur la partition EFI : `\VOXELASM\PARTIE.DAT` (joueur, caméra, heure, réglages, graine) et
+  `\VOXELASM\BLOCS.DAT` (en-tête avec la graine, puis la table telle quelle) ; des blocs d'un autre monde
+  (autre graine) sont ignorés.
+- ✅ Sauvegarde en quittant (pause : éteindre, redémarrer, quitter) et automatique toutes les 2 minutes de
+  jeu, signalée en haut à droite (contre une coupure de courant).
+- Test QEMU : 2 blocs changés avant le redémarrage, retrouvés à la reprise (« Blocs changes : 2 »).
 
 ### Phase 12 — Système complet ⬜
 - Écran de démarrage, menu (jouer, réglages, éteindre).

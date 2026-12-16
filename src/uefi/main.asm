@@ -124,6 +124,14 @@ efi_main:
         lea     rcx, [msg_resumed]
         call    console_print
 .new_game:
+        ; Blocs changés (gardés par game_start seulement s'ils sont de ce monde)
+        call    edits_memory
+        lea     rcx, [path_blocks]
+        mov     r8d, edx
+        mov     rdx, rax
+        call    file_load
+        mov     rcx, rax
+        call    edits_loaded
         ; --- Monde : généré depuis sa graine (celle de la sauvegarde, ou une nouvelle) ---
         lea     rcx, [msg_generating]
         call    console_print
@@ -145,6 +153,13 @@ efi_main:
         mov     ecx, eax
         call    console_print_u32
         lea     rcx, [msg_ms]
+        call    console_print
+        lea     rcx, [msg_edits]                ; « Blocs changes : N »
+        call    console_print
+        call    edits_count
+        mov     ecx, eax
+        call    console_print_u32
+        lea     rcx, [msg_newline]
         call    console_print
         lea     rcx, [msg_press_esc]
         call    console_print
@@ -190,6 +205,13 @@ efi_main:
         lea     rcx, [input]
         lea     rdx, [frame]
         call    game_update
+        cmp     eax, GAME_SAVE
+        jne     .no_save
+        call    save_all                        ; sauvegarde automatique
+        mov     ecx, eax
+        call    game_saved
+        mov     eax, GAME_CONTINUE
+.no_save:
         cmp     eax, GAME_CONTINUE
         jne     .leave
         call    time_now_us
@@ -217,17 +239,19 @@ efi_main:
 .leave:
         mov     r12d, eax
         call    console_clear
-        lea     rcx, [save_buffer]
-        call    game_save
-        lea     rcx, [path_save]
-        lea     rdx, [save_buffer]
-        mov     r8d, eax
-        call    file_save
+        call    save_all
         lea     rcx, [msg_save_failed]
         test    eax, eax
         jz      .save_msg
         lea     rcx, [msg_saved]
 .save_msg:
+        call    console_print
+        lea     rcx, [msg_edits_saved]          ; « Blocs changes sauvegardes : N »
+        call    console_print
+        call    edits_count
+        mov     ecx, eax
+        call    console_print_u32
+        lea     rcx, [msg_newline]
         call    console_print
 
         cmp     r12d, GAME_SHUTDOWN
@@ -274,6 +298,27 @@ efi_main:
         pop     rbp
         ret
 
+; eax = save_all() : écrit la partie (PARTIE.DAT) et les blocs changés (BLOCS.DAT) ; 1 = tout est écrit.
+save_all:
+        push    rbx
+        sub     rsp, 32
+        lea     rcx, [save_buffer]
+        call    game_save
+        lea     rcx, [path_save]
+        lea     rdx, [save_buffer]
+        mov     r8d, eax
+        call    file_save
+        mov     ebx, eax
+        call    edits_prepare
+        lea     rcx, [path_blocks]
+        mov     r8d, edx
+        mov     rdx, rax
+        call    file_save
+        and     eax, ebx
+        add     rsp, 32
+        pop     rbx
+        ret
+
 %endif
 
 %ifdef PART_DATA
@@ -293,6 +338,7 @@ input:                  times IN_SIZE db 0
 save_buffer:            times SAVE_MAX db 0
 
 path_save:              WSTR `\\VOXELASM\\PARTIE.DAT`
+path_blocks:            WSTR `\\VOXELASM\\BLOCS.DAT`
 msg_hello:              WSTR `VoxelAsm demarre sans systeme d'exploitation.\r\n`
 msg_screen:             WSTR `Ecran : `
 msg_times:              WSTR ` x `
@@ -309,6 +355,8 @@ msg_generating:         WSTR `Generation du monde...\r\n`
 msg_seed:               WSTR `Monde : graine `
 msg_generated:          WSTR `, genere en `
 msg_ms:                 WSTR ` ms\r\n`
+msg_edits:              WSTR `Blocs changes : `
+msg_edits_saved:        WSTR `Blocs changes sauvegardes : `
 msg_press_esc:          WSTR `Echap : pause (eteindre, redemarrer, quitter).\r\n`
 msg_saved:              WSTR `Partie sauvegardee.\r\n`
 msg_save_failed:        WSTR `Partie non sauvegardee.\r\n`

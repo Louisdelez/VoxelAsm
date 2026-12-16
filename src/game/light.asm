@@ -473,9 +473,10 @@ cell_light:
         align   4
 light_steps:            dd 1, -1, LR_SZ, -LR_SZ, LR_SY, -LR_SY
 axis_stride:            dd 1, LR_SY, LR_SZ      ; pas de région des axes x, y, z
-; Luminosité de chaque niveau (× 0,85 par niveau) : ciel, puis torches (0 : aucune)
+; Luminosité de chaque niveau : ciel (× 0,85 par niveau, jamais tout à fait noir), puis torches (linéaire,
+; jusqu'à 0 : la lumière d'une torche s'éteint sans bord visible dans le noir)
 light_curve:            db 22, 26, 31, 36, 43, 50, 59, 69, 82, 96, 113, 133, 157, 184, 217, 255
-                        db 0, 26, 31, 36, 43, 50, 59, 69, 82, 96, 113, 133, 157, 184, 217, 255
+                        db 0, 18, 36, 54, 72, 90, 108, 126, 144, 162, 180, 198, 216, 234, 252, 255
         align   2
 light_inverse:          dw 0, 256, 128, 85, 64
 ao_factor:              dw 140, 180, 218, 256   ; occlusion 0 … 3
