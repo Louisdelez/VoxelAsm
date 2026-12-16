@@ -2,6 +2,8 @@
 
 Jeu voxel original en assembleur x86-64 qui démarre seul (application UEFI) depuis une clé USB ou un SSD.
 Rendu logiciel par le processeur. Chaque phase se termine par un programme qui démarre et montre quelque chose de nouveau.
+Phases 0 à 12 : le jeu, qui s'appuie sur les services du firmware UEFI. Phases 13 à 19 : VoxelAsm devient le
+système de la machine (ses propres pilotes, son installateur), comme un vrai OS.
 
 Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
@@ -191,14 +193,127 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   (`IN_STROKES`), même quand une touche est vue comme tenue.
 - ✅ Guide d'installation sur un disque, seul ou en double démarrage (Linux, Windows, Mac), Secure Boot,
   puce T2, désinstallation : [INSTALLATION.md](INSTALLATION.md).
-- ❌ `ExitBootServices` (prendre toute la machine) : écarté, voir la fin d'INSTALLATION.md (il faudrait écrire
-  des pilotes USB, disque et FAT pour chaque matériel, sans rien gagner pour le jeu).
+- `ExitBootServices` (prendre toute la machine) : écarté à ce moment-là ; repris comme objectif des phases 13 à 19.
 - Test QEMU : écran titre, pause, réglages, redémarrage, reprise, nouveau monde et extinction par les menus ;
   le nombre de blocs changés sauvegardés est retrouvé au redémarrage (le monde est tiré au hasard).
 
+## Système : VoxelAsm devient l'OS de la machine
+
+Objectif : on installe VoxelAsm sur un disque, on allume la machine, et c'est lui qui la fait marcher, sans
+firmware derrière lui : il quitte les services de démarrage UEFI (`ExitBootServices`) et pilote lui-même le
+processeur, la mémoire, le clavier, la souris, les disques, le son et le réseau.
+
+### Principes
+- **Le jeu ne change pas.** Le cœur du jeu (`src/game/`) garde la même interface avec la plateforme (`INPUT`,
+  `FRAME`, `file_load`/`file_save`, `parallel_run`, `platform_alloc`…). Seule la couche du dessous change :
+  un noyau (`src/kernel/`) et des pilotes (`src/drivers/`) remplacent les appels au firmware.
+- **Deux modes.** *Mode firmware* : le fonctionnement actuel (phases 0 à 12). *Mode système* : le noyau et ses
+  pilotes. Le choix se fait au démarrage, avant de quitter le firmware (après, on ne peut plus revenir) : le
+  mode système n'est pris que si les pilotes trouvent ce qu'il faut (un clavier, le disque de démarrage).
+  Jusqu'à la phase 16 il est à demander (réglage ou touche au démarrage) ; ensuite il devient le mode par défaut,
+  le mode firmware restant le secours pour une machine mal reconnue.
+- **Ce qu'on garde du firmware.** L'image de l'écran (le framebuffer du GOP) reste valable après
+  `ExitBootServices` ; les services d'exécution UEFI (`ResetSystem`, `GetVariable`/`SetVariable`) restent
+  utilisables : éteindre, redémarrer et créer l'entrée de démarrage sans interpréteur ACPI.
+- **Matériel visé : les normes communes.** USB (contrôleur xHCI, claviers et souris HID, clés et disques USB),
+  PS/2, NVMe, SATA (AHCI), Intel HD Audio, Ethernet Intel. Un seul pilote par norme couvre la plupart des PC.
+- **Pas de pilote de carte graphique** : chaque fabricant et chaque génération diffèrent, sans norme commune.
+  Le rendu reste fait par le processeur (phase 18 pour l'accélérer).
+- **Tests.** QEMU sait imiter tout ce matériel (`-device qemu-xhci`, `usb-kbd`, `usb-mouse`, `usb-storage`,
+  `nvme`, `ich9-ahci`, `intel-hda`, `e1000`…) : chaque pilote a son test automatique dans `make qemu-test`,
+  ou un test à part. Le banc d'essai macOS continue de servir au jeu (mode firmware) ; il ne peut pas imiter
+  les pilotes. Un essai sur vraie machine à la fin de chaque phase.
+
+### Phase 13 — Prise de la machine (noyau) ⬜
+Le jeu tourne en mode système dans QEMU, au clavier PS/2, sans sauvegarde (les disques viennent en phase 15).
+- Avant de quitter le firmware : carte de la mémoire, écran, tables ACPI (RSDP), disque de démarrage (son
+  chemin PCI et sa partition), une page sous 1 Mio pour démarrer les cœurs ; décision du mode.
+- `ExitBootServices` (en reprenant la carte de la mémoire si elle a changé).
+- Processeur : nos tables GDT, IDT et TSS (piles à part pour les fautes graves) ; tables de pages à nous
+  (mémoire identique aux adresses physiques), écran en *write-combining* (copie de l'image bien plus rapide).
+- Écran d'erreur : toute exception affiche son nom, les registres et l'adresse fautive, au lieu de figer.
+- Mémoire : allocateur de pages physiques tiré de la carte de la mémoire (remplace `AllocatePages`).
+- Temps : `rdtsc` calibré avant de quitter le firmware ; minuterie de l'APIC local.
+- ACPI : MADT (les cœurs et leurs APIC), FADT, MCFG (accès PCI Express) ; tables seulement, sans interpréteur AML.
+- Plusieurs cœurs : démarrage par INIT-SIPI-SIPI (petit programme sous 1 Mio qui passe en mode 64 bits),
+  notre propre `parallel_run`.
+- Clavier PS/2 (contrôleur i8042, codes de touches) : de quoi jouer dans QEMU dès cette phase, et souvent le
+  clavier intégré des portables.
+- Éteindre et redémarrer : `ResetSystem` (service d'exécution UEFI) ; secours : registre de reset ACPI, port 0xCF9.
+- Test QEMU (machine q35) : démarrage en mode système, déplacements au clavier PS/2, 4 cœurs, extinction ; une
+  exception provoquée exprès affiche l'écran d'erreur.
+
+### Phase 14 — Clavier et souris USB ⬜
+- PCI : énumération par l'espace de configuration PCI Express (MCFG), barres d'adresses, bus-mastering, MSI.
+- Contrôleur USB xHCI : reprise au firmware (*USB legacy*), réinitialisation, anneaux de commandes, d'événements
+  et de transferts, ports, vitesses.
+- Énumération USB : descripteurs, adresse, configuration ; concentrateurs (hubs), indispensables (claviers
+  derrière un hub, hubs internes des portables).
+- HID, protocole « boot » : claviers et souris.
+- **État réel des touches** (appui et relâchement) : fin de la demi-seconde de « touche tenue » du mode firmware.
+- Disposition du clavier (les codes USB sont des positions) : AZERTY français et QWERTY, au choix dans les
+  réglages ; menus et commandes inchangés.
+- Souris PS/2 aussi.
+- Test QEMU : `qemu-xhci` + `usb-kbd` + `usb-mouse`, derrière un `usb-hub` ; déplacements, regard à la souris,
+  relâchement des touches.
+
+### Phase 15 — Disques et fichiers ⬜
+- AHCI (SATA), NVMe (files d'administration et d'entrées-sorties), USB *mass storage* (Bulk-Only + SCSI,
+  pour la clé de démarrage).
+- Retrouver le disque de démarrage (ce que le firmware en a dit avant de partir).
+- Tables de partitions GPT et MBR.
+- FAT32 à nous, en lecture et en écriture : chaînes de clusters, entrées de dossier (noms 8.3), FSInfo ;
+  ordre d'écriture prudent (données, puis FAT, puis dossier) contre une coupure de courant.
+- `file_load`/`file_save` sans changement pour le jeu : sauvegarde et sauvegarde automatique en mode système.
+- Test QEMU : la partie sauvegardée et reprise depuis un disque AHCI, NVMe et USB ; l'image disque vérifiée
+  ensuite par `fsck_msdos` (macOS).
+
+### Phase 16 — Installateur, mode système par défaut ⬜
+- Mode système par défaut ; mode firmware en secours (automatique si un pilote manque, ou touche au démarrage).
+- Menu « Installer » (depuis la clé USB) : liste des disques (modèle, taille), puis
+  - **disque entier** : nouvelle table GPT, partition EFI FAT32 avec le jeu (`\EFI\BOOT\BOOTX64.EFI`) et ses
+    sauvegardes, après une confirmation explicite (tout le disque est effacé) ;
+  - **à côté d'un système** : le jeu copié dans la partition EFI existante (`\EFI\VOXELASM\`), sans toucher
+    aux autres partitions (aucun redimensionnement).
+- Entrée de démarrage « VoxelAsm » créée par `SetVariable` (`Boot####`, `BootOrder`).
+- Test QEMU : installation sur un disque NVMe vierge, puis démarrage depuis ce disque sans la clé.
+
+### Phase 17 — Son ⬜
+- Pilote Intel HD Audio : CORB/RIRB, découverte du codec (chemin broche de sortie ← DAC), flux, liste de
+  tampons (BDL), 48 kHz 16 bits stéréo.
+- Mélangeur logiciel : plusieurs sons à la fois, volume, atténuation avec la distance, gauche/droite.
+- Sons originaux calculés par le jeu au démarrage (comme les textures) : pas selon le sol, blocs cassés et posés,
+  eau, ambiance du jour et de la nuit, menus.
+- Réglage du volume.
+- Test QEMU : `intel-hda` + `hda-output` enregistré dans un fichier WAV (`-audiodev wav`), vérifié non muet aux
+  moments attendus.
+
+### Phase 18 — Performances ⬜
+- Tramage en AVX2 (8 pixels à la fois) si le processeur l'a (CPUID), SSE sinon.
+- Écran en write-combining (phase 13) et copie de l'image partagée entre les cœurs.
+- Résolution interne au choix dans les réglages (640×360, 960×540, 1280×720).
+- Mesures avant/après dans QEMU et sur vraie machine.
+
+### Phase 19 — Réseau et multijoueur (option) ⬜
+- Cartes Ethernet Intel e1000/e1000e (QEMU et beaucoup de PC), puis Realtek RTL8111/8168 (très répandue).
+- Ethernet, ARP, IPv4, UDP, DHCP.
+- Multijoueur en réseau local entre machines VoxelAsm : partie trouvée par diffusion, héberger ou rejoindre,
+  joueurs et blocs changés partagés.
+- Test : deux QEMU reliés par un réseau virtuel (`-netdev socket`).
+
+### Hors plan
+- Pilotes de carte graphique (Intel, AMD, NVIDIA) : propres à chaque fabricant et génération.
+- Wi-Fi, Bluetooth.
+- Pavés tactiles I2C-HID de nombreux portables récents (une souris USB marchera).
+- Veille (ACPI S3) et batterie : demanderaient un interpréteur AML.
+
 ## Risques connus
 
-- **Clavier** : pas d'événement « touche relâchée » en UEFI standard (voir phase 2).
+- **Clavier** : pas d'événement « touche relâchée » en UEFI standard (voir phase 2) ; réglé en mode système
+  (phase 14).
+- **Matériel varié (mode système)** : chaque PC a ses particularités (contrôleurs, firmware qui ne rend pas
+  l'USB, tables ACPI fausses) ; le mode firmware reste le secours, et chaque phase finit par un essai sur
+  vraie machine.
 - **Firmwares variés** : chaque PC a son UEFI ; tester sur plusieurs machines.
 - **Performances** : tout repose sur le processeur ; la résolution interne et le multicœur sont les leviers.
-- **Son** : aucun service UEFI ; demanderait un pilote HD Audio écrit à la main (hors plan pour l'instant).
+- **Son** : aucun service UEFI ; pilote HD Audio écrit à la main en phase 17.

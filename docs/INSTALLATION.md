@@ -120,11 +120,9 @@ firmware**.
 - Mac : supprimer la partition `VOXELASM` dans **Utilitaire de disque**.
 - Réactiver Secure Boot si on l'avait désactivé pour le jeu.
 
-## Pourquoi le jeu garde les services du firmware
+## Le jeu et les services du firmware
 
-Une application UEFI peut appeler `ExitBootServices` pour prendre toute la machine, comme le fait un système
-d'exploitation. Le jeu ne le fait pas : il perdrait le clavier, la souris et l'accès aux fichiers (des pilotes
-du firmware), et devrait les remplacer par ses propres pilotes (contrôleur USB xHCI et claviers HID, disques
-NVMe et SATA, système de fichiers FAT), propres à chaque matériel, longs à écrire et impossibles à tester ici
-sur assez de machines. Ce qu'il y gagnerait (un peu de mémoire, le contrôle des interruptions) ne change rien
-au jeu ; l'écran, lui, reste utilisable dans les deux cas.
+Aujourd'hui, le jeu garde les services de démarrage du firmware UEFI : c'est le firmware qui lui fournit le
+clavier, la souris et l'accès aux fichiers. Les phases 13 à 19 de la [feuille de route](PLAN.md) en font le
+système de la machine : il les quitte (`ExitBootServices`), pilote lui-même le matériel courant (USB, NVMe,
+SATA, son, réseau) et s'installe sur un disque depuis son propre menu. Ce guide sera alors simplifié.
