@@ -240,7 +240,7 @@ Le mode système se demande pour l'instant avec un fichier `\VOXELASM\SYSTEME` s
 - ✅ Mémoire : tout est réservé avant de quitter le firmware (`game_init`), il n'en faut plus après. Un allocateur
   tiré de la carte de la mémoire viendra quand un pilote en aura besoin (phases 14–15).
 - ✅ Temps : `rdtsc` calibré avant ; les attentes deviennent des boucles sur ce compteur.
-- ✅ ACPI : MADT (cœurs actifs, APIC et x2APIC). FADT et MCFG viendront avec le PCI (phase 14).
+- ✅ ACPI : MADT (cœurs actifs, APIC et x2APIC). FADT et MCFG viendront quand un pilote en aura besoin.
 - ✅ Plusieurs cœurs : INIT-SIPI-SIPI, un cœur après l'autre, petit programme 16 → 32 → 64 bits sous 1 Mio ;
   ils reprennent `parallel_run` (pas plus de cœurs que le firmware n'en donnait : un contexte chacun).
   APIC local en xAPIC ou x2APIC, comme le firmware l'a laissé.
@@ -252,19 +252,32 @@ Le mode système se demande pour l'instant avec un fichier `\VOXELASM\SYSTEME` s
   une seconde image (`-DTEST_PANNE`) provoque une exception : écran d'erreur, puis redémarrage par Entrée.
   Passe aussi avec `SMP=1` et `ACCEL=tcg` (sans pages de 1 Gio).
 
-### Phase 14 — Clavier et souris USB ⬜
-- PCI : énumération par l'espace de configuration PCI Express (MCFG), barres d'adresses, bus-mastering, MSI.
-- Contrôleur USB xHCI : reprise au firmware (*USB legacy*), réinitialisation, anneaux de commandes, d'événements
-  et de transferts, ports, vitesses.
-- Énumération USB : descripteurs, adresse, configuration ; concentrateurs (hubs), indispensables (claviers
-  derrière un hub, hubs internes des portables).
-- HID, protocole « boot » : claviers et souris.
-- **État réel des touches** (appui et relâchement) : fin de la demi-seconde de « touche tenue » du mode firmware.
-- Disposition du clavier (les codes USB sont des positions) : AZERTY français et QWERTY, au choix dans les
-  réglages ; menus et commandes inchangés.
-- Souris PS/2 aussi.
-- Test QEMU : `qemu-xhci` + `usb-kbd` + `usb-mouse`, derrière un `usb-hub` ; déplacements, regard à la souris,
-  relâchement des touches.
+### Phase 14 — Clavier et souris USB ✅ (vérifiée dans QEMU/OVMF ; vraie machine à faire)
+Code dans `src/kernel/` : `pci.asm`, `usb.asm`, `keyboard.asm` (et la souris PS/2 dans `devices.asm`).
+- ✅ PCI : parcours des 256 bus par les ports 0xCF8/0xCFC (présents sur tous les PC, suffisants pour les registres
+  standards) ; barres d'adresses 32 et 64 bits, maître du bus, INTx coupé. Pas d'interruptions (ni MSI) : les
+  événements sont lus à chaque image. MCFG viendra si un pilote a besoin des registres étendus.
+- ✅ Pages des registres des périphériques sans cache (PAT), découpe des pages de 1 Gio à la demande.
+- ✅ xHCI : reprise au firmware (*USB legacy*, SMI coupées), réinitialisation, pages de travail du contrôleur,
+  anneaux de commandes, d'événements et de transferts ; ports réinitialisés, vitesses ; contrôleurs Intel 7/8 :
+  ports repris à l'EHCI. Jusqu'à 4 contrôleurs.
+- ✅ Énumération : emplacement, adresse, taille des paquets du point 0, descripteurs, configuration ; erreurs
+  (STALL) rattrapées. Branchements et débranchements sur les ports du contrôleur suivis pendant le jeu.
+- ✅ Concentrateurs USB 2 (alimentation, réinitialisation des ports, traducteurs de transactions pour les
+  appareils lents derrière un concentrateur rapide), jusqu'à 5 niveaux. Un concentrateur USB 3 est laissé de
+  côté : sa moitié USB 2, qui porte claviers et souris, est prise. Derrière un concentrateur, seuls les appareils
+  présents au démarrage sont vus (le suivi viendra avec la lecture de ses changements).
+- ✅ HID, protocole « boot » : claviers (rapports comparés : appui et relâchement exacts, modificateurs) et souris ;
+  récepteurs sans fil à deux fonctions (clavier et souris) compris.
+- ✅ **État réel des touches** pour le PS/2 et l'USB, plusieurs claviers à la fois ; répétition faite par le jeu
+  pour l'USB (menus).
+- ✅ Disposition du clavier dans les réglages : AZERTY (France), QWERTZ (Suisse), QWERTY (US) ; touches du jeu par
+  position, caractères par disposition ; gardée dans la sauvegarde.
+- ✅ Souris PS/2 (second port de l'i8042).
+- ✅ L'écran d'erreur se ferme aussi au clavier USB (ou redémarre seul au bout d'une minute).
+- ✅ Test `make qemu-test-systeme` : en PS/2 puis en USB seul (`i8042=off`, `qemu-xhci`, `usb-hub`, `usb-kbd`,
+  `usb-mouse`) : marche, arrêt quand la touche est relâchée, regard à la souris (images comparées), un clavier
+  branché puis débranché pendant le titre, extinction.
 
 ### Phase 15 — Disques et fichiers ⬜
 - AHCI (SATA), NVMe (files d'administration et d'entrées-sorties), USB *mass storage* (Bulk-Only + SCSI,

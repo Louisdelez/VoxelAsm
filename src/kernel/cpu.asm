@@ -2,6 +2,7 @@
 ;
 ;   eax = cpu_prepare()       (avant ExitBootServices) réserve et remplit les tables ; 1 = réussi
 ;   cpu_load(ecx = cœur)      charge GDT, TSS du cœur, IDT, PAT et tables de pages sur le cœur qui l'appelle
+;   eax = map_uncached(rcx = adresse, rdx = taille)   registres d'un périphérique : pages sans cache ; 1 = réussi
 ;
 ; Pages : mémoire = adresse physique (comme sous le firmware), par pages de 1 Gio quand le processeur les a,
 ; de 2 Mio autour de l'écran : ses pages ont l'attribut PAT 1, réglé en « write-combining » (les écritures
@@ -19,7 +20,7 @@
 %define GDT_SIZE        (TSS_SEL0 + 16 * MAX_CORES)
 %define IST_SIZE        16384
 %define IDT_VECTORS     32
-%define PT_PAGES        66              ; PML4, PDPT, et jusqu'à 64 répertoires de pages de 2 Mio
+%define PT_PAGES        74              ; PML4, PDPT, 64 répertoires de pages de 2 Mio, 8 de réserve (map_uncached)
 %define SMALL_GB_MAX    64              ; sans pages de 1 Gio : les 64 premiers Gio
 %define PAT_MSR         0x277
 %define PAT_LOW         0x00070106      ; PA0 WB, PA1 WC (au lieu de WT), PA2 UC-, PA3 UC
@@ -153,8 +154,11 @@ paging_build:
         inc     r12d
         jmp     .gb
 .done:
+        mov     [pt_next], rdi
         mov     rax, [page_tables]
         mov     [kernel_cr3], rax
+        add     rax, PT_PAGES * 4096
+        mov     [pt_end], rax
         pop     r15
         pop     r14
         pop     r13
@@ -251,6 +255,86 @@ descriptors_build:
         jb      .gate
         mov     word [idt_ptr], IDT_VECTORS * 16 - 1
         mov     [idt_ptr + 2], rdi
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; Les pages de 2 Mio qui couvrent [adresse, adresse + taille[ passent en PAT 3 (sans cache) ; une page de 1 Gio
+; est d'abord découpée en pages de 2 Mio, et une adresse au-delà de ce que couvrent les tables (au-delà de
+; 512 Gio : le firmware y place parfois les registres des périphériques) reçoit les niveaux qui manquent
+; (pages prises dans la réserve). Les autres cœurs n'ont jamais lu ces adresses : seul le cœur qui appelle
+; recharge CR3.
+map_uncached:
+        push    rbx
+        push    rsi
+        push    rdi
+        lea     rsi, [rcx + rdx - 1]
+        shr     rsi, 21                         ; dernière page de 2 Mio
+        mov     rbx, rcx
+        shr     rbx, 21                         ; première
+.page:
+        cmp     rbx, rsi
+        ja      .done
+        mov     rax, rbx
+        shr     rax, 18                         ; tranche de 512 Gio : entrée de la PML4
+        cmp     rax, 512
+        jae     .fail
+        mov     rdi, [page_tables]
+        lea     rdi, [rdi + rax*8]
+        mov     rdx, [rdi]
+        test    rdx, 1
+        jnz     .pdpt
+        mov     r8, [pt_next]                   ; PDPT vide (la réserve est à zéro)
+        cmp     r8, [pt_end]
+        jae     .fail
+        add     qword [pt_next], 4096
+        lea     rdx, [r8 + 3]
+        mov     [rdi], rdx
+.pdpt:
+        and     rdx, -4096
+        mov     rax, rbx
+        shr     rax, 9                          ; Gio
+        mov     ecx, eax
+        and     ecx, 511
+        lea     rdi, [rdx + rcx*8]              ; entrée de la PDPT
+        mov     rdx, [rdi]
+        test    rdx, 1
+        jz      .directory                      ; (Gio non couvert)
+        test    rdx, 0x80
+        jz      .have
+.directory:                                     ; répertoire de 512 pages de 2 Mio, même correspondance
+        mov     r8, [pt_next]
+        cmp     r8, [pt_end]
+        jae     .fail
+        add     qword [pt_next], 4096
+        mov     r9, rax
+        shl     r9, 30
+        or      r9, PAGE_LARGE
+        xor     ecx, ecx
+.fill:
+        mov     [r8 + rcx*8], r9
+        add     r9, 0x200000
+        inc     ecx
+        cmp     ecx, 512
+        jb      .fill
+        lea     rdx, [r8 + 3]
+        mov     [rdi], rdx
+.have:
+        and     rdx, -4096
+        mov     ecx, ebx
+        and     ecx, 511
+        or      qword [rdx + rcx*8], 0x18       ; PCD | PWT : entrée PAT 3, sans cache
+        inc     rbx
+        jmp     .page
+.done:
+        mov     rax, cr3
+        mov     cr3, rax
+        mov     eax, 1
+        jmp     .return
+.fail:
+        xor     eax, eax
+.return:
         pop     rdi
         pop     rsi
         pop     rbx
@@ -470,19 +554,36 @@ crash_report:
         call    serial_print_ascii
         lea     rcx, [str_newline]
         call    serial_print_ascii
-        ; Entrée ou Échap (clavier PS/2) : redémarrer
+        ; Entrée ou Échap (clavier PS/2 ou USB) : redémarrer ; sinon au bout d'une minute
+        call    time_now_us
+        mov     rdi, rax
+        lea     rcx, [crash_input]
+        call    kb_begin
 .key:
         pause
+        cmp     byte [ps2_ok], 0
+        je      .usb
         in      al, 0x64
         test    al, 1
-        jz      .key
+        jz      .usb
         test    al, 0x20
         in      al, 0x60
-        jnz     .key                            ; (octet de la souris)
+        jnz     .usb                            ; (octet de la souris)
         cmp     al, 0x1C
         je      .restart
         cmp     al, 0x01
-        jne     .key
+        je      .restart
+.usb:
+        call    usb_poll
+        lea     rax, [kb_counts]
+        cmp     byte [rax + KEY_ENTER], 0
+        jne     .restart
+        cmp     byte [rax + KEY_ESC], 0
+        jne     .restart
+        call    time_now_us
+        sub     rax, rdi
+        cmp     rax, 60000000
+        jb      .key
 .restart:
         mov     ecx, RESET_COLD
         call    system_reset
@@ -518,6 +619,8 @@ str_append_hex:
 %ifdef PART_DATA
         align   8
 page_tables:            dq 0
+pt_next:                dq 0                    ; répertoires de pages en réserve : prochain…
+pt_end:                 dq 0                    ; … et fin
 kernel_cr3:             dq 0
 ist_stacks:             dq 0
         align   16
@@ -562,7 +665,8 @@ str_crash_rip:          db 10, "RIP ", 0
 str_crash_rsp:          db "   RSP ", 0
 str_crash_rflags:       db "   RFLAGS ", 0
 str_crash_gap:          db "   ", 0
-str_crash_restart:      db 10, "Entree ou Echap : redemarrer", 0
+str_crash_restart:      db 10, "Entree ou Echap : redemarrer (sinon dans une minute)", 0
 str_newline:            db 10, 0
 crash_text:             times 1024 db 0
+crash_input:            times IN_SIZE db 0
 %endif

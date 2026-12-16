@@ -1,16 +1,16 @@
-; devices.asm — périphériques simples du mode système : port série (console) et clavier PS/2.
+; devices.asm — périphériques simples du mode système : port série (console), clavier et souris PS/2.
 ;
 ;   serial_init()                     COM1 (0x3F8) à 115 200 bauds, 8N1 ; absent : la console se tait
 ;   serial_print_wide(rcx = CHAR16*)  chaîne UTF-16 (les messages de la console), octet bas de chaque caractère
 ;   serial_print_ascii(rcx = char*)   chaîne ASCII ; « \n » devient « \r\n »
-;   ps2_init()                        contrôleur i8042 : sans interruptions, codes de touches traduits (jeu 1),
-;                                     clavier actif ; la souris PS/2 viendra en phase 14
-;   ps2_poll(rcx = INPUT)             lit les octets en attente et met à jour INPUT
+;   eax = ps2_detect()                1 si un contrôleur PS/2 (i8042) répond
+;   ps2_init()                        contrôleur sans interruptions, codes traduits (jeu 1), clavier et souris
+;   ps2_poll()                        lit les octets en attente : touches (kb_event) et souris (mouse_event)
 ;
 ; Le clavier PS/2 signale l'appui et le relâchement de chaque touche : l'état des touches est exact (pas de
-; « touche tenue » déduite des répétitions comme en mode firmware). Les touches du jeu sont prises par leur
-; position (celle de W, A, S, D sur un clavier QWERTY : Z, Q, S, D sur un clavier AZERTY) ; les caractères
-; transmis au jeu (chiffres, +, −, lettres) suivent la disposition QWERTY (au choix en phase 14).
+; « touche tenue » déduite des répétitions comme en mode firmware). Ses codes sont convertis en usages USB
+; (positions des touches), traités ensuite comme ceux d'un clavier USB (keyboard.asm).
+; Souris PS/2 : paquets de 3 octets (boutons, dx, dy), 4 pas par mm par défaut.
 
 %define COM1            0x3F8
 %define SERIAL_SPINS    100000
@@ -136,6 +136,20 @@ ps2_read:
         in      al, PS2_DATA
         ret
 
+; al = ps2_aux(cl = octet) : envoie un octet à la souris, rend sa réponse (0xFA : reçu)
+ps2_aux:
+        push    rbx
+        mov     bl, cl
+        mov     dx, PS2_STATUS
+        mov     cl, 0xD4                        ; l'octet suivant va au second port
+        call    ps2_write
+        mov     dx, PS2_DATA
+        mov     cl, bl
+        call    ps2_write
+        call    ps2_read
+        pop     rbx
+        ret
+
 ps2_flush:
         mov     ecx, 64
 .byte:
@@ -148,37 +162,30 @@ ps2_flush:
 .return:
         ret
 
+; eax = ps2_present() : 1 si un contrôleur PS/2 répond (à appeler avant ps2_init)
+ps2_detect:
+        in      al, PS2_STATUS
+        cmp     al, 0xFF
+        setne   al
+        movzx   eax, al
+        mov     [ps2_ok], al
+        ret
+
 ps2_init:
         push    rbx
-        ; tables : touche du jeu et caractère de chaque code (0xFF : aucune touche, 0 : aucun caractère)
-        lea     rdx, [ps2_keys]
-        xor     ecx, ecx
-.clear:
-        mov     byte [rdx + rcx], 0xFF
-        mov     byte [rdx + rcx + 128], 0xFF
-        mov     byte [rdx + rcx + 256], 0
-        inc     ecx
-        cmp     ecx, 128
-        jb      .clear
-        lea     rcx, [ps2_key_list]
-.key:
-        movzx   eax, byte [rcx]
-        test    eax, eax
-        jz      .chars
-        movzx   r8d, byte [rcx + 1]
-        mov     [rdx + rax], r8b                ; (les codes étendus sont rangés à + 128)
-        add     rcx, 2
-        jmp     .key
-.chars:
-        lea     rcx, [ps2_char_list]
-.char:
+        sub     rsp, 32
+        cmp     byte [ps2_ok], 0
+        je      .return
+        lea     rdx, [ps2_set1_ext]             ; codes étendus (après E0) → usages
+        lea     rcx, [ps2_ext_pairs]
+.ext:
         movzx   eax, byte [rcx]
         test    eax, eax
         jz      .controller
         movzx   r8d, byte [rcx + 1]
-        mov     [rdx + rax + 256], r8b
+        mov     [rdx + rax], r8b
         add     rcx, 2
-        jmp     .char
+        jmp     .ext
 .controller:
         ; ports désactivés le temps du réglage
         mov     dx, PS2_STATUS
@@ -192,7 +199,7 @@ ps2_init:
         call    ps2_write
         call    ps2_read
         mov     bl, al
-        and     bl, 0xAC                        ; sans interruptions (bits 0, 1), horloge du clavier active
+        and     bl, 0x8C                        ; sans interruptions (bits 0, 1), horloges actives (4, 5)
         or      bl, 0x40                        ; traduction en jeu 1
         mov     dx, PS2_STATUS
         mov     cl, 0x60
@@ -203,19 +210,37 @@ ps2_init:
         mov     dx, PS2_STATUS
         mov     cl, 0xAE                        ; clavier actif
         call    ps2_write
+        mov     cl, 0xA8                        ; second port (souris) actif
+        call    ps2_write
         mov     dx, PS2_DATA
         mov     cl, 0xF4                        ; le clavier envoie ses touches
         call    ps2_write
         call    ps2_read                        ; (accusé 0xFA)
         call    ps2_flush
+        mov     cl, 0xF6                        ; souris : réglages par défaut (4 pas par mm)…
+        call    ps2_aux
+        cmp     al, 0xFA
+        jne     .done
+        mov     cl, 0xF4                        ; … et envoi des mouvements
+        call    ps2_aux
+        cmp     al, 0xFA
+        jne     .done
+        mov     byte [ps2_mouse], 1
+.done:
+        call    ps2_flush
         mov     byte [ps2_prefix], 0
+        mov     byte [ps2_packet_index], 0
+.return:
+        add     rsp, 32
         pop     rbx
         ret
 
 ps2_poll:
         push    rbx
-        mov     r9, rcx                         ; INPUT
-        lea     r10, [ps2_keys]
+        push    rsi
+        sub     rsp, 40
+        cmp     byte [ps2_ok], 0
+        je      .return
 .byte:
         in      al, PS2_STATUS
         test    al, 1
@@ -223,41 +248,27 @@ ps2_poll:
         mov     bl, al
         in      al, PS2_DATA
         test    bl, 0x20
-        jnz     .byte                           ; octet de la souris (phase 14)
+        jnz     .mouse
         cmp     al, 0xE0
         je      .extended
         cmp     al, 0xE1
         je      .pause_key
         cmp     byte [ps2_prefix], 0x80
         ja      .swallow                        ; reste de la touche Pause
-        movzx   edx, al
-        and     edx, 0x7F                       ; code
-        movzx   ecx, byte [ps2_prefix]          ; 0 ou 128 (étendu)
+        movzx   ecx, al
+        and     ecx, 0x7F                       ; code
+        movzx   edx, byte [ps2_prefix]          ; 0 ou 128 (étendu)
         mov     byte [ps2_prefix], 0
-        mov     r11d, eax                       ; bit 7 : relâchée
-        lea     r8d, [rdx + rcx]
-        movzx   r8d, byte [r10 + r8]            ; touche du jeu
-        cmp     r8d, 0xFF
-        je      .character
-        test    r11b, 0x80
-        jz      .down
-        mov     byte [r9 + IN_DOWN + r8], 0
-        jmp     .byte
-.down:
-        inc     byte [r9 + IN_STROKES + r8]
-        cmp     byte [r9 + IN_DOWN + r8], 0
-        jne     .character
-        mov     byte [r9 + IN_DOWN + r8], 1
-        mov     byte [r9 + IN_PRESSED + r8], 1
-.character:
-        test    r11b, 0x80
-        jnz     .byte
+        add     ecx, edx
+        lea     rdx, [ps2_set1]
+        movzx   ecx, byte [rdx + rcx]           ; usage USB
         test    ecx, ecx
-        jnz     .byte                           ; (pas de caractère pour les touches étendues)
-        movzx   eax, byte [r10 + rdx + 256]
-        test    eax, eax
         jz      .byte
-        mov     [r9 + IN_CHAR], ax
+        not     al
+        shr     al, 7
+        movzx   edx, al                         ; 1 = enfoncée (bit 7 à 0)
+        xor     r8d, r8d                        ; source : PS/2
+        call    kb_event
         jmp     .byte
 .extended:
         mov     byte [ps2_prefix], 0x80
@@ -271,7 +282,47 @@ ps2_poll:
         jne     .byte
         mov     byte [ps2_prefix], 0
         jmp     .byte
+.mouse:                                         ; paquets de 3 octets
+        movzx   edx, byte [ps2_packet_index]
+        test    edx, edx
+        jnz     .store
+        test    al, 8                           ; le premier octet a toujours le bit 3 : sinon, décalé
+        jz      .byte
+.store:
+        lea     rsi, [ps2_packet]
+        mov     [rsi + rdx], al
+        inc     edx
+        mov     [ps2_packet_index], dl
+        cmp     edx, 3
+        jb      .byte
+        mov     byte [ps2_packet_index], 0
+        movzx   r9d, byte [rsi]
+        movzx   ecx, byte [rsi + 1]             ; dx sur 9 bits (signe dans le premier octet)
+        test    r9b, 0x10
+        jz      .x
+        sub     ecx, 256
+.x:
+        movzx   edx, byte [rsi + 2]
+        test    r9b, 0x20
+        jz      .y
+        sub     edx, 256
+.y:
+        neg     edx                             ; (vers le haut pour la souris PS/2)
+        test    r9b, 0xC0                       ; débordement : mouvement ignoré
+        jz      .scale
+        xor     ecx, ecx
+        xor     edx, edx
+.scale:
+        add     ecx, ecx                        ; 4 pas par mm → 1/8 mm
+        add     edx, edx
+        mov     r8d, r9d
+        and     r8d, 3                          ; bit 0 gauche, bit 1 droit
+        xor     r9d, r9d
+        call    mouse_event
+        jmp     .byte
 .return:
+        add     rsp, 40
+        pop     rsi
         pop     rbx
         ret
 
@@ -279,20 +330,23 @@ ps2_poll:
 
 %ifdef PART_DATA
 serial_ok:              db 0
+ps2_ok:                 db 0                    ; contrôleur présent
+ps2_mouse:              db 0                    ; souris PS/2 présente
 ps2_prefix:             db 0                    ; 0x80 après E0 ; 0x81 … 0x85 : octets de Pause à ignorer
-; Codes (jeu 1) → touches du jeu ; codes étendus (après E0) + 128. Paires terminées par 0.
-ps2_key_list:
-        db 0x01, KEY_ESC, 0x11, KEY_FORWARD, 0x1F, KEY_BACK, 0x1E, KEY_STRAFE_LEFT, 0x20, KEY_STRAFE_RIGHT
-        db 0x2E, KEY_DESCEND, 0x2F, KEY_FLY, 0x39, KEY_SPACE, 0x1C, KEY_ENTER, 0x3D, KEY_F3
-        db 0x48, KEY_UP, 0x50, KEY_DOWN, 0x4B, KEY_LEFT, 0x4D, KEY_RIGHT        ; pavé numérique
-        db 0x80 + 0x48, KEY_UP, 0x80 + 0x50, KEY_DOWN, 0x80 + 0x4B, KEY_LEFT, 0x80 + 0x4D, KEY_RIGHT
-        db 0x80 + 0x1C, KEY_ENTER, 0
-; Codes → caractères (disposition QWERTY ; chiffres de la rangée du haut quelle que soit la disposition)
-ps2_char_list:
-        db 0x02, '1', 0x03, '2', 0x04, '3', 0x05, '4', 0x06, '5', 0x07, '6', 0x08, '7', 0x09, '8', 0x0A, '9'
-        db 0x0B, '0', 0x0C, '-', 0x0D, '=', 0x10, 'q', 0x11, 'w', 0x12, 'e', 0x13, 'r', 0x14, 't', 0x15, 'y'
-        db 0x16, 'u', 0x17, 'i', 0x18, 'o', 0x19, 'p', 0x1E, 'a', 0x1F, 's', 0x20, 'd', 0x21, 'f', 0x22, 'g'
-        db 0x23, 'h', 0x24, 'j', 0x25, 'k', 0x26, 'l', 0x2C, 'z', 0x2D, 'x', 0x2E, 'c', 0x2F, 'v', 0x30, 'b'
-        db 0x31, 'n', 0x32, 'm', 0x39, ' ', 0x4A, '-', 0x4E, '+', 0
-ps2_keys:               times 384 db 0          ; 128 touches, 128 touches étendues, 128 caractères
+ps2_packet_index:       db 0
+ps2_packet:             times 4 db 0
+; Codes PS/2 (jeu 1) → usages USB (positions des touches) ; puis codes étendus (après E0)
+ps2_set1:
+        db 0x00, 0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B
+        db 0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0, 0x04, 0x16
+        db 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x32, 0x1D, 0x1B, 0x06, 0x19
+        db 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x55, 0xE2, 0x2C, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E
+        db 0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47, 0x5F, 0x60, 0x61, 0x56, 0x5C, 0x5D, 0x5E, 0x57, 0x59
+        db 0x5A, 0x5B, 0x62, 0x63, 0x00, 0x00, 0x64, 0x44, 0x45
+        times 128 - ($ - ps2_set1) db 0
+ps2_set1_ext:           times 128 db 0
+ps2_ext_pairs:
+        db 0x1C, 0x58, 0x1D, 0xE4, 0x35, 0x54, 0x38, 0xE6, 0x47, 0x4A, 0x48, 0x52, 0x49, 0x4B, 0x4B, 0x50
+        db 0x4D, 0x4F, 0x4F, 0x4D, 0x50, 0x51, 0x51, 0x4E, 0x52, 0x49, 0x53, 0x4C, 0x5B, 0xE3, 0x5C, 0xE7
+        db 0x5D, 0x65, 0
 %endif

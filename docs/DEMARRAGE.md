@@ -35,7 +35,7 @@ sur une clé avec un outil d'écriture d'images.
 
 Pour installer le jeu sur un disque, seul ou à côté d'un autre système : [INSTALLATION.md](INSTALLATION.md).
 
-## Ce que fait la version actuelle (phase 13)
+## Ce que fait la version actuelle (phase 14)
 
 Messages de démarrage (écran, souris, sauvegarde), puis l'écran titre, avec le monde derrière le menu, et un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -80,6 +80,8 @@ aussi automatiquement toutes les 2 minutes (« Partie sauvegardee » en haut à 
 d'un coup ne fait perdre que les dernières minutes.
 
 **Mode système (à l'essai).** Avec un fichier `VOXELASM/SYSTEME` sur la clé, le jeu quitte les services du
-firmware et pilote lui-même la machine : ses propres tables du processeur, ses cœurs, le clavier PS/2. Les
-messages passent alors par le port série. Une erreur grave affiche un écran (exception, registres) au lieu de
-figer ; Entrée redémarre. Pas encore de souris, de clavier USB ni de sauvegarde dans ce mode (phases 14 et 15).
+firmware et pilote lui-même la machine : ses propres tables du processeur, ses cœurs, les claviers et souris
+PS/2 et USB (même derrière un concentrateur, branchés à chaud sur les ports de l'ordinateur). Les messages
+passent alors par le port série. Une erreur grave affiche un écran (exception, registres) au lieu de figer ;
+Entrée redémarre. La disposition du clavier (AZERTY, QWERTZ suisse, QWERTY) se choisit dans les réglages.
+Pas encore de sauvegarde dans ce mode (phase 15).

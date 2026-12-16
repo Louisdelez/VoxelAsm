@@ -4,7 +4,7 @@ Jeu voxel original écrit en assembleur x86-64 qui **démarre seul, sans systèm
 C'est une application UEFI : on la met sur une clé USB ou un SSD, on allume le PC, et le jeu démarre.
 Le rendu est entièrement logiciel (calculé par le processeur).
 Il devient peu à peu le système de la machine : en mode système, il quitte le firmware et pilote lui-même
-le processeur, ses cœurs et le clavier (feuille de route, phases 13 à 19).
+le processeur, ses cœurs, l'USB, le clavier et la souris (feuille de route, phases 13 à 19).
 
 ```
 make deps    # compile NASM dans tools/ (une seule fois)

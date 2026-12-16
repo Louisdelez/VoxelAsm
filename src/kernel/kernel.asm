@@ -29,11 +29,15 @@ system_takeover:
         push    rdi
         push    r12
         sub     rsp, 56
-        ; 1. Un contrôleur PS/2 (le clavier de cette phase ; l'USB vient en phase 14)
-        lea     rcx, [msg_sys_no_ps2]
-        in      al, 0x64
-        cmp     al, 0xFF
+        ; 1. De quoi jouer : un contrôleur PS/2 ou un contrôleur USB xHCI (et sa mémoire)
+        call    ps2_detect
+        call    usb_prepare
+        lea     rcx, [msg_sys_no_keyboard]
+        cmp     byte [ps2_ok], 0
+        jne     .keyboard
+        cmp     dword [xhci_count], 0
         je      .refuse
+.keyboard:
         ; 2. Les cœurs, dans les tables ACPI
         call    acpi_read_cores
         lea     rcx, [msg_sys_no_acpi]
@@ -92,6 +96,12 @@ system_takeover:
         call    serial_init                     ; la console passe par le port série
         lea     rcx, [msg_sys_on]
         call    console_print
+        call    apic_base                       ; registres de l'APIC local : sans cache
+        jc      .x2apic
+        mov     rcx, rax
+        mov     edx, 4096
+        call    map_uncached
+.x2apic:
         call    smp_start                       ; eax = cœurs en marche, cœur principal compris
         mov     [core_count], eax
         mov     ebx, eax
@@ -101,9 +111,20 @@ system_takeover:
         call    console_print_u32
         lea     rcx, [msg_sys_cores_end]
         call    console_print
+        call    kb_init
         call    ps2_init
-        lea     rcx, [msg_sys_keyboard]
+        cmp     byte [ps2_ok], 0
+        je      .usb
+        lea     rcx, [msg_sys_ps2]
         call    console_print
+        lea     rcx, [msg_sys_ps2_mouse]
+        cmp     byte [ps2_mouse], 0
+        jne     .ps2_mouse
+        lea     rcx, [msg_sys_ps2_end]
+.ps2_mouse:
+        call    console_print
+.usb:
+        call    usb_init
 %ifdef TEST_PANNE
         ud2                                     ; essai de l'écran d'erreur (make qemu-test-systeme)
 %endif
@@ -244,8 +265,10 @@ msg_sys_leaving:        WSTR `Mode systeme : le jeu quitte les services du firmw
 msg_sys_on:             WSTR `Mode systeme : machine prise (GDT, IDT, pages).\r\n`
 msg_sys_cores:          WSTR `Mode systeme : `
 msg_sys_cores_end:      WSTR ` coeur(s) en marche.\r\n`
-msg_sys_keyboard:       WSTR `Mode systeme : clavier PS/2.\r\n`
-msg_sys_no_ps2:         WSTR `Mode systeme refuse (pas de controleur PS/2) : mode firmware.\r\n`
+msg_sys_ps2:            WSTR `PS/2 : clavier`
+msg_sys_ps2_mouse:      WSTR ` et souris.\r\n`
+msg_sys_ps2_end:        WSTR `.\r\n`
+msg_sys_no_keyboard:    WSTR `Mode systeme refuse (ni PS/2 ni USB xHCI) : mode firmware.\r\n`
 msg_sys_no_acpi:        WSTR `Mode systeme refuse (tables ACPI introuvables) : mode firmware.\r\n`
 msg_sys_ebs_failed:     WSTR `Mode systeme refuse (le firmware garde la main) : mode firmware.\r\n`
 %endif

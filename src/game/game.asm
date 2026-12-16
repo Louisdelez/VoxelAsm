@@ -50,6 +50,7 @@
 %define SV3_SIZE        40              ; (fin de la version 3)
 %define SV_SENS         40              ; u8 sensibilité de la souris (SENS_MIN … SENS_MAX)
 %define SV_INVERT       41              ; u8 1 = souris inversée (haut/bas)
+%define SV_LAYOUT       42              ; u8 disposition du clavier en mode système (0 dans les sauvegardes d'avant)
 %define SV_SIZE         48
 
 %ifdef PART_CODE                                ; macros : définies une seule fois
@@ -185,6 +186,8 @@ game_save:
         mov     [rdx + SV_SENS], al
         mov     al, [mouse_invert]
         mov     [rdx + SV_INVERT], al
+        mov     al, [kb_layout]
+        mov     [rdx + SV_LAYOUT], al
         mov     eax, SV_SIZE
         ret
 
@@ -258,6 +261,10 @@ game_load:
         mov     al, [rcx + SV_INVERT]
         and     al, 1
         mov     [mouse_invert], al
+        movzx   eax, byte [rcx + SV_LAYOUT]
+        cmp     eax, LAYOUT_COUNT
+        jae     .mouse_done
+        mov     [kb_layout], al
 .mouse_done:
         mov     byte [resumed], 1
         mov     eax, 1

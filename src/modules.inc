@@ -15,6 +15,9 @@
 %include "kernel/cpu.asm"
 %include "kernel/smp.asm"
 %include "kernel/devices.asm"
+%include "kernel/keyboard.asm"
+%include "kernel/usb.asm"
+%include "kernel/pci.asm"
 
 ; Cœur du jeu (indépendant de la plateforme)
 %include "game/draw.asm"

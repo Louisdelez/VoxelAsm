@@ -4,7 +4,8 @@
 ; réglage ; Échap : retour) :
 ;   titre        : jouer, nouveau monde, réglages, éteindre, redémarrer, revenir au firmware
 ;   pause        : reprendre, réglages, écran titre (la partie est sauvegardée), éteindre, redémarrer, firmware
-;   réglages     : distance de vue, sensibilité et sens de la souris, infos à l'écran (gardés dans la sauvegarde)
+;   réglages     : distance de vue, sensibilité et sens de la souris, infos à l'écran, disposition du clavier
+;                  (mode système) ; gardés dans la sauvegarde
 ;   confirmation : un nouveau monde efface l'actuel et ses blocs changés
 ; À l'écran titre, le monde est chargé derrière le menu et la caméra tourne lentement ; le temps du jeu est arrêté
 ; dans tous les menus.
@@ -34,7 +35,8 @@
 %define ACT_SENS        12
 %define ACT_INVERT      13
 %define ACT_DEBUG       14
-%define SETTING_VALUES  4               ; les 4 premiers réglages affichent une valeur
+%define ACT_LAYOUT      15
+%define SETTING_VALUES  5               ; les 5 premiers réglages affichent une valeur
 
 %define MENU_X          180             ; panneau
 %define MENU_W          280
@@ -236,10 +238,21 @@ setting_change:
         je      .sens
         cmp     ecx, ACT_INVERT
         je      .invert
+        cmp     ecx, ACT_LAYOUT
+        je      .layout
         cmp     ecx, ACT_DEBUG
         jne     .return
         and     dl, 1
         xor     [show_debug], dl
+        ret
+.layout:                                        ; disposition suivante ou précédente, en boucle
+        movzx   eax, byte [kb_layout]
+        add     eax, edx
+        add     eax, LAYOUT_COUNT * 4
+        xor     edx, edx
+        mov     ecx, LAYOUT_COUNT
+        div     ecx
+        mov     [kb_layout], dl
         ret
 .invert:
         and     dl, 1
@@ -310,6 +323,8 @@ menu_text:
         cmp     ebx, 1
         jb      .view
         je      .sens
+        cmp     ebx, 4
+        je      .layout
         lea     rdx, [str_no]
         lea     rcx, [str_yes]
         cmp     ebx, 2
@@ -320,6 +335,19 @@ menu_text:
 .invert:
         cmp     byte [mouse_invert], 0
         cmovne  rdx, rcx
+        jmp     .append
+.layout:                                        ; n-ième nom de layout_names
+        lea     rdx, [layout_names]
+        movzx   ecx, byte [kb_layout]
+.layout_name:
+        test    ecx, ecx
+        jz      .append
+.layout_skip:
+        cmp     byte [rdx], 0
+        lea     rdx, [rdx + 1]
+        jne     .layout_skip
+        dec     ecx
+        jmp     .layout_name
 .append:
         mov     rcx, rax
         call    str_append
@@ -484,7 +512,7 @@ menu_actions:
         db 0, 0, 0, 0, 0, 0, 0, 0
         db ACT_PLAY, ACT_NEW, ACT_SETTINGS, ACT_SHUTDOWN, ACT_REBOOT, ACT_FIRMWARE, 0, 0
         db ACT_PLAY, ACT_SETTINGS, ACT_TITLE, ACT_SHUTDOWN, ACT_REBOOT, ACT_FIRMWARE, 0, 0
-        db ACT_VIEW, ACT_SENS, ACT_INVERT, ACT_DEBUG, ACT_BACK, 0, 0, 0
+        db ACT_VIEW, ACT_SENS, ACT_INVERT, ACT_DEBUG, ACT_LAYOUT, ACT_BACK, 0, 0
         db ACT_KEEP, ACT_ERASE, 0, 0, 0, 0, 0, 0
 %if MENU_NONE != 0 || MENU_TITLE != 1 || MENU_PAUSE != 2 || MENU_SETTINGS != 3 || MENU_CONFIRM != 4
   %error "menu.asm : menu_actions, menu_lists, menu_heads et menu_notes suivent l'ordre des MENU_…"
@@ -502,7 +530,8 @@ m_title:                db "Jouer", 0, "Nouveau monde", 0, "Reglages", 0, "Etein
 m_pause:                db "Reprendre", 0, "Reglages", 0, "Ecran titre", 0, "Eteindre la machine", 0
                         db "Redemarrer", 0, "Revenir au firmware", 0, 0
 m_settings:             db "Distance de vue : ", 0, "Sensibilite de la souris : ", 0
-                        db "Inverser la souris : ", 0, "Infos a l'ecran (F3) : ", 0, "Retour", 0, 0
+                        db "Inverser la souris : ", 0, "Infos a l'ecran (F3) : ", 0, "Clavier : ", 0
+                        db "Retour", 0, 0
 m_confirm:              db "Non, garder ce monde", 0, "Oui, nouveau monde", 0, 0
 h_pause:                db "Pause", 0
 h_settings:             db "Reglages", 0

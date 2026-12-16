@@ -115,8 +115,12 @@ input_poll:
         mov     [rbx + IN_MOUSE_DX], rax        ; DX et DY
         cmp     byte [system_mode], 0
         je      .firmware
-        mov     rcx, rbx                        ; mode système : clavier PS/2
+        mov     rcx, rbx                        ; mode système : PS/2 et USB
+        call    kb_begin
         call    ps2_poll
+        call    usb_poll
+        mov     rcx, rbx
+        call    kb_finish
         jmp     .return
 .firmware:
         call    input_mouse
