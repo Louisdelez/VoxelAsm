@@ -127,8 +127,8 @@ clavier, la souris et l'accès aux fichiers. Les phases 13 à 19 de la [feuille 
 système de la machine : il les quitte (`ExitBootServices`), pilote lui-même le matériel courant (USB, NVMe,
 SATA, son, réseau) et s'installe sur un disque depuis son propre menu. Ce guide sera alors simplifié.
 
-Premiers pas (phases 13 et 14, à l'essai) : un fichier nommé `SYSTEME` dans le dossier `\VOXELASM\` de la clé
+Premiers pas (phases 13 à 15, à l'essai) : un fichier nommé `SYSTEME` dans le dossier `\VOXELASM\` de la clé
 met le jeu en **mode système**. Claviers et souris USB (contrôleur xHCI, celui de tous les PC depuis 2012
-environ) ou PS/2 ; rien n'est encore sauvegardé dans ce mode tant que les disques ne sont pas pilotés
-(phase 15). Sur les Mac avec puce T2, le clavier et le pavé intégrés passent par cette puce et ne sont pas vus :
+environ) ou PS/2 ; la partie est sauvegardée sur la clé ou le disque de démarrage (USB, SATA ou NVMe, en FAT32 :
+une clé formatée en exFAT ne convient pas). Sur les Mac avec puce T2, le clavier et le pavé intégrés passent par cette puce et ne sont pas vus :
 il faut un clavier USB.

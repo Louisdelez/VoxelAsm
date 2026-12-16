@@ -20,7 +20,7 @@
 %define GDT_SIZE        (TSS_SEL0 + 16 * MAX_CORES)
 %define IST_SIZE        16384
 %define IDT_VECTORS     32
-%define PT_PAGES        74              ; PML4, PDPT, 64 répertoires de pages de 2 Mio, 8 de réserve (map_uncached)
+%define PT_PAGES        80              ; PML4, PDPT, 64 répertoires de pages de 2 Mio, 14 de réserve (map_uncached)
 %define SMALL_GB_MAX    64              ; sans pages de 1 Gio : les 64 premiers Gio
 %define PAT_MSR         0x277
 %define PAT_LOW         0x00070106      ; PA0 WB, PA1 WC (au lieu de WT), PA2 UC-, PA3 UC

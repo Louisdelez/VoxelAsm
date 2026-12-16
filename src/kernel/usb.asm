@@ -1,4 +1,5 @@
-; usb.asm — USB en mode système : contrôleurs xHCI, appareils, concentrateurs, claviers et souris (HID).
+; usb.asm — USB en mode système : contrôleurs xHCI, appareils, concentrateurs, claviers et souris (HID) ;
+; les clés de stockage sont confiées à msc.asm.
 ;
 ;   usb_prepare()     (avant ExitBootServices) cherche les contrôleurs xHCI (PCI) et réserve leur mémoire
 ;   usb_init()        (après) reprend chaque contrôleur au firmware, le réinitialise, énumère les appareils branchés
@@ -22,7 +23,7 @@
 %define XHCI_MAX        4
 %define USB_DEVICES     24
 %define USB_HIDS        16
-%define DMA_PAGES       512
+%define DMA_PAGES       768             ; (disques compris : disk.asm)
 %define HID_QUEUE       8               ; rapports demandés d'avance par fonction (un tampon de 512 octets chacun)
 %define HID_SLOT        512
 %define HID_KEYBOARD    1               ; (= protocole « boot » de l'interface)
@@ -116,14 +117,16 @@
 usb_prepare:
         sub     rsp, 40
         call    pci_scan
-        cmp     dword [xhci_count], 0
-        je      .return
+        mov     eax, [xhci_count]
+        or      eax, [disk_ctrl_count]
+        jz      .return
         mov     ecx, DMA_PAGES
         mov     edx, 0xFFFFFFFF
         call    alloc_below
         test    rax, rax
         jnz     .pool
         mov     dword [xhci_count], 0
+        mov     dword [disk_ctrl_count], 0
         jmp     .return
 .pool:
         mov     [dma_next], rax
@@ -152,13 +155,7 @@ usb_init:
         test    eax, eax
         jz      .failed
         mov     ecx, [r15 + XC_PCI]             ; mémoire, maître du bus, sans interruptions INTx
-        mov     edx, 4
-        call    pci_read
-        or      eax, 0x406
-        mov     r8d, eax
-        mov     ecx, [r15 + XC_PCI]
-        mov     edx, 4
-        call    pci_write
+        call    pci_enable
         call    xhci_route_intel
         call    xhci_start
         test    eax, eax
@@ -680,6 +677,10 @@ xhci_events:
         jmp     .advance
 .hid:
         mov     rcx, rsi
+        call    msc_event                       ; clé USB (msc.asm) ?
+        test    eax, eax
+        jnz     .advance
+        mov     rcx, rsi
         call    hid_transfer
 .advance:
         mov     eax, [r15 + XC_EVT + R_INDEX]
@@ -948,6 +949,7 @@ usb_detach_port:
         lea     rax, [usb_hids + USB_HIDS * H_SIZE]
         cmp     rdi, rax
         jb      .hid
+        call    msc_detach
         call    dev_disable
         mov     byte [rbx + UD_ACTIVE], 0
 .next:
@@ -1248,6 +1250,8 @@ dev_configure:
 .endpoint:
         mov     eax, r14d
         and     eax, 0xFFFFFF
+        cmp     eax, 0x500608                   ; stockage de masse, SCSI, Bulk-Only
+        je      .storage
         cmp     eax, 0x010103                   ; HID, boot, clavier
         je      .hid
         cmp     eax, 0x020103                   ; HID, boot, souris
@@ -1290,6 +1294,49 @@ dev_configure:
         movzx   ecx, byte [rsi]
         add     rsi, rcx
         jmp     .walk
+.storage:
+        movzx   eax, byte [rsi + 3]
+        and     eax, 3
+        cmp     eax, 2                          ; point bulk
+        jne     .advance
+        mov     rax, [new_msc]
+        test    rax, rax
+        jnz     .storage_iface
+        call    msc_alloc
+        test    rax, rax
+        jz      .advance
+        mov     [new_msc], rax
+        mov     [rax + MS_DEV], rbx
+        mov     ecx, r14d
+        shr     ecx, 24
+        mov     [rax + MS_IFACE], cl
+.storage_iface:
+        mov     ecx, r14d                       ; (une seule interface de stockage par appareil)
+        shr     ecx, 24
+        cmp     [rax + MS_IFACE], cl
+        jne     .advance
+        movzx   ecx, byte [rsi + 2]
+        movzx   edx, word [rsi + 4]
+        and     edx, 0x7FF
+        mov     r8d, ecx
+        and     r8d, 15
+        add     r8d, r8d                        ; DCI : 2 × numéro (+ 1 si entrant)
+        test    cl, 0x80
+        jnz     .storage_in
+        cmp     byte [rax + MS_DCI_OUT], 0
+        jne     .advance
+        mov     [rax + MS_EP_OUT], cl
+        mov     [rax + MS_MPS_OUT], dx
+        mov     [rax + MS_DCI_OUT], r8b
+        jmp     .advance
+.storage_in:
+        cmp     byte [rax + MS_DCI_IN], 0
+        jne     .advance
+        inc     r8d
+        mov     [rax + MS_EP_IN], cl
+        mov     [rax + MS_MPS_IN], dx
+        mov     [rax + MS_DCI_IN], r8b
+        jmp     .advance
 .walked:
         mov     rcx, r13                        ; SET_CONFIGURATION
         shl     rcx, 16
@@ -1302,6 +1349,17 @@ dev_configure:
         call    hub_setup
         jmp     .return
 .functions:
+        mov     rcx, [new_msc]
+        test    rcx, rcx
+        jz      .hids
+        cmp     byte [rcx + MS_DCI_IN], 0
+        je      .hids
+        cmp     byte [rcx + MS_DCI_OUT], 0
+        je      .hids
+        call    msc_start
+        cmp     dword [new_hid_count], 0
+        je      .return
+.hids:
         cmp     dword [new_hid_count], 0
         je      .unsupported
         call    hid_start
@@ -1325,6 +1383,14 @@ dev_configure:
         jmp     .release
 .released:
         mov     dword [new_hid_count], 0
+        mov     rax, [new_msc]                  ; clé réservée mais pas mise en marche : rendue
+        test    rax, rax
+        jz      .msc_released
+        cmp     byte [rax + MS_ACTIVE], 2
+        jne     .msc_released
+        mov     byte [rax + MS_ACTIVE], 0
+.msc_released:
+        mov     qword [new_msc], 0
         add     rsp, 32
         pop     r14
         pop     r13

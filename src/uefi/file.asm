@@ -6,6 +6,7 @@
 ;
 ; Chemins absolus depuis la racine du volume, séparateur « \ ». file_save remplace le fichier entier
 ; (il supprime l'ancien d'abord, pour ne pas laisser de reste d'une version plus longue).
+; En mode système, les mêmes appels passent par nos pilotes : fat_save et fat_load (kernel/fat.asm).
 
 %ifdef PART_CODE
 
@@ -54,10 +55,8 @@ fs_init:
         ret
 
 file_save:
-        cmp     byte [system_mode], 0           ; mode système : pas encore de disques (phase 15)
-        je      .firmware
-        xor     eax, eax
-        ret
+        cmp     byte [system_mode], 0           ; mode système : nos propres pilotes de disques (kernel/fat.asm)
+        jne     fat_save
 .firmware:
         push    rbx
         push    rsi
@@ -115,9 +114,7 @@ file_save:
 
 file_load:
         cmp     byte [system_mode], 0
-        je      .firmware
-        mov     rax, -1
-        ret
+        jne     fat_load
 .firmware:
         push    rbx
         push    rsi

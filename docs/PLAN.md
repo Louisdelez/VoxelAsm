@@ -225,7 +225,7 @@ processeur, la mémoire, le clavier, la souris, les disques, le son et le résea
   les pilotes. Un essai sur vraie machine à la fin de chaque phase.
 
 ### Phase 13 — Prise de la machine (noyau) ✅ (vérifiée dans QEMU/OVMF ; vraie machine à faire)
-Le jeu tourne en mode système dans QEMU, au clavier PS/2, sans sauvegarde (les disques viennent en phase 15).
+Le jeu tourne en mode système dans QEMU, au clavier PS/2, sans sauvegarde à la fin de cette phase (les disques sont venus en phase 15).
 Le mode système se demande pour l'instant avec un fichier `\VOXELASM\SYSTEME` sur le volume de démarrage
 (son contenu ne compte pas) ; sans lui, rien ne change. Code dans `src/kernel/`.
 - ✅ Avant de quitter le firmware : PS/2 présent, tables ACPI lues, tables du processeur et page de démarrage
@@ -279,16 +279,31 @@ Code dans `src/kernel/` : `pci.asm`, `usb.asm`, `keyboard.asm` (et la souris PS/
   `usb-mouse`) : marche, arrêt quand la touche est relâchée, regard à la souris (images comparées), un clavier
   branché puis débranché pendant le titre, extinction.
 
-### Phase 15 — Disques et fichiers ⬜
-- AHCI (SATA), NVMe (files d'administration et d'entrées-sorties), USB *mass storage* (Bulk-Only + SCSI,
-  pour la clé de démarrage).
-- Retrouver le disque de démarrage (ce que le firmware en a dit avant de partir).
-- Tables de partitions GPT et MBR.
-- FAT32 à nous, en lecture et en écriture : chaînes de clusters, entrées de dossier (noms 8.3), FSInfo ;
-  ordre d'écriture prudent (données, puis FAT, puis dossier) contre une coupure de courant.
-- `file_load`/`file_save` sans changement pour le jeu : sauvegarde et sauvegarde automatique en mode système.
-- Test QEMU : la partie sauvegardée et reprise depuis un disque AHCI, NVMe et USB ; l'image disque vérifiée
-  ensuite par `fsck_msdos` (macOS).
+### Phase 15 — Disques et fichiers ✅ (vérifiée dans QEMU/OVMF ; vraie machine à faire)
+Code dans `src/kernel/` : `disk.asm` (AHCI, NVMe, table des disques), `msc.asm` (clés USB), `fat.asm`
+(partitions, FAT32), et la recherche des contrôleurs dans `pci.asm`.
+- ✅ SATA (AHCI) : reprise au firmware (*BIOS handoff*), ports arrêtés puis relancés sur nos pages, disques
+  identifiés (IDENTIFY, LBA 48 bits, secteurs de 512 ou 4096 octets) ; READ/WRITE DMA EXT, FLUSH CACHE EXT ;
+  port relancé après une erreur.
+- ✅ NVMe : contrôleur réinitialisé, file d'administration, premier espace de noms actif identifié, une file
+  d'entrées-sorties ; READ, WRITE (liste PRP au-delà de deux pages), FLUSH.
+- ✅ Clés et disques USB (*mass storage*, Bulk-Only + SCSI : INQUIRY, TEST UNIT READY, READ CAPACITY, READ (10),
+  WRITE (10), SYNCHRONIZE CACHE), en USB 2 et USB 3 ; STALL et erreurs de transport rattrapés (remise à zéro
+  Bulk-Only) ; clé débranchée : disque retiré, volume cherché de nouveau à la sauvegarde suivante.
+- ✅ Disque de démarrage retrouvé par une **marque** : 16 octets tirés au hasard, écrits par le firmware dans
+  `\VOXELASM\DISQUE.ID` juste avant de partir ; après, le jeu cherche le volume FAT32 qui porte ce fichier avec
+  ces octets (quel que soit le chemin matériel).
+- ✅ Tables de partitions GPT et MBR, et volumes FAT32 sans table.
+- ✅ FAT32 à nous, lecture et écriture : chemins en noms courts (8.3), chaînes de clusters, entrées de dossier
+  (créées, ou un cluster ajouté au dossier plein), FSInfo tenu à jour, date et heure de l'horloge CMOS. **Ordre
+  prudent** : données dans des clusters libres, puis la FAT (toutes ses copies), puis l'entrée du dossier, puis
+  l'ancienne chaîne libérée, puis le cache du disque vidé ; une coupure laisse l'ancien fichier ou le nouveau.
+- ✅ `file_load`/`file_save` inchangés pour le jeu : sauvegarde, sauvegarde automatique et reprise en mode système.
+- ✅ Test `make qemu-test-systeme` : partie sauvegardée en mode système sur un disque SATA (MBR), NVMe (GPT) et une
+  clé USB, reprise au démarrage suivant (fichiers relus par le firmware), sauvegardée de nouveau, puis l'image
+  vérifiée par `fsck_msdos`. Essayé aussi à la main avec des clusters de 16 Kio (images de 1 Gio).
+- Pas encore : secteurs de 4096 octets essayés seulement en lecture de code (QEMU les donne, mais l'image de test
+  devrait être formatée pour eux) ; exFAT (clés de plus de 32 Go formatées ainsi) non géré : FAT32 seulement.
 
 ### Phase 16 — Installateur, mode système par défaut ⬜
 - Mode système par défaut ; mode firmware en secours (automatique si un pilote manque, ou touche au démarrage).

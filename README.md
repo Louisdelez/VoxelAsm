@@ -36,7 +36,8 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 - **Mode système** (à l'essai, fichier `VOXELASM/SYSTEME` sur la clé) : `ExitBootServices`, puis ses propres
   GDT, IDT, TSS et tables de pages (écran en *write-combining*), démarrage des cœurs par INIT-SIPI-SIPI (ACPI,
   APIC), écran d'erreur détaillé au lieu de figer, clavier et souris PS/2, PCI, **pilote USB xHCI**
-  (concentrateurs, claviers et souris, branchement à chaud), console sur le port série.
+  (concentrateurs, claviers et souris, branchement à chaud), **disques SATA, NVMe et clés USB**, partitions GPT/MBR
+  et **FAT32 en lecture et écriture** pour les sauvegardes, console sur le port série.
 
 ![Écran d'erreur du mode système](docs/images/ecran-erreur.jpg)
 
@@ -47,7 +48,7 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 | 0 – 12 | Le jeu complet, sur les services du firmware UEFI | ✅ |
 | 13 | Prise de la machine : noyau, cœurs, écran d'erreur, PS/2 | ✅ |
 | 14 | USB : contrôleur xHCI, concentrateurs, claviers et souris ; disposition du clavier | ✅ |
-| 15 | Disques (SATA, NVMe, clés USB) et fichiers FAT32 : sauvegarde en mode système | ⬜ |
+| 15 | Disques (SATA, NVMe, clés USB) et fichiers FAT32 : sauvegarde en mode système | ✅ |
 | 16 | Installateur ; le mode système devient celui par défaut | ⬜ |
 | 17 | Son (Intel HD Audio), sons originaux calculés par le jeu | ⬜ |
 | 18 | Performances (AVX2, résolution au choix) | ⬜ |
@@ -67,7 +68,7 @@ make run                      # lance le jeu dans le banc d'essai macOS (imitati
 make image                    # crée build/voxelasm.img, à écrire sur une clé USB
 make qemu-deps && make qemu   # démarre l'image dans QEMU avec le firmware OVMF (QEMU compilé dans tools/)
 make qemu-test                # test automatique (mode firmware) : jeu, sauvegarde, redémarrage, extinction
-make qemu-test-systeme        # test du mode système : PS/2, USB, branchement à chaud, écran d'erreur
+make qemu-test-systeme        # test du mode système : PS/2, USB, écran d'erreur, sauvegardes SATA/NVMe/USB
 ```
 
 - Démarrer sur une vraie machine (clé USB, Mac Intel, commandes) : [docs/DEMARRAGE.md](docs/DEMARRAGE.md)
@@ -82,7 +83,7 @@ ancien, pas de Mac Apple Silicon.
 |---|---|
 | `src/uefi/` | en-tête PE, point d'entrée, services UEFI (console, temps, clavier, souris, écran, fichiers, cœurs) |
 | `src/game/` | le jeu : monde, génération, maillage, rendu logiciel, lumière, joueur, menus, sauvegarde |
-| `src/kernel/` | mode système : prise de la machine, processeur, cœurs, PS/2, série, PCI, USB, clavier |
+| `src/kernel/` | mode système : prise de la machine, processeur, cœurs, PS/2, série, PCI, USB, clavier, disques, FAT32 |
 | `src/inc/` | constantes UEFI et du jeu |
 | `host/` | banc d'essai macOS : charge le même `BOOTX64.EFI` et imite l'UEFI dans une fenêtre |
 | `tools/` | scripts : NASM et QEMU compilés dans le projet, tests QEMU, contrôle du code indépendant de la position |

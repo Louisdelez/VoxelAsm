@@ -5,7 +5,10 @@
 #    menu (QEMU doit s'arrêter seul) ;
 # 2. même chose sans PS/2, en USB : contrôleur xHCI, concentrateur, clavier et souris derrière lui ; un second
 #    clavier est branché puis débranché pendant la partie ;
-# 3. même clé avec BOOTX64-panne.efi (exception provoquée exprès) : l'écran d'erreur s'affiche, Entrée redémarre.
+# 3. même clé avec BOOTX64-panne.efi (exception provoquée exprès) : l'écran d'erreur s'affiche, Entrée redémarre ;
+# 4. sauvegarde par nos pilotes, sur un disque SATA (table MBR), NVMe (table GPT) puis une clé USB : un bloc cassé,
+#    « Redemarrer » (partie et blocs écrits en FAT32 par le jeu), reprise au démarrage suivant (relue par le
+#    firmware), extinction (fichiers remplacés), puis l'image vérifiée par fsck_msdos (macOS).
 # Résultats dans build/qemu-systeme/ : captures, console-*.log (port série).
 set -eu
 
@@ -20,14 +23,15 @@ SOCK=$OUT/monitor.sock
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# image ESPRIT NOM : clé FAT32 avec ce jeu et le fichier qui demande le mode système
+# image ESPRIT NOM [DISPOSITION] : clé FAT32 (MBR, ou GPT avec GPTSPUD) avec ce jeu et le fichier qui demande
+# le mode système
 image() {
     rm -rf "$OUT/esp"
     mkdir -p "$OUT/esp/EFI/BOOT" "$OUT/esp/VOXELASM"
     cp "$1" "$OUT/esp/EFI/BOOT/BOOTX64.EFI"
     echo "mode systeme" > "$OUT/esp/VOXELASM/SYSTEME"
     hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" \
-        -layout MBRSPUD -size 64m -format UDTO "$OUT/$2"
+        -layout "${3:-MBRSPUD}" -size 64m -format UDTO "$OUT/$2"
     mv "$OUT/$2.cdr" "$OUT/$2.img"
     rm -rf "$OUT/esp"
 }
@@ -38,8 +42,11 @@ monitor() { printf '%s\n' "$1" | nc -U -w 2 "$SOCK" > /dev/null 2>&1 || true; }
 capture() {
     monitor "screendump $ROOT/$OUT/$1.ppm"
     sleep 1
-    /usr/bin/python3 -I tools/ppm2png.py "$OUT/$1.ppm" "$OUT/$1.png"
-    echo "capture : $OUT/$1.png"
+    if /usr/bin/python3 -I tools/ppm2png.py "$OUT/$1.ppm" "$OUT/$1.png" 2>/dev/null; then
+        echo "capture : $OUT/$1.png"
+    else
+        echo "capture impossible : $1 (QEMU arrêté ?)"
+    fi
 }
 differ() {  # differ A B : part du centre de l'image qui a changé entre deux captures (en %)
     /usr/bin/python3 -I tools/compare-ppm.py "$OUT/$1.ppm" "$OUT/$2.ppm"
@@ -62,9 +69,10 @@ start() {   # start IMAGE CONSOLE [MACHINE [OPTIONS…]]
     image=$1; console=$2; machine=${3:-q35}
     shift 2; [ $# -gt 0 ] && shift
     rm -f "$SOCK"
+    # (DISK : branchement du disque, par défaut SATA et sans écrire dans l'image)
     "$QEMU" -machine "$machine" -accel "$ACCEL" -smp "$SMP" -m 256 -net none -display none "$@" \
         -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
-        -drive format=raw,file="$OUT/$image.img",snapshot=on \
+        ${DISK:--drive format=raw,file=$OUT/$image.img,snapshot=on} \
         -serial file:"$OUT/$console" \
         -monitor unix:"$SOCK",server,nowait &
     QEMU_PID=$!
@@ -101,9 +109,63 @@ play() {
     eval "${1}_looked=\$(differ $1-arret $1-souris)"
     monitor "sendkey esc"; sleep 1
     capture "$1-pause"
-    for i in 1 2 3; do monitor "sendkey down"; sleep 0.3; done
+    for i in 1 2 3; do monitor "sendkey down"; sleep 1; done
     monitor "sendkey ret"                           # « Eteindre la machine »
     if stopped; then eval "${1}_stop=0"; else eval "${1}_stop=1"; fi
+}
+
+# disk_opts SORTE IMAGE : le disque de démarrage branché en SATA (AHCI), NVMe ou clé USB (xHCI)
+disk_opts() {
+    case $1 in
+        sata) echo "-drive format=raw,file=$OUT/$2.img" ;;
+        nvme) echo "-drive if=none,id=d0,format=raw,file=$OUT/$2.img -device nvme,drive=d0,serial=voxelasm" ;;
+        usb)  echo "-device qemu-xhci,id=xhci -drive if=none,id=d0,format=raw,file=$OUT/$2.img -device usb-storage,bus=xhci.0,drive=d0" ;;
+    esac
+}
+# fsck_image IMAGE : 0 si fsck_msdos ne trouve rien à corriger (image vue comme un disque, sans la monter)
+fsck_image() {
+    dev=$(hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage "$OUT/$1.img" | head -1 | awk '{print $1}')
+    if fsck_msdos -n "${dev}s1" > "$OUT/fsck-$1.log" 2>&1; then r=0; else r=1; fi
+    hdiutil detach -quiet "$dev"
+    return $r
+}
+# play_from_title PRÉFIXE : Entrée à l'écran titre, renvoyée si l'image n'a pas changé (une frappe peut se
+# perdre côté QEMU quand le Mac est très occupé)
+play_from_title() {
+    capture "$1-titre"
+    for i in 1 2 3; do
+        monitor "sendkey ret"; sleep 1.5
+        capture "$1-jeu"
+        if /usr/bin/python3 -I -c "import sys; sys.exit(float(sys.argv[1]) < 20)" "$(differ "$1-titre" "$1-jeu")"; then
+            return 0
+        fi
+        echo "Entrée sans effet à l'écran titre : renvoyée"
+    done
+}
+# save_round SORTE DISPOSITION : partie, bloc cassé, « Redemarrer », reprise, extinction, fsck ; résultats
+# dans console-disque-SORTE.log, SORTE_stop et SORTE_fsck (0 = bon)
+save_round() {
+    image build/BOOTX64.EFI "disque-$1" "$2"
+    L=$OUT/console-disque-$1.log
+    DISK=$(disk_opts "$1" "disque-$1")
+    start "disque-$1" "console-disque-$1.log"
+    DISK=
+    wait_console "$L" "Sauvegardes" 1; sleep 2
+    play_from_title "disque-$1"                     # « Jouer »
+    monitor "sendkey down 2000"; sleep 2.5          # regard vers le sol…
+    monitor "sendkey x 1500"; sleep 2               # … blocs cassés (X tenu)
+    capture "disque-$1-casse"
+    # (frappes espacées : QEMU ne garde que 16 octets de clavier PS/2, et sous TCG une image dure ~1 s)
+    monitor "sendkey esc"; sleep 1.5
+    for i in 1 2 3 4; do monitor "sendkey down"; sleep 1; done
+    monitor "sendkey ret"                           # « Redemarrer » : partie et blocs sauvegardés
+    wait_console "$L" "Sauvegardes" 2; sleep 2
+    play_from_title "disque-$1-reprise"
+    monitor "sendkey esc"; sleep 1.5
+    for i in 1 2 3; do monitor "sendkey down"; sleep 1; done
+    monitor "sendkey ret"                           # « Eteindre la machine » : sauvegardés de nouveau
+    if stopped; then eval "${1}_stop=0"; else eval "${1}_stop=1"; fi
+    if fsck_image "disque-$1"; then eval "${1}_fsck=0"; else eval "${1}_fsck=1"; fi
 }
 
 # --- 1. Jeu en mode système, PS/2 ---
@@ -133,6 +195,11 @@ capture sys-panne
 monitor "sendkey ret"                           # redémarrer
 wait_console "$PLOG" "VoxelAsm demarre" 2
 monitor "quit"; sleep 1
+
+# --- 4. Sauvegardes : SATA, NVMe, clé USB ---
+save_round sata MBRSPUD
+save_round nvme GPTSPUD
+save_round usb MBRSPUD
 trap - EXIT
 
 echo "--- console du mode système (port série) ---"
@@ -142,6 +209,11 @@ LC_ALL=C sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//g' "$ULOG" | grep -a -E 
 echo "--- changements à l'image (%) : marche, après le relâchement, regard ---"
 echo "PS/2 : $sys_moved  $sys_still  $sys_looked"
 echo "USB  : $usb_moved  $usb_still  $usb_looked"
+echo "--- sauvegardes (console) ---"
+for k in sata nvme usb; do
+    LC_ALL=C sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//g' "$OUT/console-disque-$k.log" \
+        | grep -a -E "Disque|Sauvegardes|Blocs|Partie reprise" | tr '\n' '|' ; echo
+done
 echo "--- écran d'erreur ---"
 LC_ALL=C sed -e 's/\r//g' "$PLOG" | grep -a -A3 "s'est arrete" | head -6
 echo "---"
@@ -153,6 +225,8 @@ check "$LOG" "le jeu quitte les services du firmware"
 check "$LOG" "machine prise"
 check "$LOG" "$SMP coeur(s) en marche"
 check "$LOG" "PS/2 : clavier et souris"
+check "$LOG" "Disque : SATA, port 0"
+check "$LOG" "Sauvegardes : volume de demarrage retrouve"
 check "$LOG" "extinction"
 check "$ULOG" "USB : controleur xHCI"
 # (le xHCI de QEMU numérote d'abord ses 4 ports USB 3 : les ports USB 2 sont 5 à 8)
@@ -175,4 +249,18 @@ check "$PLOG" "instruction invalide (vecteur 6), coeur 0"
 n=$(LC_ALL=C grep -c "VoxelAsm demarre" "$PLOG" || true)
 if [ "${n:-0}" -ge 2 ]; then echo "OK      redémarrage depuis l'écran d'erreur"
 else echo "MANQUE  redémarrage depuis l'écran d'erreur"; ok=1; fi
+saved() {  # saved SORTE TEXTE-DU-DISQUE STOP FSCK
+    L=$OUT/console-disque-$1.log
+    check "$L" "Disque : $2"
+    check "$L" "Blocs changes sauvegardes : [1-9]"
+    check "$L" "Partie reprise"
+    check "$L" "Blocs changes : [1-9]"
+    if [ "$3" -eq 0 ]; then echo "OK      $1 : la machine s'est éteinte (QEMU arrêté seul)"
+    else echo "MANQUE  $1 : extinction, QEMU tournait encore"; ok=1; fi
+    if [ "$4" -eq 0 ]; then echo "OK      $1 : fsck_msdos ne trouve rien à corriger"
+    else echo "MANQUE  $1 : fsck_msdos (voir $OUT/fsck-disque-$1.log)"; ok=1; fi
+}
+saved sata "SATA, port 0" "$sata_stop" "$sata_fsck"
+saved nvme "NVMe" "$nvme_stop" "$nvme_fsck"
+saved usb "cle USB" "$usb_stop" "$usb_fsck"
 exit $ok

@@ -17,6 +17,9 @@
 %include "kernel/devices.asm"
 %include "kernel/keyboard.asm"
 %include "kernel/usb.asm"
+%include "kernel/disk.asm"
+%include "kernel/msc.asm"
+%include "kernel/fat.asm"
 %include "kernel/pci.asm"
 
 ; Cœur du jeu (indépendant de la plateforme)

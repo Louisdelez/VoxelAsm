@@ -31,7 +31,8 @@ system_takeover:
         sub     rsp, 56
         ; 1. De quoi jouer : un contrôleur PS/2 ou un contrôleur USB xHCI (et sa mémoire)
         call    ps2_detect
-        call    usb_prepare
+        call    usb_prepare                     ; (contrôleurs USB et de disques, réserve de mémoire DMA)
+        call    disks_prepare                   ; (tampons des disques, marque du volume de démarrage)
         lea     rcx, [msg_sys_no_keyboard]
         cmp     byte [ps2_ok], 0
         jne     .keyboard
@@ -125,6 +126,7 @@ system_takeover:
         call    console_print
 .usb:
         call    usb_init
+        call    disks_init                      ; SATA, NVMe ; volume de démarrage (clés USB : usb_init)
 %ifdef TEST_PANNE
         ud2                                     ; essai de l'écran d'erreur (make qemu-test-systeme)
 %endif

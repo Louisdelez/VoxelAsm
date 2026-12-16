@@ -1,8 +1,11 @@
-; pci.asm — bus PCI : espace de configuration et recherche des contrôleurs USB xHCI.
+; pci.asm — bus PCI : espace de configuration et recherche des contrôleurs USB xHCI, SATA (AHCI) et NVMe.
 ;
 ;   eax = pci_read(ecx = adresse, edx = registre)       adresse : bus << 16 | appareil << 11 | fonction << 8
 ;   pci_write(ecx = adresse, edx = registre, r8d = valeur)
-;   pci_scan()            parcourt les 256 bus ; remplit xhci_ctrls (adresse PCI, identifiant, registres) et xhci_count
+;   pci_scan()            parcourt les 256 bus ; remplit xhci_ctrls (adresse PCI, identifiant, registres) et xhci_count,
+;                         disk_ctrls (contrôleurs SATA AHCI et NVMe) et disk_ctrl_count
+;   rax = pci_bar(ecx = adresse, edx = registre)        adresse des registres d'un BAR en mémoire (0 : aucun)
+;   pci_enable(ecx = adresse)                           mémoire et maître du bus permis, sans INTx
 ;
 ; Accès par les ports 0xCF8/0xCFC (« mécanisme 1 ») : présent sur tous les PC x86, suffisant pour les registres
 ; standards (les 256 premiers octets). L'accès PCI Express par la mémoire (table ACPI MCFG) viendra s'il faut
@@ -11,6 +14,8 @@
 %define PCI_ADDRESS     0xCF8
 %define PCI_DATA        0xCFC
 %define PCI_XHCI_CLASS  0x0C0330        ; série (0C), USB (03), xHCI (30)
+%define PCI_AHCI_CLASS  0x010601        ; stockage (01), SATA (06), AHCI (01)
+%define PCI_NVME_CLASS  0x010802        ; stockage (01), mémoire non volatile (08), NVMe (02)
 
 %ifdef PART_CODE
 
@@ -44,6 +49,7 @@ pci_scan:
         push    r12
         sub     rsp, 40
         mov     dword [xhci_count], 0
+        mov     dword [disk_ctrl_count], 0
         xor     esi, esi                        ; bus × 32 + appareil
 .device:
         mov     edi, esi
@@ -64,38 +70,55 @@ pci_scan:
         call    pci_read
         shr     eax, 8
         cmp     eax, PCI_XHCI_CLASS
-        jne     .next_function
+        je      .xhci
+        cmp     eax, PCI_AHCI_CLASS
+        je      .ahci
+        cmp     eax, PCI_NVME_CLASS
+        je      .nvme
+        jmp     .next_function
+.xhci:
         mov     eax, [xhci_count]
         cmp     eax, XHCI_MAX
         jae     .next_function
-        imul    eax, eax, XC_SIZE
-        lea     r9, [xhci_ctrls]
-        add     r9, rax
         mov     ecx, ebx
         mov     edx, 0x10                       ; BAR 0 : registres du contrôleur
-        call    pci_read
-        test    al, 1
-        jnz     .next_function                  ; (ports d'entrée-sortie : pas un xHCI)
-        mov     r10d, eax
-        xor     r11d, r11d
-        and     al, 6
-        cmp     al, 4
-        jne     .bar32
-        mov     ecx, ebx                        ; adresse sur 64 bits
-        mov     edx, 0x14
-        call    pci_read
-        mov     r11d, eax
-.bar32:
-        and     r10d, -16
-        shl     r11, 32
-        or      r10, r11
-        test    r10, r10
-        jz      .next_function                  ; (pas d'adresse attribuée par le firmware)
-        mov     [r9 + XC_BASE], r10
+        call    pci_bar
+        test    rax, rax
+        jz      .next_function
+        mov     ecx, [xhci_count]
+        imul    ecx, ecx, XC_SIZE
+        lea     r9, [xhci_ctrls]
+        add     r9, rcx
+        mov     [r9 + XC_BASE], rax
         mov     [r9 + XC_PCI], ebx
         mov     eax, [rsp + 32]
         mov     [r9 + XC_ID], eax
         inc     dword [xhci_count]
+        jmp     .next_function
+.ahci:
+        mov     edx, 0x24                       ; BAR 5 : registres AHCI (ABAR)
+        mov     r8d, DISK_AHCI
+        jmp     .disk
+.nvme:
+        mov     edx, 0x10                       ; BAR 0
+        mov     r8d, DISK_NVME
+.disk:
+        cmp     dword [disk_ctrl_count], DISK_CTRL_MAX
+        jae     .next_function
+        mov     [rsp + 36], r8d
+        mov     ecx, ebx
+        call    pci_bar
+        test    rax, rax
+        jz      .next_function
+        mov     ecx, [disk_ctrl_count]
+        shl     ecx, 4
+        lea     r9, [disk_ctrls]
+        add     r9, rcx
+        mov     [r9 + DC_BASE], rax
+        mov     [r9 + DC_PCI], ebx
+        mov     eax, [rsp + 36]
+        mov     [r9 + DC_KIND], eax
+        inc     dword [disk_ctrl_count]
 .next_function:
         test    r12d, r12d
         jnz     .more
@@ -122,5 +145,53 @@ pci_scan:
         test    r12d, r12d
         jz      .next_device
         jmp     .more
+
+; rax = pci_bar(ecx = adresse PCI, edx = registre du BAR) : adresse des registres en mémoire (32 ou 64 bits),
+; 0 si ce sont des ports d'entrée-sortie ou si le firmware n'a rien attribué
+pci_bar:
+        push    rbx
+        push    rsi
+        push    rdi
+        sub     rsp, 32
+        mov     ebx, ecx
+        mov     esi, edx
+        call    pci_read
+        xor     edi, edi
+        test    al, 1
+        jnz     .none
+        mov     edi, eax
+        and     edi, -16
+        and     al, 6
+        cmp     al, 4
+        jne     .done
+        mov     ecx, ebx                        ; adresse sur 64 bits : moitié haute au registre suivant
+        lea     edx, [rsi + 4]
+        call    pci_read
+        shl     rax, 32
+        or      rdi, rax
+.done:
+.none:
+        mov     rax, rdi
+        add     rsp, 32
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; pci_enable(ecx = adresse PCI) : mémoire et maître du bus permis, interruptions INTx coupées
+pci_enable:
+        push    rbx
+        sub     rsp, 32
+        mov     ebx, ecx
+        mov     edx, 4
+        call    pci_read
+        or      eax, 0x406
+        mov     r8d, eax
+        mov     ecx, ebx
+        mov     edx, 4
+        call    pci_write
+        add     rsp, 32
+        pop     rbx
+        ret
 
 %endif
