@@ -108,6 +108,8 @@ input_poll:
         xor     eax, eax                        ; valeurs propres à cette image remises à zéro
         mov     [rbx + IN_PRESSED], rax
         mov     [rbx + IN_PRESSED + 8], rax
+        mov     [rbx + IN_STROKES], rax
+        mov     [rbx + IN_STROKES + 8], rax
         mov     word [rbx + IN_CHAR], ax
         mov     byte [rbx + IN_CLICKS], al
         mov     [rbx + IN_MOUSE_DX], rax        ; DX et DY
@@ -138,6 +140,7 @@ input_poll:
         cmp     eax, -1
         je      .read
         mov     esi, eax
+        inc     byte [rbx + IN_STROKES + rsi]
         cmp     byte [rbx + IN_DOWN + rsi], 0
         jne     .repeat
         mov     byte [rbx + IN_DOWN + rsi], 1

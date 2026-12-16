@@ -32,17 +32,18 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 11)
+Pour installer le jeu sur un disque, seul ou à côté d'un autre système : [INSTALLATION.md](INSTALLATION.md).
 
-Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
+## Ce que fait la version actuelle (phase 12)
+
+Messages de démarrage (écran, souris, sauvegarde), puis l'écran titre, avec le monde derrière le menu, et un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
 au démarrage et dans les infos F3) : îles et continents, collines,
 montagnes enneigées, déserts, forêts, plages, grottes et minerais. Tout est dessiné par le processeur avec des
 textures que le jeu dessine lui-même au démarrage, en se servant de tous les cœurs du processeur
 (16 au plus ; le nombre est affiché au démarrage). Une nouvelle partie donne un nouveau monde ; une partie
-reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT` (et `BLOCS.DAT`, les blocs changés,
-qui seraient de toute façon ignorés dans un autre monde) sur la clé (ou dans `build/esp/` sur le
-banc d'essai). On s'y promène à pied (on saute pour monter d'un bloc, on nage dans l'eau) ou en vol ;
+reprise retrouve le sien ; « Nouveau monde », à l'écran titre, en tire un autre (après confirmation : l'ancien
+et ses blocs changés sont effacés). On s'y promène à pied (on saute pour monter d'un bloc, on nage dans l'eau) ou en vol ;
 les blocs arrêtent le joueur dans les deux modes. On casse le bloc visé (entouré d'un contour, à 5 blocs au
 plus) et on en pose d'autres, choisis dans la barre en bas de l'écran ; ces changements sont gardés et
 sauvegardés avec la partie. Le jour et la nuit
@@ -68,8 +69,11 @@ sont ombrés, et des torches (case 9 de la barre) éclairent la nuit et les sout
 Le firmware UEFI ne signale pas quand une touche est relâchée : une touche compte comme tenue tant que
 le clavier répète la frappe, d'où un léger temps d'arrêt au relâchement.
 
-**Échap** ouvre le menu pause : **E** éteint la machine, **R** redémarre, **F** revient au firmware,
-Entrée ou Échap reprend. En quittant, la partie est sauvegardée sur la clé dans `VOXELASM/PARTIE.DAT`
+**Menus** : flèches (ou ZQSD) pour choisir, Entrée (ou Espace, ou clic gauche) pour valider, Échap pour
+revenir. L'écran titre propose Jouer, Nouveau monde, Réglages, Éteindre la machine, Redémarrer et Revenir au
+firmware. En jeu, **Échap** ouvre la pause : Reprendre, Réglages, Écran titre, puis les mêmes choix pour
+quitter. Les réglages (distance de vue, sensibilité de la souris, souris inversée, infos à l'écran) se changent
+avec gauche/droite ou Entrée et sont gardés dans la sauvegarde. En quittant (ou en revenant au titre), la partie est sauvegardée sur la clé dans `VOXELASM/PARTIE.DAT`
 (joueur, heure, réglages) et `VOXELASM/BLOCS.DAT` (blocs changés), et reprise au démarrage suivant. Elle l'est
 aussi automatiquement toutes les 2 minutes (« Partie sauvegardee » en haut à droite) : éteindre la machine
 d'un coup ne fait perdre que les dernières minutes.

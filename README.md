@@ -12,6 +12,8 @@ make qemu-deps && make qemu   # (optionnel) démarre le jeu dans QEMU avec un vr
 ```
 
 Projet autonome : tout vit dans ce dossier, rien n'est installé dans le système.
+Démarrer sur une vraie machine : [docs/DEMARRAGE.md](docs/DEMARRAGE.md) (clé USB, commandes) ;
+installer sur un disque, seul ou en double démarrage : [docs/INSTALLATION.md](docs/INSTALLATION.md).
 Feuille de route : [docs/PLAN.md](docs/PLAN.md). Règles du projet : `CLAUDE.md`.
 
 ## Licence

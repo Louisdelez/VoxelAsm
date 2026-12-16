@@ -22,6 +22,7 @@
 %include "game/light.asm"
 %include "game/edits.asm"
 %include "game/game.asm"
+%include "game/menu.asm"
 %include "game/player.asm"
 %include "game/interact.asm"
 %include "game/ambiance.asm"

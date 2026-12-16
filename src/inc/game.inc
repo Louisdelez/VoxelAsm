@@ -41,7 +41,11 @@
 %define IN_CLICKS       (IN_CHAR + 4)   ; u8  boutons enfoncés pendant cette image
 %define IN_MOUSE_DX     (IN_CHAR + 8)   ; i32 déplacement depuis l'image précédente, en 1/8 mm
 %define IN_MOUSE_DY     (IN_CHAR + 12)  ; i32 (positif vers le bas)
-%define IN_SIZE         (IN_CHAR + 16)
+%define IN_STROKES      (IN_CHAR + 16)  ; u8[KEY_COUNT] frappes reçues pendant l'image, répétitions comprises (menus)
+%define IN_SIZE         (IN_STROKES + KEY_COUNT)
+%if KEY_COUNT != 16
+  %error "game.inc : input_poll remet IN_PRESSED et IN_STROKES à zéro par 2 × 8 octets"
+%endif
 %define MOUSE_LEFT      1
 %define MOUSE_RIGHT     2
 
@@ -58,6 +62,19 @@
 %define GAME_SHUTDOWN   2               ; éteindre la machine
 %define GAME_REBOOT     3               ; redémarrer
 %define GAME_SAVE       4               ; sauvegarder (automatiquement), puis continuer
+
+; Menus (menu.asm) ; le jeu démarre sur START_MENU (les essais construits avec -DSTART_MENU=0 démarrent en jeu).
+%define MENU_NONE       0               ; on joue
+%define MENU_TITLE      1
+%define MENU_PAUSE      2
+%define MENU_SETTINGS   3
+%define MENU_CONFIRM    4               ; nouveau monde ?
+%ifndef START_MENU
+  %define START_MENU    MENU_TITLE
+%endif
+%define SENS_MIN        1               ; sensibilité de la souris (× SENS_UNIT radian par 1/8 mm)
+%define SENS_MAX        10
+%define SENS_DEFAULT    5
 
 ; Plusieurs cœurs : la plateforme en utilise au plus MAX_CORES (parallel_run, platform_cores).
 %define MAX_CORES       16

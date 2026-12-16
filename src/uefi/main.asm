@@ -357,7 +357,7 @@ msg_generated:          WSTR `, genere en `
 msg_ms:                 WSTR ` ms\r\n`
 msg_edits:              WSTR `Blocs changes : `
 msg_edits_saved:        WSTR `Blocs changes sauvegardes : `
-msg_press_esc:          WSTR `Echap : pause (eteindre, redemarrer, quitter).\r\n`
+msg_press_esc:          WSTR `Menu : fleches et Entree. En jeu, Echap : pause.\r\n`
 msg_saved:              WSTR `Partie sauvegardee.\r\n`
 msg_save_failed:        WSTR `Partie non sauvegardee.\r\n`
 msg_shutdown:           WSTR `VoxelAsm : extinction.\r\n`

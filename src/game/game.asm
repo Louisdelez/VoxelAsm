@@ -37,7 +37,7 @@
 
 ; Sauvegarde : « VXAS », version, caméra, temps de l'animation.
 %define SAVE_MAGIC      'VXAS'
-%define SAVE_VERSION    3
+%define SAVE_VERSION    4               ; (la version 3, sans les réglages de la souris, se lit encore)
 %define SV_MAGIC        0               ; u32
 %define SV_VERSION      4               ; u32
 %define SV_FLOATS       8               ; 6 flottants : x, y, z, lacet, tangage, temps
@@ -47,7 +47,10 @@
 %define SV_FLY          34              ; u8 1 = en vol, 0 = à pied (les sauvegardes d'avant : à pied)
 %define SV_SLOT         35              ; u8 case choisie dans la barre d'objets (0 à 8)
 %define SV_SEED         36              ; u32 graine du monde
-%define SV_SIZE         40
+%define SV3_SIZE        40              ; (fin de la version 3)
+%define SV_SENS         40              ; u8 sensibilité de la souris (SENS_MIN … SENS_MAX)
+%define SV_INVERT       41              ; u8 1 = souris inversée (haut/bas)
+%define SV_SIZE         48
 
 %ifdef PART_CODE                                ; macros : définies une seule fois
 
@@ -133,7 +136,10 @@ game_init:
         mov     [cam_pitch], eax
         mov     dword [game_time], 0
         mov     byte [show_debug], 1
-        mov     byte [paused], 0
+        mov     byte [menu], START_MENU
+        mov     byte [title_mode], START_MENU == MENU_TITLE
+        mov     dword [mouse_level], SENS_DEFAULT
+        mov     byte [mouse_invert], 0
         mov     byte [resumed], 0
         mov     byte [pl_fly], 0
         mov     dword [hotbar_slot], 0
@@ -175,16 +181,25 @@ game_save:
         mov     [rdx + SV_FLY], al
         mov     al, [hotbar_slot]
         mov     [rdx + SV_SLOT], al
+        mov     al, [mouse_level]
+        mov     [rdx + SV_SENS], al
+        mov     al, [mouse_invert]
+        mov     [rdx + SV_INVERT], al
         mov     eax, SV_SIZE
         ret
 
 game_load:
-        cmp     edx, SV_SIZE
-        jne     .reject
         cmp     dword [rcx + SV_MAGIC], SAVE_MAGIC
         jne     .reject
+        mov     eax, SV_SIZE
         cmp     dword [rcx + SV_VERSION], SAVE_VERSION
-        jne     .reject                         ; ancienne version : nouvelle partie
+        je      .size
+        mov     eax, SV3_SIZE
+        cmp     dword [rcx + SV_VERSION], 3
+        jne     .reject                         ; version plus ancienne : nouvelle partie
+.size:
+        cmp     edx, eax
+        jne     .reject
         xor     edx, edx                        ; valeurs non finies ou absurdes : refusées
 .check:
         movss   xmm0, [rcx + SV_FLOATS + rdx*4]
@@ -229,6 +244,21 @@ game_load:
         mov     eax, VIEW_DEFAULT
 .view:
         mov     [view_distance], eax
+        mov     dword [mouse_level], SENS_DEFAULT
+        mov     byte [mouse_invert], 0
+        cmp     dword [rcx + SV_VERSION], 3
+        je      .mouse_done                     ; version 3 : réglages de la souris par défaut
+        movzx   eax, byte [rcx + SV_SENS]
+        cmp     eax, SENS_MIN
+        jb      .mouse_invert
+        cmp     eax, SENS_MAX
+        ja      .mouse_invert
+        mov     [mouse_level], eax
+.mouse_invert:
+        mov     al, [rcx + SV_INVERT]
+        and     al, 1
+        mov     [mouse_invert], al
+.mouse_done:
         mov     byte [resumed], 1
         mov     eax, 1
         ret
@@ -352,28 +382,20 @@ game_update:
         sub     rsp, 40
         mov     rbx, rcx                        ; INPUT
         mov     rsi, rdx                        ; FRAME
-        cmp     byte [paused], 0
-        jne     .pause_menu
+        mov     dword [rsp + 32], GAME_CONTINUE ; ce que la plateforme doit faire
+        cmp     byte [menu], MENU_NONE
+        je      .no_menu
+        mov     rcx, rbx                        ; menu ouvert : le monde est figé
+        mov     rdx, rsi
+        call    menu_update
+        mov     [rsp + 32], eax
+        jmp     .continue
+.no_menu:
         cmp     byte [rbx + IN_PRESSED + KEY_ESC], 0
         je      .playing
-        mov     byte [paused], 1
-        jmp     .continue
-.pause_menu:                                    ; en pause : le monde est figé
-        mov     al, [rbx + IN_PRESSED + KEY_ESC]
-        or      al, [rbx + IN_PRESSED + KEY_ENTER]
-        jz      .menu_keys
-        mov     byte [paused], 0
-.menu_keys:
-        movzx   edx, word [rbx + IN_CHAR]
-        mov     eax, GAME_SHUTDOWN
-        cmp     edx, 'e'
-        je      .return
-        mov     eax, GAME_REBOOT
-        cmp     edx, 'r'
-        je      .return
-        mov     eax, GAME_EXIT
-        cmp     edx, 'f'
-        je      .return
+        mov     ecx, MENU_PAUSE
+        xor     edx, edx
+        call    menu_open
         jmp     .continue
 
 .playing:
@@ -422,7 +444,9 @@ game_update:
         mulss   xmm0, [dt]
         addss   xmm0, [cam_yaw]
         cvtsi2ss xmm1, dword [rbx + IN_MOUSE_DX]
-        mulss   xmm1, [mouse_sens]
+        cvtsi2ss xmm2, dword [mouse_level]
+        mulss   xmm1, xmm2
+        mulss   xmm1, [mouse_unit]
         subss   xmm0, xmm1
         movss   [cam_yaw], xmm0
         AXIS    xmm0, KEY_UP, KEY_DOWN
@@ -430,7 +454,13 @@ game_update:
         mulss   xmm0, [dt]
         addss   xmm0, [cam_pitch]
         cvtsi2ss xmm1, dword [rbx + IN_MOUSE_DY]
-        mulss   xmm1, [mouse_sens]
+        cvtsi2ss xmm2, dword [mouse_level]
+        mulss   xmm1, xmm2
+        mulss   xmm1, [mouse_unit]
+        cmp     byte [mouse_invert], 0
+        je      .mouse_y
+        xorps   xmm1, [sign_bit]
+.mouse_y:
         subss   xmm0, xmm1
         FCLAMP  xmm0, [pitch_min], [pitch_max]
         movss   [cam_pitch], xmm0
@@ -446,17 +476,20 @@ game_update:
         cvttss2si edx, [cam_z]
         mov     r8d, LOAD_BUDGET_US
         call    world_update
-        mov     eax, [rsi + FR_DT_US]           ; message de sauvegarde, sauvegarde automatique
+        mov     eax, [rsi + FR_DT_US]           ; message de sauvegarde, sauvegarde automatique (en jeu)
         sub     [notice_left], eax
         jns     .notice_ok
         mov     dword [notice_left], 0
 .notice_ok:
+        cmp     byte [menu], MENU_NONE
+        jne     .result
         add     [autosave_us], eax
-        mov     eax, GAME_CONTINUE
         cmp     dword [autosave_us], AUTOSAVE_US
-        jb      .return
+        jb      .result
         mov     dword [autosave_us], 0
-        mov     eax, GAME_SAVE
+        mov     dword [rsp + 32], GAME_SAVE
+.result:
+        mov     eax, [rsp + 32]
 .return:
         add     rsp, 40
         pop     rsi
@@ -481,6 +514,10 @@ game_draw:
         ; world_draw place chaque tronçon relativement à la caméra (précision loin de l'origine).
         lea     rcx, [m_view]
         movss   xmm1, [cam_yaw]
+        cmp     byte [title_mode], 0
+        je      .yaw
+        addss   xmm1, [title_angle]             ; écran titre : la vue tourne lentement
+.yaw:
         xorps   xmm1, [sign_bit]
         call    mat4_rotation_y
         lea     rcx, [m_b]
@@ -507,6 +544,19 @@ game_draw:
         lea     rcx, [m_vp]
         lea     rdx, [cam_x]
         call    world_draw
+        cmp     byte [title_mode], 0
+        je      .hud
+        mov     edx, 34                         ; écran titre : nom du jeu, menu
+        lea     r8, [str_title]
+        mov     r9d, 5
+        call    hud_center
+        mov     edx, 90
+        lea     r8, [str_subtitle]
+        mov     r9d, 1
+        call    hud_center
+        call    menu_draw
+        jmp     .notice
+.hud:
         mov     rcx, r12                        ; contour du bloc visé, barre d'objets
         call    interact_draw
 
@@ -658,6 +708,7 @@ game_draw:
         call    hud_print
 
         ; Message de sauvegarde, en haut à droite
+.notice:
         cmp     dword [notice_left], 0
         je      .no_notice
         mov     r8, [notice_text]
@@ -675,23 +726,14 @@ game_draw:
         call    hud_print
 .no_notice:
 
-        ; Menu pause : scène assombrie, panneau au centre
-        cmp     byte [paused], 0
+        ; Menu en jeu (pause, réglages) : scène assombrie, panneau au centre
+        cmp     byte [menu], MENU_NONE
         je      .done
+        cmp     byte [title_mode], 0
+        jne     .done                           ; (écran titre : déjà dessiné)
         mov     rcx, r12
         call    draw_dim
-        RECT    150, 96, 340, 156, PANEL_BORDER
-        RECT    152, 98, 336, 152, PANEL
-        mov     ecx, 290
-        mov     edx, 110
-        lea     r8, [str_pause]
-        mov     r9d, 2
-        call    hud_print
-        mov     ecx, 172
-        mov     edx, 146
-        lea     r8, [str_pause_menu]
-        mov     r9d, 1
-        call    hud_print
+        call    menu_draw
 .done:
         add     rsp, 48
         pop     r15
@@ -796,7 +838,7 @@ proj_f:                 dd 1.4281480            ; 1 / tan(35°) : champ vertical
 aspect:                 dd 1.7777778            ; 640 / 360
 micro:                  dd 0.000001
 turn_speed:             dd 1.8                  ; radians par seconde
-mouse_sens:             dd 0.004                ; radians par 1/8 mm
+mouse_unit:             dd 0.0008               ; radians par 1/8 mm, par niveau de sensibilité (5 : 0,004)
 pitch_min:              dd -1.5
 pitch_max:              dd 1.5
 save_min:               dd -100000.0
@@ -804,7 +846,6 @@ save_max:               dd 100000.0
 
 world_seed:             dd 0                    ; graine du monde
 show_debug:             db 0
-paused:                 db 0
 resumed:                db 0                    ; 1 = partie reprise depuis une sauvegarde
 
 str_title:              db "VoxelAsm", 0
@@ -851,11 +892,5 @@ str_mode:               db 10, "Joueur : ", 0
 str_walking:            db "a pied (V : voler)", 0
 str_swimming:           db "dans l'eau (V : voler)", 0
 str_flying:             db "en vol (V : marcher)", 0
-str_pause:              db "Pause", 0
-str_pause_menu:         db "Entree ou Echap : reprendre", 10
-                        db "E : eteindre la machine", 10
-                        db "R : redemarrer", 10
-                        db "F : revenir au firmware", 10, 10
-                        db "La partie est sauvegardee en quittant.", 0
 hud_buffer:             times 1024 db 0       ; (infos F3 : environ 450 caractères)
 %endif

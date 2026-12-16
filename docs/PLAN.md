@@ -180,11 +180,21 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   jeu, signalée en haut à droite (contre une coupure de courant).
 - Test QEMU : 2 blocs changés avant le redémarrage, retrouvés à la reprise (« Blocs changes : 2 »).
 
-### Phase 12 — Système complet ⬜
-- Écran de démarrage, menu (jouer, réglages, éteindre).
-- Installation sur un SSD comme système de démarrage, seul ou en double démarrage.
-- Guide : désactiver Secure Boot, autoriser le démarrage externe sur Mac (puce T2).
-- Option : quitter les services de démarrage (`ExitBootServices`) pour prendre toute la machine.
+### Phase 12 — Système complet ✅
+- ✅ Écran titre (`menu.asm`) : le monde se charge derrière le nom du jeu et la vue tourne lentement ; menu
+  jouer, nouveau monde (avec confirmation : l'ancien et ses blocs changés sont effacés), réglages, éteindre,
+  redémarrer, revenir au firmware.
+- ✅ Menu pause : reprendre, réglages, écran titre (la partie est sauvegardée), éteindre, redémarrer, firmware.
+- ✅ Réglages : distance de vue, sensibilité de la souris (1 à 10), souris inversée, infos à l'écran ; gardés dans
+  la sauvegarde (version 4 de `PARTIE.DAT` ; la version 3 se lit encore).
+- ✅ Menus au clavier (flèches ou ZQSD, Entrée, Échap) et au clic ; chaque frappe compte, répétitions comprises
+  (`IN_STROKES`), même quand une touche est vue comme tenue.
+- ✅ Guide d'installation sur un disque, seul ou en double démarrage (Linux, Windows, Mac), Secure Boot,
+  puce T2, désinstallation : [INSTALLATION.md](INSTALLATION.md).
+- ❌ `ExitBootServices` (prendre toute la machine) : écarté, voir la fin d'INSTALLATION.md (il faudrait écrire
+  des pilotes USB, disque et FAT pour chaque matériel, sans rien gagner pour le jeu).
+- Test QEMU : écran titre, pause, réglages, redémarrage, reprise, nouveau monde et extinction par les menus ;
+  le nombre de blocs changés sauvegardés est retrouvé au redémarrage (le monde est tiré au hasard).
 
 ## Risques connus
 
