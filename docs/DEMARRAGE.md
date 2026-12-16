@@ -67,8 +67,9 @@ sont ombrés, et des torches (case 9 de la barre) éclairent la nuit et les sout
 | + (ou =), − | distance de vue : de 2 à 12 tronçons de 16 blocs (6 au départ ; gardée dans la sauvegarde) |
 | F3 | afficher ou masquer les infos (images/s, triangles, position) |
 
-Le firmware UEFI ne signale pas quand une touche est relâchée : une touche compte comme tenue tant que
-le clavier répète la frappe, d'où un léger temps d'arrêt au relâchement.
+En mode firmware, l'UEFI ne signale pas quand une touche est relâchée : une touche compte comme tenue tant
+que le clavier répète la frappe, d'où un léger temps d'arrêt au relâchement. En mode système (plus bas), le jeu
+lit lui-même le clavier et l'arrêt est immédiat.
 
 **Menus** : flèches (ou ZQSD) pour choisir, Entrée (ou Espace, ou clic gauche) pour valider, Échap pour
 revenir. L'écran titre propose Jouer, Nouveau monde, Réglages, Éteindre la machine, Redémarrer et Revenir au
