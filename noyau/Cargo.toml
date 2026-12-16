@@ -13,3 +13,4 @@ bench = false
 [dependencies]
 appels = { path = "../appels" }
 demarrage = { path = "../demarrage" }
+services = { path = "../services" }

@@ -2,10 +2,11 @@
 
 Deux choses peuvent démarrer depuis une clé USB :
 
-- **le système** (dossier racine, en Rust, phase A) : `make` construit le chargeur `EFI/BOOT/BOOTX64.EFI` et le
-  noyau `VOXELASM/NOYAU.ELF` dans `build/esp/`, `make image` en fait `build/voxelasm.img`. Pour l'instant, il
-  démarre, quitte le firmware et affiche ce qu'il a trouvé (processeur, mémoire, écran, ACPI) : le monde viendra
-  avec les phases suivantes ;
+- **le système** (dossier racine, en Rust) : `make` construit le chargeur `EFI/BOOT/BOOTX64.EFI`, le noyau
+  `VOXELASM/NOYAU.ELF`, le moteur du monde `VOXELASM/MONDE.ELF` et les programmes d'essai dans `build/esp/`,
+  `make image` en fait `build/voxelasm.img`. Il démarre, quitte le firmware, prend la machine en main, lance les
+  programmes d'essai puis le monde : on y marche, on casse et on pose des blocs (ZQSD ou WASD selon le clavier,
+  souris, Échap pour l'aide). Rien n'est encore enregistré (phase F) ;
 - **la version 1**, le jeu complet en assembleur décrit dans la suite de ce guide : `make deps` (une fois) puis
   `make v1` construit `v1/build/esp/EFI/BOOT/BOOTX64.EFI`, et `make v1-image` donne `v1/build/voxelasm.img`.
   Dans ce guide, `make`, `make image`, `make qemu`… s'entendent alors `make v1`, `make v1-image`, `make v1-qemu`…,

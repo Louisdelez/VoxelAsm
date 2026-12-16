@@ -35,6 +35,11 @@ pub fn exception(c: &Cadre) -> ! {
     )
 }
 
+/// Panne du moteur du monde (sa panique, ou une erreur qu'il ne sait pas traiter).
+pub fn monde(message: &str) -> ! {
+    arreter(format_args!("Panne du monde"), format_args!("{message}"))
+}
+
 #[panic_handler]
 fn panique(info: &core::panic::PanicInfo) -> ! {
     arreter(format_args!("Panique du noyau"), format_args!("{info}"))

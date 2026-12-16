@@ -46,6 +46,11 @@ impl Surface {
         }
     }
 
+    /// Adresse de l'image (écritures combinées), pas en pixels et format, pour qui dessine lui-même.
+    pub fn brut(&self) -> (*mut u32, u32, FormatPixel) {
+        (self.base, self.pas, self.format)
+    }
+
     pub fn valeur(&self, c: Rvb) -> u32 {
         let (r, v, b) = (u32::from(c.0), u32::from(c.1), u32::from(c.2));
         match self.format {

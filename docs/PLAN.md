@@ -220,9 +220,31 @@ dans QEMU, et un essai sur au moins une vraie machine.
 
 ### Le monde
 
-#### Phase E — Moteur du monde en Rust ⬜
+#### Phase E — Moteur du monde en Rust ✅
 - Monde, génération, lumière, physique, rendu logiciel multicœur et SIMD, ciel, eau ; résolution réglable ;
   au moins aussi rapide que la v1.
+- Le moteur (`monde/`) est compilé à part, pour une cible dont `core` utilise SSE (`x86_64-unknown-linux-musl`,
+  rien de Linux n'est utilisé), en ELF statique placé à −1 Gio. Le chargeur UEFI le lit avec le noyau (il ne
+  dépend donc d'aucun pilote de disque) ; le noyau le projette avec ses droits, pages protégées selon les
+  segments, et le lance dans une tâche dont les registres SSE sont sauvés. Contrat dans `services/` : journal,
+  panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran.
+- Repris de la v1, mêmes formules (même monde pour une même graine) : colonnes de 16 × 64 × 16 blocs dans une
+  fenêtre de 32 × 32 autour du joueur, relief, biomes, eau, grottes, minerais, arbres ; textures calculées au
+  démarrage ; lumière du ciel et des torches (propagation sur 3 × 3 colonnes), coins lissés et ombrés ; maillage
+  glouton ; tramage avec profondeur, perspective juste, brouillard, eau transparente, ciel en dégradé, soleil et
+  lune, jour et nuit ; joueur (marche, saut, nage, vol, collisions), visée, casser et poser ; barre de blocs,
+  réticule, contour du bloc visé, informations (F3), aide (Échap).
+- Une tâche par cœur (équipe) : génération et maillage des colonnes, bandes de l'image, copie à l'écran.
+  Résolution réglable (F5, F6) : 240 lignes à celle de l'écran, la largeur suit la forme de l'écran.
+- Vitesse (QEMU, hvf, 4 cœurs, distance 6) : 58 images/s (plafond de 60) en 576 × 360, dessin 8 ms ; encore
+  58 images/s en 1280 × 800 (pleine résolution), dessin 13 ms. La v1 : 59 images/s en 640 × 360.
+- SIMD : SSE2 (calcul flottant et ce que le compilateur vectorise) ; AVX2 attendra que le noyau sauve l'état
+  étendu (`xsave`).
+- `make monde-test` : la logique vérifiée sur le Mac (calcul, bruit, génération, maillage et lumière, joueur,
+  une image entière). `make qemu-test` : 131/131 avec hvf, TCG et un seul cœur (15 vérifications nouvelles :
+  monde chargé, généré et dessiné sur q35, pc et 6 Gio ; bloc posé puis cassé à la souris USB, cassé au clavier
+  PS/2). Sur un seul cœur : encore 58 images/s, dessin 13 ms. Vraie machine : à faire.
+- Reporté : enregistrement du monde (phase F), réglages et écran titre, eau qui coule.
 
 #### Phase F — Magasin du monde ⬜
 - Partition à nous, format transactionnel, sommes de contrôle, instantanés, enregistrement continu (plus de

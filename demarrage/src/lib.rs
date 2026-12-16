@@ -7,7 +7,7 @@
 #![no_std]
 
 /// Marque en tête de [`InfosDemarrage`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-C1");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-E1");
 
 /// Adresse virtuelle où le noyau est placé (les 2 derniers Gio de l'espace d'adressage).
 pub const NOYAU_VIRTUEL: u64 = 0xFFFF_FFFF_8000_0000;
@@ -96,6 +96,10 @@ pub struct InfosDemarrage {
     /// Où le noyau a été copié en mémoire physique, et sa taille.
     pub noyau_physique: u64,
     pub noyau_taille: u64,
+    /// Le fichier `\VOXELASM\MONDE.ELF` (moteur du monde) lu par le chargeur, tel quel : adresse physique et
+    /// taille (0 s'il est absent). Lu par le firmware, il ne dépend d'aucun pilote de disque du noyau.
+    pub monde_physique: u64,
+    pub monde_taille: u64,
     /// Pile du noyau (adresses vues à l'identique).
     pub pile_base: u64,
     pub pile_taille: u64,

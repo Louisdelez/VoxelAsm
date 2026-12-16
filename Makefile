@@ -14,11 +14,12 @@ export CARGO_TARGET_DIR := $(CURDIR)/$(BUILD)/cargo
 CARGO_FLAGS := --offline --locked --release
 CHARGEUR  := $(CARGO_TARGET_DIR)/x86_64-unknown-uefi/release/chargeur.efi
 NOYAU     := $(CARGO_TARGET_DIR)/x86_64-unknown-none/release/noyau
+MONDE     := $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/monde
 
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test v1 v1-%
+.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test v1 v1-%
 
 all: systeme
 
@@ -35,14 +36,17 @@ qemu-deps:
 
 # Chargeur UEFI, noyau et programmes (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
 #   EFI/BOOT/BOOTX64.EFI  le chargeur        VOXELASM/NOYAU.ELF  le noyau
+#   VOXELASM/MONDE.ELF  le moteur du monde (compilé à part, avec SSE : cible x86_64-unknown-linux-musl, sans Linux)
 #   VOXELASM/PROGRAMMES/*.ELF  les programmes (Rust et C)
 systeme: | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
 	$(CARGO) build $(CARGO_FLAGS) -p noyau --target x86_64-unknown-none
+	$(CARGO) build $(CARGO_FLAGS) -p monde --target x86_64-unknown-linux-musl
 	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM
 	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
 	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
+	cp $(MONDE) $(ESP)/VOXELASM/MONDE.ELF
 	$(MAKE) --no-print-directory programmes
 
 # Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
@@ -93,8 +97,13 @@ qemu: image
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
 		-drive format=raw,file=$(IMAGE),snapshot=on
 
+# Logique du moteur du monde (génération, lumière, maillage, tramage, joueur), vérifiée sur le Mac.
+# MONDE_IMAGE=chemin.ppm : écrit aussi une image du monde dessinée par le moteur.
+monde-test:
+	VOXEL_IMAGE=$(MONDE_IMAGE) $(CARGO) test --offline --locked --release -p monde --lib --target x86_64-apple-darwin
+
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: systeme
+qemu-test: monde-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

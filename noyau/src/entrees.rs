@@ -7,7 +7,7 @@
 extern crate alloc;
 
 use alloc::collections::VecDeque;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::taches::Signal;
 use crate::verrou::Verrou;
@@ -41,6 +41,9 @@ impl Disposition {
 const TAILLE_FILE: usize = 512;
 
 static FILE: Verrou<VecDeque<Evenement>> = Verrou::new(VecDeque::new());
+/// Copie des entrées pour le moteur du monde, quand il tourne.
+static FILE_MONDE: Verrou<VecDeque<Evenement>> = Verrou::new(VecDeque::new());
+static MONDE: AtomicBool = AtomicBool::new(false);
 /// Avancé à chaque événement : une tâche peut l'attendre.
 pub static SIGNAL: Signal = Signal::new();
 static DISPOSITION: AtomicU8 = AtomicU8::new(0);
@@ -61,12 +64,15 @@ pub fn disposition() -> Disposition {
 }
 
 fn pousser(e: Evenement) {
-    let mut f = FILE.prendre();
-    if f.len() >= TAILLE_FILE {
-        f.pop_front();
+    for (file, oui) in [(&FILE, true), (&FILE_MONDE, MONDE.load(Ordering::Acquire))] {
+        if oui {
+            let mut f = file.prendre();
+            if f.len() >= TAILLE_FILE {
+                f.pop_front();
+            }
+            f.push_back(e);
+        }
     }
-    f.push_back(e);
-    drop(f);
     SIGNAL.signaler();
 }
 
@@ -77,6 +83,16 @@ pub fn en_attente() -> bool {
 /// Prochain événement, s'il y en a.
 pub fn lire() -> Option<Evenement> {
     FILE.prendre().pop_front()
+}
+
+/// Le moteur du monde reçoit désormais lui aussi les entrées.
+pub fn brancher_monde() {
+    MONDE.store(true, Ordering::Release);
+}
+
+/// Prochain événement pour le moteur du monde.
+pub fn lire_monde() -> Option<Evenement> {
+    FILE_MONDE.prendre().pop_front()
 }
 
 /// Une touche appuyée ou relâchée sur le clavier `source` (0 : PS/2, 1 et plus : USB).

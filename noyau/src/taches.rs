@@ -30,6 +30,8 @@ use crate::{apic, cpu, horloge, memoire};
 pub const FREQUENCE: u64 = 1000;
 const TRANCHE: u32 = 4;
 const PAGES_PILE: u64 = 16;
+/// Pile des tâches du monde : 256 Kio.
+const PAGES_PILE_MONDE: u64 = 64;
 
 const PRETE: u8 = 0;
 const EN_COURS: u8 = 1;
@@ -116,8 +118,8 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
 }
 
 /// Pile neuve préparée pour que le premier passage par [`changer`] « revienne » dans [`debut_tache`].
-fn pile_neuve(t: *mut Tache) -> (u64, u64) {
-    let (bas, haut) = memoire::nouvelle_pile(PAGES_PILE).expect("plus de mémoire pour une pile");
+fn pile_neuve(t: *mut Tache, pages: u64) -> (u64, u64) {
+    let (bas, haut) = memoire::nouvelle_pile(pages).expect("plus de mémoire pour une pile");
     let sommet = haut - 8; // aligné comme après un `call`
     let rsp = sommet - 7 * 8;
     unsafe {
@@ -128,7 +130,7 @@ fn pile_neuve(t: *mut Tache) -> (u64, u64) {
         *p.add(6) = (debut_tache as extern "sysv64" fn() -> !) as usize as u64;
         (*t).rsp = rsp;
     }
-    (bas, PAGES_PILE)
+    (bas, pages)
 }
 
 /// Fait du fil qui tourne sur le cœur `c` une tâche : sa tâche d'attente (`attente`), ou une tâche ordinaire,
@@ -144,7 +146,7 @@ pub fn adopter(c: &Coeur, nom: &'static str, attente: bool) {
         c.attente.store(t, Ordering::Release);
     } else {
         let a = nouvelle("attente", None, Some((|_| attendre(), 0)));
-        let pile = pile_neuve(a);
+        let pile = pile_neuve(a, PAGES_PILE);
         unsafe { (*a).pile = Some(pile) };
         c.attente.store(a, Ordering::Release);
     }
@@ -153,7 +155,7 @@ pub fn adopter(c: &Coeur, nom: &'static str, attente: bool) {
 /// Lance une tâche ; rend son numéro.
 pub fn lancer(nom: &'static str, f: fn(usize), arg: usize) -> u64 {
     let t = nouvelle(nom, None, Some((f, arg)));
-    let pile = pile_neuve(t);
+    let pile = pile_neuve(t, PAGES_PILE);
     unsafe { (*t).pile = Some(pile) };
     let id = unsafe { (*t).id };
     FILE.prendre().push_back(P(t));
@@ -165,7 +167,7 @@ pub fn lancer(nom: &'static str, f: fn(usize), arg: usize) -> u64 {
 pub fn lancer_fil(p: Arc<Processus>, espace: Arc<Espace>, entree: u64, pile: u64, args: [u64; 3]) -> u64 {
     let depart = Box::into_raw(Box::new((entree, pile, args)));
     let t = nouvelle("programme", None, Some((debut_fil, depart as usize)));
-    let pile_noyau = pile_neuve(t);
+    let pile_noyau = pile_neuve(t, PAGES_PILE);
     unsafe {
         (*t).pile = Some(pile_noyau);
         (*t).processus = Some(p);
@@ -175,6 +177,26 @@ pub fn lancer_fil(p: Arc<Processus>, espace: Arc<Espace>, entree: u64, pile: u64
     let id = unsafe { (*t).id };
     FILE.prendre().push_back(P(t));
     id
+}
+
+/// Lance une tâche du moteur du monde : comme une tâche du noyau, mais ses registres x87 et SSE sont sauvés à
+/// chaque changement (le moteur est compilé avec SSE), et sa pile est plus grande. Rend son numéro.
+pub fn lancer_monde(f: extern "sysv64" fn(usize), arg: usize) -> u64 {
+    let depart = Box::into_raw(Box::new((f, arg)));
+    let t = nouvelle("monde", None, Some((debut_monde, depart as usize)));
+    let pile = pile_neuve(t, PAGES_PILE_MONDE);
+    unsafe {
+        (*t).pile = Some(pile);
+        (*t).fpu = Box::into_raw(Fpu::neuf());
+    }
+    let id = unsafe { (*t).id };
+    FILE.prendre().push_back(P(t));
+    id
+}
+
+fn debut_monde(depart: usize) {
+    let (f, arg) = *unsafe { Box::from_raw(depart as *mut (extern "sysv64" fn(usize), usize)) };
+    f(arg);
 }
 
 fn debut_fil(depart: usize) {
@@ -214,8 +236,13 @@ pub fn ceder() {
 
 /// Dort au moins `ms` millisecondes.
 pub fn dormir_ms(ms: u64) {
+    dormir_ns(ms * 1_000_000);
+}
+
+/// Dort au moins `ns` nanosecondes (réveil au tic de la minuterie qui suit : 1 ms près).
+pub fn dormir_ns(ns: u64) {
     let t = courante();
-    t.reveil.store(horloge::ns() + ms * 1_000_000, Ordering::Relaxed);
+    t.reveil.store(horloge::ns() + ns, Ordering::Relaxed);
     ceder();
     t.reveil.store(0, Ordering::Relaxed);
 }

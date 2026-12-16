@@ -1,0 +1,20 @@
+[package]
+name = "monde"
+description = "Le moteur du monde : génération, lumière, rendu logiciel, joueur"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# La logique (bibliothèque) se vérifie sur le Mac : `make monde-test`.
+[lib]
+path = "src/lib.rs"
+bench = false
+
+[[bin]]
+name = "monde"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+services = { path = "../services" }

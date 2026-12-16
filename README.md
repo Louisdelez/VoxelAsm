@@ -16,10 +16,11 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | B | Noyau : mémoire, interruptions, tous les cœurs, ordonnanceur, ACPI, extinction | ✅ |
 | C | Pilotes : PCI Express, clavier et souris (PS/2, USB), disques (SATA, NVMe, USB), FAT32 | ✅ |
 | D | Processus et programmes : mode utilisateur, fils, signaux, canaux, droits ; bibliothèques Rust et C | ✅ |
-| E – H | Le monde : moteur, stockage, survie, le monde devient le bureau | ⬜ |
+| E | Moteur du monde en Rust : génération, lumière, rendu logiciel sur tous les cœurs, joueur | ✅ |
+| F – H | Le monde : stockage, survie, le monde devient le bureau | ⬜ |
 | I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
 
-![Le noyau Rust, phase D : des programmes en Rust et en C tournent isolés ; trois plantent, le système continue](docs/images/phase-d.png)
+![Phase E : le monde démarre sur la machine nue, dessiné par le moteur Rust sur tous les cœurs](docs/images/phase-e.png)
 
 ## Version 1 : le jeu en assembleur
 
@@ -84,10 +85,11 @@ On développe sur un Mac, avec les outils de Xcode ; le système, lui, tourne su
 
 ```
 make rust-deps                # installe Rust dans tools/rust (une seule fois, rien dans le système)
-make                          # construit le chargeur UEFI et le noyau (build/esp/)
+make                          # construit le chargeur UEFI, le noyau, le monde et les programmes (build/esp/)
 make image                    # crée build/voxelasm.img, à écrire sur une clé USB
 make qemu-deps && make qemu   # démarre l'image dans QEMU avec le firmware OVMF (QEMU compilé dans tools/)
-make qemu-test                # test automatique : démarrage (q35, pc, 6 Gio), écrans d'erreur
+make monde-test               # logique du moteur du monde, vérifiée sur le Mac
+make qemu-test                # test automatique : démarrage (q35, pc, 6 Gio), programmes, monde, écrans d'erreur
 make deps && make v1-run      # la version 1 (assembleur) dans son banc d'essai macOS
 ```
 
@@ -104,6 +106,8 @@ ancien, pas de Mac Apple Silicon.
 | `demarrage/` | le contrat entre le chargeur et le noyau |
 | `chargeur/` | chargeur UEFI (`BOOTX64.EFI`) : lit le noyau, prépare la mémoire, quitte le firmware |
 | `noyau/` | le noyau (`NOYAU.ELF`) : mémoire, cœurs, ordonnanceur, pilotes, FAT32, processus |
+| `services/` | le contrat entre le noyau et le moteur du monde (services du noyau, écran, entrées) |
+| `monde/` | le moteur du monde (`MONDE.ELF`) : génération, lumière, maillage, rendu logiciel, joueur, interface |
 | `appels/` | le contrat entre le noyau et les programmes (numéros des appels système, erreurs, signaux) |
 | `programmes/` | bibliothèque Rust (`voxel`), bibliothèque C (`libc`) et programmes d'essai |
 | `v1/` | la version 1 en assembleur : le jeu, son mode système, son banc d'essai macOS, ses tests |

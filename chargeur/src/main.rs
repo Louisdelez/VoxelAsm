@@ -135,7 +135,11 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
     let noyau = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\NOYAU.ELF"))? }
         .ok_or("noyau absent : \\VOXELASM\\NOYAU.ELF")?;
     let options = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\OPTIONS.TXT"))? };
+    let monde = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\MONDE.ELF"))? };
     ecrire!("Noyau lu : {} octets\n", noyau.len());
+    if let Some(m) = monde {
+        ecrire!("Monde lu : {} octets\n", m.len());
+    }
 
     let elf = unsafe { charger_elf(bs, noyau)? };
     ecrire!("Noyau copie a {:#x} ({} Kio), entree {:#x}\n", elf.physique, elf.taille / 1024, elf.entree);
@@ -220,6 +224,10 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
     infos.services_execution = unsafe { (*st).services_execution } as u64;
     infos.noyau_physique = elf.physique;
     infos.noyau_taille = elf.taille;
+    if let Some(m) = monde {
+        infos.monde_physique = m.as_ptr() as u64;
+        infos.monde_taille = m.len() as u64;
+    }
     infos.pile_base = pile;
     infos.pile_taille = PILE_PAGES * PAGE;
     infos.tables_pages = pml4;

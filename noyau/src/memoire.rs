@@ -279,6 +279,28 @@ pub fn projeter_neuf(v: u64, pages: u64) -> Option<()> {
     Some(())
 }
 
+/// Donne leurs droits à des pages déjà projetées par [`projeter_neuf`] (sur ce cœur : à faire avant que d'autres
+/// cœurs ne s'en servent).
+pub fn proteger(v: u64, pages: u64, ecriture: bool, execution: bool) {
+    let _t = TABLES.prendre();
+    for k in 0..pages {
+        let a = v + k * PAGE;
+        if let Some(e) = entree(a, 1, false) {
+            unsafe {
+                let mut x = *e & !(ECRITURE | NX);
+                if ecriture {
+                    x |= ECRITURE;
+                }
+                if !execution {
+                    x |= NX;
+                }
+                *e = x;
+            }
+            cpu::invalider_page(a);
+        }
+    }
+}
+
 /// Retire des pages de 4 Kio et rend leurs cadres. (Sur ce cœur seulement pour le cache des traductions :
 /// suffisant tant que ce ne sont que des piles de tâches terminées.)
 pub fn retirer(v: u64, pages: u64) {

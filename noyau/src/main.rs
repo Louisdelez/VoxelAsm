@@ -29,8 +29,10 @@ macro_rules! journal {
 macro_rules! afficher {
     ($($a:tt)*) => {{
         $crate::serie::ecrire(format_args!($($a)*));
-        if let Some(c) = $crate::ecran::CONSOLE.prendre().as_mut() {
-            let _ = core::fmt::Write::write_fmt(c, format_args!($($a)*));
+        if !$crate::monde::actif() {
+            if let Some(c) = $crate::ecran::CONSOLE.prendre().as_mut() {
+                let _ = core::fmt::Write::write_fmt(c, format_args!($($a)*));
+            }
         }
     }};
 }
@@ -49,6 +51,7 @@ mod ecran;
 mod horloge;
 mod interruptions;
 mod memoire;
+mod monde;
 mod msc;
 mod nvme;
 mod panne;
@@ -104,7 +107,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase D)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase E)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -248,13 +251,24 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     journal!("Taches : {} de calcul lancees\n", calculs);
     let y_etat = CONSOLE.prendre().as_ref().map_or(0, |c| c.y);
 
+    // Le moteur du monde prend l'écran, le clavier et la souris.
+    if !infos.option("sans-monde") {
+        monde::lancer(infos, demarrage.as_ref());
+    }
+
     // Cette tâche (le fil de démarrage) affiche l'état du système quatre fois par seconde.
     let mut bilan_ecrit = false;
     loop {
-        etat(&surface, marge, y_etat, echelle, calculs);
+        if !monde::actif() {
+            etat(&surface, marge, y_etat, echelle, calculs);
+        }
         if !bilan_ecrit && horloge::ms() > 3000 {
             bilan_ecrit = true;
             bilan(calculs);
+            if monde::actif() {
+                // Le monde a besoin des cœurs : le calcul de démonstration s'arrête.
+                ARRET_CALCUL.store(true, Ordering::Relaxed);
+            }
         }
         taches::dormir_ms(250);
     }
@@ -264,11 +278,12 @@ extern "sysv64" fn suite(infos: u64) -> ! {
 static PREMIERS: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
 static COEURS_VUS: [AtomicU64; 128] = [const { AtomicU64::new(0) }; 128];
 static SOMMEIL_MESURE: AtomicUsize = AtomicUsize::new(0);
+static ARRET_CALCUL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn calcul(i: usize) {
     let i = i % 128;
     let mut n: u64 = 3;
-    loop {
+    while !ARRET_CALCUL.load(Ordering::Relaxed) {
         if (3..).step_by(2).take_while(|d| d * d <= n).all(|d| n % d != 0) {
             PREMIERS[i].fetch_add(1, Ordering::Relaxed);
         }

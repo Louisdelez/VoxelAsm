@@ -13,11 +13,14 @@ PREFIX="$ROOT/tools/rust"
 RUST_VERSION=1.100.1
 MANIFEST_SHA256=5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273
 HOST=x86_64-apple-darwin
-# paquet:cible ; les cibles du système : le chargeur (UEFI) et le noyau (sans système).
+# paquet:cible ; les cibles du système : le chargeur (UEFI), le noyau (sans système, sans SSE) et le moteur du
+# monde (x86_64-unknown-linux-musl : sa bibliothèque core est compilée avec SSE2 ; le moteur n'utilise que core,
+# rien de Linux, et il est chargé par le noyau).
 COMPONENTS="rustc:$HOST cargo:$HOST rust-std:$HOST rust-std:x86_64-unknown-uefi rust-std:x86_64-unknown-none
-llvm-tools-preview:$HOST"
+rust-std:x86_64-unknown-linux-musl llvm-tools-preview:$HOST"
 
-if [ -x "$PREFIX/bin/cargo" ] && "$PREFIX/bin/rustc" --version | grep -q "^rustc $RUST_VERSION "; then
+if [ -x "$PREFIX/bin/cargo" ] && "$PREFIX/bin/rustc" --version | grep -q "^rustc $RUST_VERSION " \
+    && [ -d "$PREFIX/lib/rustlib/x86_64-unknown-linux-musl" ]; then
     echo "déjà présent : tools/rust ($("$PREFIX/bin/rustc" --version))"
     exit 0
 fi

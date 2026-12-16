@@ -18,9 +18,21 @@ name = "demarrage"
 version = "0.1.0"
 
 [[package]]
+name = "monde"
+version = "0.1.0"
+dependencies = [
+ "services",
+]
+
+[[package]]
 name = "noyau"
 version = "0.1.0"
 dependencies = [
  "appels",
  "demarrage",
+ "services",
 ]
+
+[[package]]
+name = "services"
+version = "0.1.0"

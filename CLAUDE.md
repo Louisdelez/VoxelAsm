@@ -19,7 +19,8 @@ référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git :
 - Tout ce dont le projet a besoin (sources, ressources, scripts, outils, sorties de build) vit dans ce dossier.
 - Outils autorisés : ceux déjà fournis par macOS/Xcode (`clang`, `ld`, `make`, `hdiutil`, `python3`…)
   et ceux que les scripts de `tools/` téléchargent et installent **dans** `tools/` :
-  `fetch-rust.sh` (Rust, version fixée, archives vérifiées), `fetch-qemu.sh` (QEMU + firmware OVMF),
+  `fetch-rust.sh` (Rust, version fixée, archives vérifiées ; bibliothèques des cibles UEFI, `none` et
+  `linux-musl`), `fetch-qemu.sh` (QEMU + firmware OVMF),
   `fetch-deps.sh` (NASM, pour la version 1). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
 - Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
@@ -41,13 +42,23 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 - Rust **1.100.1**, édition 2024, `#![no_std]`, sans bibliothèque extérieure. Espace de travail Cargo :
   - `demarrage/` — le contrat entre chargeur et noyau (`InfosDemarrage`, `#[repr(C)]`, marque `MAGIE` à changer
     quand la structure change) ;
-  - `chargeur/` — cible `x86_64-unknown-uefi` → `EFI/BOOT/BOOTX64.EFI` : lit `\VOXELASM\NOYAU.ELF` et
-    `\VOXELASM\OPTIONS.TXT`, prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
+  - `chargeur/` — cible `x86_64-unknown-uefi` → `EFI/BOOT/BOOTX64.EFI` : lit `\VOXELASM\NOYAU.ELF`,
+    `\VOXELASM\MONDE.ELF` et `\VOXELASM\OPTIONS.TXT`, prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
   - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
-    signaux, contexte donné aux gestionnaires de signaux.
+    signaux, contexte donné aux gestionnaires de signaux ;
+  - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
+    `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran), marque
+    `MAGIE` à changer quand elle change ;
+  - `monde/` — le moteur du monde → `VOXELASM/MONDE.ELF` : une bibliothèque (génération, lumière, maillage,
+    tramage, joueur : toute la logique, testée sur le Mac par `make monde-test`) et un exécutable (lien avec le
+    noyau, allocateur, `memcpy`…, équipe d'une tâche par cœur, boucle du jeu). Compilé pour la cible
+    `x86_64-unknown-linux-musl` (sa bibliothèque `core` utilise SSE ; rien de Linux n'est utilisé), lié par
+    `rust-lld` en ELF statique à `0xFFFFFFFFC0000000` (`monde/link.ld`, réglages dans `.cargo/config.toml`). Le
+    chargeur le lit, le noyau le projette (droits du noyau, pages protégées selon ses segments) et le lance dans
+    une tâche dont les registres SSE sont sauvés ; il prend alors l'écran, le clavier et la souris.
 - Programmes (`programmes/`, espace de travail Cargo à part, sorties dans `build/cargo-programmes`) : exécutables
   ELF statiques à `0x400000` (`programmes/programme.ld`), cible `x86_64-unknown-none` ; bibliothèque Rust
   `programmes/voxel`, bibliothèque C `programmes/libc` (compilée par le `clang` de Xcode,
@@ -59,8 +70,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 - Conventions d'appel : le chargeur suit celle de l'UEFI (`extern "efiapi"`) ; le noyau est appelé en
   `extern "sysv64"` avec `rdi` = `&InfosDemarrage`.
 - Le noyau est compilé **sans SSE ni AVX** (cible à calcul flottant logiciel : pas d'état SIMD à sauvegarder à
-  chaque interruption ; Rust refuse d'y activer SSE). Le code qui en a besoin (rendu du monde) sera compilé à part
-  pour une cible qui les permet (voir `docs/PLAN.md`, phase E).
+  chaque interruption ; Rust refuse d'y activer SSE). Le moteur du monde, qui en a besoin, est compilé à part
+  (`monde/`, voir plus haut) : `core` y est compilé avec SSE2, pas plus (AVX demanderait `xsave` au noyau).
 - Après `ExitBootServices`, plus aucun service de démarrage ; restent les services d'exécution
   (`InfosDemarrage::services_execution`). Les chaînes UTF-16 passées au firmware doivent être à une adresse paire :
   la macro `w!` les place dans un tableau de `u16` (l'EDK2 vérifie l'alignement et s'arrête net sinon).
@@ -68,13 +79,15 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   (utiliser `&raw mut`) ; état partagé derrière `verrou::Verrou`.
 - Journal du noyau sur le port série COM1 (lu par les tests) et à l'écran ; l'écran d'erreur (`noyau/src/panne.rs`)
   affiche exceptions et paniques au lieu de redémarrer.
-- Pas de GPU : le rendu sera **logiciel** (le processeur calcule chaque pixel) dans l'écran laissé par l'UEFI (GOP).
+- Pas de GPU : le rendu est **logiciel** (le processeur calcule chaque pixel, en bandes réparties sur tous les
+  cœurs) dans l'écran laissé par l'UEFI (GOP).
 
 ## Émulation avec un vrai firmware UEFI
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
 fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrateur, branchement à chaud ;
-ancienne machine pc avec PS/2 ; 6 Gio de mémoire), programmes d'essai (Rust et C : fils, fautes isolées, fichiers,
+ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; bloc posé et cassé à la
+souris USB et au clavier PS/2 ; option `sans-monde` pour ne pas le lancer), programmes d'essai (Rust et C : fils, fautes isolées, fichiers,
 canaux, mémoire partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton
 d'alimentation qui éteint la machine, fichiers écrits
 sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran d'erreur (options `test-…`
@@ -82,12 +95,14 @@ dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal.
 Le processeur est virtualisé par macOS (`-accel hvf`) quand le Mac le permet ; `ACCEL=tcg` force l'émulation
 (utile pour vérifier que rien ne dépend de la machine). La machine virtuelle a 4 cœurs (`SMP=1` pour un seul).
-Il n'y a pas (encore) de banc d'essai macOS pour le système Rust : QEMU est le banc d'essai. Un test sur vraie
-machine reste nécessaire à chaque étape importante.
+La logique du moteur du monde se vérifie sur le Mac (`make monde-test`, lancé aussi par `make qemu-test` ;
+`MONDE_IMAGE=build/essais/x.ppm` y ajoute une image dessinée par le moteur) ; pour le reste du système, QEMU est le
+banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape importante.
 
 ## Arborescence
 
-- `demarrage/`, `chargeur/`, `noyau/`, `appels/` — le système (voir plus haut) ; `Cargo.toml`, `Cargo.lock`, `.cargo/`
+- `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/` — le système (voir plus haut) ;
+  `Cargo.toml`, `Cargo.lock`, `.cargo/`
 - `programmes/` — bibliothèques Rust et C pour les programmes, programmes d'essai
 - `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
   propres (PE32+ écrit à la main, code indépendant de la position, convention Microsoft x64, contexte par cœur
@@ -103,6 +118,7 @@ machine reste nécessaire à chaque étape importante.
 - `make` — construit le chargeur, le noyau et les programmes, et `build/esp/`
 - `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
+- `make monde-test` — tests du moteur du monde sur le Mac
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
 - `make v1`, `make v1-run`, `make v1-image`, `make v1-qemu-test`, `make v1-qemu-test-systeme` — la version 1
   (`make deps` d'abord pour NASM) ; ses sorties vont dans `v1/build/`

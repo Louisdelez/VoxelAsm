@@ -137,6 +137,13 @@ attendre "$OUT/demarrage.log" "Programmes : [0-9]+ lances"
 monitor "sendkey q"
 monitor "sendkey shift-q"
 monitor "mouse_move 7 4"
+# Le monde : regarder vers le sol, choisir la pierre (3), la poser (clic droit) puis la casser (clic gauche).
+attendre "$OUT/demarrage.log" "Monde : [0-9]+ images/s"
+monitor "mouse_move 0 100"
+monitor "sendkey 3"; sleep 0.5
+monitor "mouse_button 2"; sleep 0.1; monitor "mouse_button 0"; sleep 0.5
+monitor "mouse_button 1"; sleep 0.1; monitor "mouse_button 0"
+attendre "$OUT/demarrage.log" "Monde : bloc .* : Pierre -> Air"
 monitor "device_add usb-storage,id=c2,bus=xhci.0,port=4.2,drive=cle2"
 attendre "$OUT/demarrage.log" "Volume CLEUSB : FAT32, disque [0-9]+ partition 1" 2
 monitor "device_del c2"
@@ -151,7 +158,11 @@ lancer demarrage-pc normal pc 256
 attendre "$OUT/demarrage-pc.log" "Bilan : calcul"
 monitor "sendkey q"
 monitor "mouse_move 7 4"
-sleep 1
+attendre "$OUT/demarrage-pc.log" "Monde : [0-9]+ images/s"
+monitor "mouse_move 0 100"
+sleep 0.5
+monitor "sendkey x"
+attendre "$OUT/demarrage-pc.log" "Monde : bloc .* -> Air"
 capture demarrage-pc
 monitor system_powerdown
 fin_seule demarrage-pc
@@ -160,6 +171,7 @@ fin_seule demarrage-pc
 lancer demarrage-6g normal q35 6144
 attendre "$OUT/demarrage-6g.log" "Bilan : calcul"
 attendre "$OUT/demarrage-6g.log" "Programmes : [0-9]+ lances"
+attendre "$OUT/demarrage-6g.log" "Monde : [0-9]+ images/s"
 capture demarrage-6g
 monitor system_powerdown
 fin_seule demarrage-6g
@@ -223,6 +235,15 @@ for j in demarrage demarrage-pc demarrage-6g; do
     verifier $j "Bouton d'alimentation : extinction" "$j : bouton d'alimentation reçu"
     verifier $j "QEMU arrete seul" "$j : machine éteinte (QEMU arrêté seul)"
 done
+for j in demarrage demarrage-pc demarrage-6g; do
+    verifier $j "Monde : MONDE.ELF charge \\([0-9]+ Kio\\), entree 0xffffffffc" "$j : moteur du monde chargé en haut de la mémoire"
+    verifier $j "Monde : graine 0x[0-9a-f]+, $SMP coeurs, ecran [0-9]+x[0-9]+" "$j : moteur du monde lancé sur les $SMP cœur(s)"
+    verifier $j "Monde : pret en [0-9]+ ms" "$j : monde généré et maillé autour du joueur"
+    verifier $j "Monde : [1-9][0-9]* images/s \\(dessin [0-9]+ ms, monde [0-9]+ ms\\), [0-9]+x[0-9]+, [1-9][0-9]* faces" "$j : images du monde dessinées"
+done
+verifier demarrage "Monde : bloc .* : Air -> Pierre" "q35 : bloc posé (touche 3, clic droit USB)"
+verifier demarrage "Monde : bloc .* : Pierre -> Air" "q35 : bloc cassé (clic gauche USB)"
+verifier demarrage-pc "Monde : bloc .* -> Air" "pc : bloc cassé (touche X, PS/2)"
 verifier demarrage "PCI : .* \\(PCI Express\\)" "q35 : configuration PCI Express (MCFG)"
 verifier demarrage "Disque [0-9]+ : NVMe 0, QEMU NVMe Ctrl" "q35 : disque NVMe"
 verifier demarrage "Disque [0-9]+ : SATA, port 0" "q35 : disque SATA (AHCI)"
