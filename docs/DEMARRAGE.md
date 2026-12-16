@@ -10,6 +10,7 @@ OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les
 Sur un Mac Intel, QEMU utilise la virtualisation du processeur (hvf) : le jeu tourne à sa vitesse réelle.
 Sans elle (`make qemu ACCEL=tcg`), le processeur est émulé et le rendu environ dix fois plus lent.
 La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
+`make qemu-test-systeme` essaie le **mode système** (le jeu quitte le firmware et pilote la machine, voir plus bas).
 
 ## Préparer une clé USB (méthode simple, sans effacer autre chose que la clé)
 
@@ -34,7 +35,7 @@ sur une clé avec un outil d'écriture d'images.
 
 Pour installer le jeu sur un disque, seul ou à côté d'un autre système : [INSTALLATION.md](INSTALLATION.md).
 
-## Ce que fait la version actuelle (phase 12)
+## Ce que fait la version actuelle (phase 13)
 
 Messages de démarrage (écran, souris, sauvegarde), puis l'écran titre, avec le monde derrière le menu, et un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -77,3 +78,8 @@ avec gauche/droite ou Entrée et sont gardés dans la sauvegarde. En quittant (o
 (joueur, heure, réglages) et `VOXELASM/BLOCS.DAT` (blocs changés), et reprise au démarrage suivant. Elle l'est
 aussi automatiquement toutes les 2 minutes (« Partie sauvegardee » en haut à droite) : éteindre la machine
 d'un coup ne fait perdre que les dernières minutes.
+
+**Mode système (à l'essai).** Avec un fichier `VOXELASM/SYSTEME` sur la clé, le jeu quitte les services du
+firmware et pilote lui-même la machine : ses propres tables du processeur, ses cœurs, le clavier PS/2. Les
+messages passent alors par le port série. Une erreur grave affiche un écran (exception, registres) au lieu de
+figer ; Entrée redémarre. Pas encore de souris, de clavier USB ni de sauvegarde dans ce mode (phases 14 et 15).

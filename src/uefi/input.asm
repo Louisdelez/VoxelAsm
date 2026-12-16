@@ -113,6 +113,12 @@ input_poll:
         mov     word [rbx + IN_CHAR], ax
         mov     byte [rbx + IN_CLICKS], al
         mov     [rbx + IN_MOUSE_DX], rax        ; DX et DY
+        cmp     byte [system_mode], 0
+        je      .firmware
+        mov     rcx, rbx                        ; mode système : clavier PS/2
+        call    ps2_poll
+        jmp     .return
+.firmware:
         call    input_mouse
         call    time_now_us
         mov     r12, rax
@@ -168,6 +174,7 @@ input_poll:
         cmp     esi, KEY_COUNT
         jb      .check
 
+.return:
         add     rsp, 40
         pop     r12
         pop     rdi

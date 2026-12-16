@@ -104,6 +104,15 @@ efi_main:
         lea     rcx, [msg_fs_yes]
 .fs_msg:
         call    console_print
+        ; Mode système demandé ? (fichier \VOXELASM\SYSTEME sur le volume de démarrage, phases 13 à 15)
+        lea     rcx, [path_system]
+        lea     rdx, [save_buffer]
+        mov     r8d, SAVE_MAX
+        call    file_load
+        test    rax, rax
+        sets    al
+        xor     al, 1
+        mov     [system_wanted], al
 
         ; --- Partie : nouvelle, ou reprise depuis la sauvegarde ---
         call    game_init
@@ -167,6 +176,10 @@ efi_main:
         mov     ecx, 1000000                    ; 1 s pour lire le texte
         mov     rax, [boot_services]
         call    [rax + BS_STALL]
+        cmp     byte [system_wanted], 0
+        je      .loop_start
+        call    system_takeover                 ; le jeu prend la machine (ou reste en mode firmware)
+.loop_start:
 
         call    time_now_us
         mov     r13, rax                        ; début de l'image précédente
@@ -231,8 +244,7 @@ efi_main:
         jae     .frame
         mov     ecx, FRAME_US
         sub     rcx, rax
-        mov     rax, [boot_services]
-        call    [rax + BS_STALL]
+        call    platform_wait_us
         jmp     .frame
 
         ; --- Fin : sauvegarde, puis action demandée par le jeu (eax) ---
@@ -267,12 +279,14 @@ efi_main:
         call    console_print
         mov     ecx, RESET_COLD
 .reset:
-        xor     edx, edx                        ; EFI_SUCCESS, sans données
-        xor     r8d, r8d
-        xor     r9d, r9d
-        mov     rax, [runtime_services]
-        call    [rax + RS_RESET_SYSTEM]         ; ne revient pas… sauf firmware défaillant
+        call    system_reset                    ; ne revient pas
 .exit:
+        cmp     byte [system_mode], 0
+        je      .to_firmware
+        lea     rcx, [msg_firmware_setup]       ; mode système : plus de firmware où revenir…
+        call    console_print
+        call    system_firmware                 ; … on redémarre sur ses réglages
+.to_firmware:
         call    mp_stop                         ; les autres cœurs exécutent le code de cette image : à arrêter
         lea     rcx, [msg_bye]
         call    console_print
@@ -339,6 +353,9 @@ save_buffer:            times SAVE_MAX db 0
 
 path_save:              WSTR `\\VOXELASM\\PARTIE.DAT`
 path_blocks:            WSTR `\\VOXELASM\\BLOCS.DAT`
+path_system:            WSTR `\\VOXELASM\\SYSTEME`
+msg_firmware_setup:     WSTR `Redemarrage vers les reglages du firmware.\r\n`
+system_wanted:          db 0
 msg_hello:              WSTR `VoxelAsm demarre sans systeme d'exploitation.\r\n`
 msg_screen:             WSTR `Ecran : `
 msg_times:              WSTR ` x `

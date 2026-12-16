@@ -17,6 +17,8 @@
 %define ST_CON_IN               48
 %define ST_CON_OUT              64
 %define ST_RUNTIME_SERVICES     88
+%define ST_NUMBER_OF_TABLES     104
+%define ST_CONFIGURATION_TABLE  112
 %define ST_BOOT_SERVICES        96
 %define ST_SIZE                 120
 
@@ -44,6 +46,7 @@
 ; --- EFI_BOOT_SERVICES ----------------------------------------------------------------------
 %define BS_ALLOCATE_PAGES       40
 %define BS_FREE_PAGES           48
+%define BS_GET_MEMORY_MAP       56
 %define BS_ALLOCATE_POOL        64
 %define BS_FREE_POOL            72
 %define BS_CREATE_EVENT         80
@@ -51,6 +54,7 @@
 %define BS_CHECK_EVENT          120
 %define BS_HANDLE_PROTOCOL      152
 %define BS_EXIT                 216
+%define BS_EXIT_BOOT_SERVICES   232
 %define BS_STALL                248
 %define BS_SET_WATCHDOG_TIMER   256
 %define BS_LOCATE_HANDLE_BUFFER 312
@@ -58,10 +62,13 @@
 %define BS_SIZE                 376
 ; AllocatePages : type d'allocation et type de mémoire
 %define ALLOCATE_ANY_PAGES      0
+%define ALLOCATE_MAX_ADDRESS    1
 %define EFI_LOADER_DATA         2
 
 ; --- EFI_RUNTIME_SERVICES -------------------------------------------------------------------
 %define RS_GET_TIME             24
+%define RS_GET_VARIABLE         72
+%define RS_SET_VARIABLE         88
 %define RS_RESET_SYSTEM         104
 %define RS_SIZE                 112
 %define RESET_COLD              0
@@ -139,6 +146,12 @@
 %define POINTER_GUID_VALUE      0x31878c87, 0x0b75, 0x11d5, 0x9a, 0x4f, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
 %define LOADED_IMAGE_GUID_VALUE 0x5b1b31a1, 0x9562, 0x11d2, 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
 %define SIMPLE_FS_GUID_VALUE    0x964e5b22, 0x6459, 0x11d2, 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b
+; Table de configuration (SystemTable) : GUID puis pointeur
+%define CT_TABLE                16
+%define CT_SIZE                 24
+%define ACPI20_GUID_VALUE       0x8868e871, 0xe4f1, 0x11d3, 0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81
+%define ACPI10_GUID_VALUE       0xeb9d2d30, 0x2d88, 0x11d3, 0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d
+%define GLOBAL_VARIABLE_GUID_VALUE 0x8be4df61, 0x93ca, 0x11d2, 0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c
 %define MP_SERVICES_GUID_VALUE  0x3fdda605, 0xa76e, 0x4f46, 0xad, 0x29, 0x12, 0xf4, 0x53, 0x1b, 0x3d, 0x08
 
 ; --- EFI_MP_SERVICES_PROTOCOL ---------------------------------------------------------------

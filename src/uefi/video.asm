@@ -14,6 +14,9 @@
 %ifdef PART_CODE
 
 platform_alloc:
+        xor     eax, eax
+        cmp     byte [system_mode], 0           ; mode système : tout est réservé avant (kernel.asm)
+        jne     .none
         push    rdi
         sub     rsp, 48                         ; 32 d'espace fantôme + adresse + nombre de pages
         add     rcx, 4095
@@ -39,6 +42,8 @@ platform_alloc:
 .return:
         add     rsp, 48
         pop     rdi
+        ret
+.none:
         ret
 
 video_init:

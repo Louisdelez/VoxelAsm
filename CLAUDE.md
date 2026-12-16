@@ -45,6 +45,9 @@ Aucun asset ni nom repris d'un jeu existant.
   fourni par l'UEFI (Graphics Output Protocol).
 - Services UEFI utilisés : GOP (écran), Simple Text Input (clavier), Simple File System (sauvegardes),
   AllocatePages (mémoire), Stall (temps), ResetSystem (éteindre), MP Services (plusieurs cœurs).
+- Mode système (`src/kernel/`, demandé par le fichier `\VOXELASM\SYSTEME`) : après `ExitBootServices`, plus
+  aucun service de démarrage ; restent les services d'exécution (ResetSystem, Get/SetVariable). Toute la mémoire
+  est réservée avant ; une fonction de plateforme qui appelle le firmware doit tester `system_mode`.
 
 ## Banc d'essai macOS
 
@@ -67,6 +70,7 @@ Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s
 ## Arborescence
 
 - `src/uefi/` — en-tête PE, point d'entrée `efi_main`, services UEFI (console, horloge, clavier, vidéo, mémoire)
+- `src/kernel/` — mode système : quitter le firmware, GDT/IDT/pages, écran d'erreur, cœurs (ACPI, APIC), PS/2, série
 - `src/game/` — cœur du jeu (monde, rendu logiciel, physique), sans dépendance à la plateforme
 - `src/inc/` — constantes et structures UEFI, macros communes (`.inc`)
 - `host/` — banc d'essai macOS (imitation de l'UEFI)
@@ -84,4 +88,5 @@ Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s
 - `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
+- `make qemu-test-systeme` — test du mode système (le jeu quitte le firmware) et de l'écran d'erreur, dans `build/qemu-systeme/`
 - `make clean` — supprime `build/`

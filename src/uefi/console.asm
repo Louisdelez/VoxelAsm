@@ -3,10 +3,13 @@
 ;   console_print(rcx = chaîne CHAR16 terminée par 0)
 ;   console_print_u32(ecx = nombre)        affiche en décimal
 ;   console_clear()
+; En mode système (kernel.asm), le texte part sur le port série et l'effacement ne fait rien.
 
 %ifdef PART_CODE
 
 console_print:
+        cmp     byte [system_mode], 0
+        jne     serial_print_wide
         sub     rsp, 40
         mov     rdx, rcx
         mov     rcx, [con_out]
@@ -15,10 +18,13 @@ console_print:
         ret
 
 console_clear:
+        cmp     byte [system_mode], 0
+        jne     .return
         sub     rsp, 40
         mov     rcx, [con_out]
         call    [rcx + CONOUT_CLEAR_SCREEN]
         add     rsp, 40
+.return:
         ret
 
 console_print_u32:

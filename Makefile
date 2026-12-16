@@ -13,7 +13,7 @@ GAME_SRCS := $(shell find src -name '*.asm' -o -name '*.inc')
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all run profile image clean deps qemu-deps qemu qemu-test
+.PHONY: all run profile image clean deps qemu-deps qemu qemu-test qemu-test-systeme
 
 all: $(EFI) $(ESP)/EFI/BOOT/BOOTX64.EFI $(HOST)
 
@@ -39,6 +39,14 @@ qemu: image
 # Test automatique dans QEMU (sans fenêtre) : captures dans build/qemu/.
 qemu-test: image
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
+
+# Mode système (le jeu pilote la machine) dans QEMU : jeu au clavier PS/2, extinction, écran d'erreur
+# (avec BOOTX64-panne.efi, qui provoque une exception exprès). Captures dans build/qemu-systeme/.
+qemu-test-systeme: $(EFI) $(BUILD)/BOOTX64-panne.efi
+	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test-systeme.sh
+
+$(BUILD)/BOOTX64-panne.efi: $(GAME_SRCS) | $(BUILD) $(NASM)
+	$(NASM) -f bin -I src/ -DTEST_PANNE -o $@ src/uefi/image.asm
 
 # Le jeu : image PE32+ construite par NASM en sortie brute.
 $(EFI): $(GAME_SRCS) | $(BUILD) $(NASM)

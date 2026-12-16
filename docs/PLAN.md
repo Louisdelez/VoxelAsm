@@ -224,24 +224,33 @@ processeur, la mémoire, le clavier, la souris, les disques, le son et le résea
   ou un test à part. Le banc d'essai macOS continue de servir au jeu (mode firmware) ; il ne peut pas imiter
   les pilotes. Un essai sur vraie machine à la fin de chaque phase.
 
-### Phase 13 — Prise de la machine (noyau) ⬜
+### Phase 13 — Prise de la machine (noyau) ✅ (vérifiée dans QEMU/OVMF ; vraie machine à faire)
 Le jeu tourne en mode système dans QEMU, au clavier PS/2, sans sauvegarde (les disques viennent en phase 15).
-- Avant de quitter le firmware : carte de la mémoire, écran, tables ACPI (RSDP), disque de démarrage (son
-  chemin PCI et sa partition), une page sous 1 Mio pour démarrer les cœurs ; décision du mode.
-- `ExitBootServices` (en reprenant la carte de la mémoire si elle a changé).
-- Processeur : nos tables GDT, IDT et TSS (piles à part pour les fautes graves) ; tables de pages à nous
-  (mémoire identique aux adresses physiques), écran en *write-combining* (copie de l'image bien plus rapide).
-- Écran d'erreur : toute exception affiche son nom, les registres et l'adresse fautive, au lieu de figer.
-- Mémoire : allocateur de pages physiques tiré de la carte de la mémoire (remplace `AllocatePages`).
-- Temps : `rdtsc` calibré avant de quitter le firmware ; minuterie de l'APIC local.
-- ACPI : MADT (les cœurs et leurs APIC), FADT, MCFG (accès PCI Express) ; tables seulement, sans interpréteur AML.
-- Plusieurs cœurs : démarrage par INIT-SIPI-SIPI (petit programme sous 1 Mio qui passe en mode 64 bits),
-  notre propre `parallel_run`.
-- Clavier PS/2 (contrôleur i8042, codes de touches) : de quoi jouer dans QEMU dès cette phase, et souvent le
-  clavier intégré des portables.
-- Éteindre et redémarrer : `ResetSystem` (service d'exécution UEFI) ; secours : registre de reset ACPI, port 0xCF9.
-- Test QEMU (machine q35) : démarrage en mode système, déplacements au clavier PS/2, 4 cœurs, extinction ; une
-  exception provoquée exprès affiche l'écran d'erreur.
+Le mode système se demande pour l'instant avec un fichier `\VOXELASM\SYSTEME` sur le volume de démarrage
+(son contenu ne compte pas) ; sans lui, rien ne change. Code dans `src/kernel/`.
+- ✅ Avant de quitter le firmware : PS/2 présent, tables ACPI lues, tables du processeur et page de démarrage
+  des cœurs (sous 640 Kio) réservées et remplies, cœurs du firmware arrêtés ; sinon le jeu reste en mode firmware
+  et dit pourquoi.
+- ✅ `ExitBootServices` juste après `GetMemoryMap` (quatre essais si la carte change entre-temps).
+- ✅ Processeur : nos GDT, IDT (32 exceptions) et TSS par cœur (pile IST à part pour NMI, double faute, machine
+  check) ; tables de pages à nous, mémoire = adresse physique, pages de 1 Gio (2 Mio sans elles), écran en
+  *write-combining* par la PAT.
+- ✅ Écran d'erreur : nom de l'exception, cœur, code d'erreur, CR2, RIP, RSP, RFLAGS et registres, à l'écran et
+  sur le port série ; les autres cœurs sont arrêtés (NMI) ; Entrée ou Échap redémarre.
+- ✅ Mémoire : tout est réservé avant de quitter le firmware (`game_init`), il n'en faut plus après. Un allocateur
+  tiré de la carte de la mémoire viendra quand un pilote en aura besoin (phases 14–15).
+- ✅ Temps : `rdtsc` calibré avant ; les attentes deviennent des boucles sur ce compteur.
+- ✅ ACPI : MADT (cœurs actifs, APIC et x2APIC). FADT et MCFG viendront avec le PCI (phase 14).
+- ✅ Plusieurs cœurs : INIT-SIPI-SIPI, un cœur après l'autre, petit programme 16 → 32 → 64 bits sous 1 Mio ;
+  ils reprennent `parallel_run` (pas plus de cœurs que le firmware n'en donnait : un contexte chacun).
+  APIC local en xAPIC ou x2APIC, comme le firmware l'a laissé.
+- ✅ Clavier PS/2 (i8042 sans interruptions, codes traduits) : appui et relâchement exacts ; touches du jeu par
+  position (ZQSD sur AZERTY), caractères en QWERTY pour l'instant (choix en phase 14).
+- ✅ Console sur le port série (COM1). Éteindre et redémarrer : `ResetSystem` ; secours : port 0xCF9. « Quitter
+  vers le firmware » redémarre sur ses réglages (`OsIndications`) quand il le permet.
+- ✅ Test `make qemu-test-systeme` : mode système, 4 cœurs, marche au clavier PS/2, menu pause, extinction ;
+  une seconde image (`-DTEST_PANNE`) provoque une exception : écran d'erreur, puis redémarrage par Entrée.
+  Passe aussi avec `SMP=1` et `ACCEL=tcg` (sans pages de 1 Gio).
 
 ### Phase 14 — Clavier et souris USB ⬜
 - PCI : énumération par l'espace de configuration PCI Express (MCFG), barres d'adresses, bus-mastering, MSI.

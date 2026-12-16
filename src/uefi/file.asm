@@ -54,6 +54,11 @@ fs_init:
         ret
 
 file_save:
+        cmp     byte [system_mode], 0           ; mode système : pas encore de disques (phase 15)
+        je      .firmware
+        xor     eax, eax
+        ret
+.firmware:
         push    rbx
         push    rsi
         push    rdi
@@ -109,6 +114,11 @@ file_save:
         ret
 
 file_load:
+        cmp     byte [system_mode], 0
+        je      .firmware
+        mov     rax, -1
+        ret
+.firmware:
         push    rbx
         push    rsi
         push    rdi

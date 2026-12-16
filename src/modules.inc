@@ -10,6 +10,12 @@
 %include "uefi/file.asm"
 %include "uefi/mp.asm"
 
+; Mode système : le jeu pilote la machine lui-même (phase 13 et suivantes)
+%include "kernel/kernel.asm"
+%include "kernel/cpu.asm"
+%include "kernel/smp.asm"
+%include "kernel/devices.asm"
+
 ; Cœur du jeu (indépendant de la plateforme)
 %include "game/draw.asm"
 %include "game/font.asm"

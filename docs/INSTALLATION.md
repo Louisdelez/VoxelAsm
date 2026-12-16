@@ -126,3 +126,7 @@ Aujourd'hui, le jeu garde les services de démarrage du firmware UEFI : c'est le
 clavier, la souris et l'accès aux fichiers. Les phases 13 à 19 de la [feuille de route](PLAN.md) en font le
 système de la machine : il les quitte (`ExitBootServices`), pilote lui-même le matériel courant (USB, NVMe,
 SATA, son, réseau) et s'installe sur un disque depuis son propre menu. Ce guide sera alors simplifié.
+
+Premier pas (phase 13, à l'essai) : un fichier nommé `SYSTEME` dans le dossier `\VOXELASM\` de la clé met le
+jeu en **mode système**. Il faut pour l'instant un clavier PS/2 (ou le clavier intégré d'un portable qui en
+émule un), et rien n'est sauvegardé dans ce mode tant que les disques ne sont pas pilotés (phase 15).
