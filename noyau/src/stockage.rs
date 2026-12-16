@@ -26,6 +26,10 @@ static DEMARRAGE: UneFois<Arc<Volume>> = UneFois::new();
 pub fn brancher(d: &Arc<Disque>) -> Vec<Arc<Volume>> {
     let mut v = Vec::new();
     for p in partitions::explorer(d) {
+        if p.magasin() {
+            crate::magasin::brancher(&p);
+            continue;
+        }
         let Some(vol) = fat::monter(&p.disque) else { continue };
         let libre = vol.libre().map_or(String::from("?"), disques::taille_lisible);
         crate::journal!(
@@ -48,6 +52,7 @@ pub fn brancher(d: &Arc<Disque>) -> Vec<Arc<Volume>> {
 
 /// Un disque est parti : ses volumes sont oubliés.
 pub fn retirer(numero: u32) {
+    crate::magasin::retirer(numero);
     let mut m = MONTES.prendre();
     for x in m.iter().filter(|x| x.partition.disque.partition.is_some_and(|p| p.0 == numero) || x.partition.disque.numero == numero) {
         crate::journal!("Volume {} retiré\n", x.volume.nom);

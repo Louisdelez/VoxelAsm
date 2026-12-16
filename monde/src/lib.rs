@@ -21,4 +21,5 @@ pub mod math;
 #[path = "../../noyau/src/police.rs"]
 pub mod police;
 pub mod rendu;
+pub mod sauvegarde;
 pub mod textures;

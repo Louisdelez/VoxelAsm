@@ -101,6 +101,12 @@ fn date(s: u64) -> Date {
     Date { annee, mois, jour, heure: (r / 3600) as u32, minute: (r / 60 % 60) as u32, seconde: (r % 60) as u32 }
 }
 
+/// Secondes depuis le 1er janvier 1970 (0 si l'horloge n'a pas pu être lue).
+pub fn maintenant_secondes() -> u64 {
+    let d = DEPART.load(Ordering::Relaxed);
+    if d == 0 { 0 } else { d + (horloge::ms() - DEPART_MS.load(Ordering::Relaxed)) / 1000 }
+}
+
 /// Date et heure actuelles (`None` si l'horloge n'a pas pu être lue).
 pub fn maintenant() -> Option<Date> {
     let d = DEPART.load(Ordering::Relaxed);

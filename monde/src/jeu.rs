@@ -3,6 +3,7 @@
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
@@ -14,10 +15,11 @@ use monde::lumiere::Region;
 use monde::maillage::{Troncon, mailler};
 use monde::math::v3;
 use monde::rendu::{self, Camera, Lignes, Scene, Textures, Trame};
+use monde::sauvegarde::{self, Partie, Transaction};
 use monde::{ciel, generation, textures};
 use services::{Evenement, SOURIS, TOUCHE};
 
-use crate::equipe;
+use crate::{enregistreur, equipe};
 use crate::journal;
 use crate::systeme::{ns, s};
 
@@ -94,10 +96,21 @@ struct Etat {
     autour: Vec<(i32, i32)>,
     regions: Cases<Region>,
     sorties: Cases<Option<[Troncon; 4]>>,
+    /// La partie telle qu'elle est enregistrée (pour n'écrire le joueur que s'il a changé).
+    partie_ecrite: Vec<u8>,
+    enregistre: u64,
 }
 
+/// Enregistrement continu : au plus une transaction par seconde.
+const ENREGISTREMENT: u64 = 1_000_000_000;
+
 pub fn jouer() -> ! {
-    let graine = (s().aleatoire)() as u32;
+    let reprise = enregistreur::reprendre(|| {
+        let graine = (s().aleatoire)() as u32;
+        let j = Joueur::new(generation::apparition(graine));
+        (graine, Partie::de(&j, 0.0, 0, DISTANCE_DEPART, HAUTEUR_DEPART))
+    });
+    let graine = reprise.as_ref().map_or_else(|| (s().aleatoire)() as u32, |r| r.graine);
     let participants = equipe::participants();
     let ecran = s().ecran;
     journal!(
@@ -123,7 +136,23 @@ pub fn jouer() -> ! {
         autour: rendu::anneau(14),
         regions: Cases((0..participants).map(|_| UnsafeCell::new(Region::new())).collect()),
         sorties: Cases((0..participants).map(|_| UnsafeCell::new(None)).collect()),
+        partie_ecrite: Vec::new(),
+        enregistre: 0,
     };
+    if let Some(r) = reprise {
+        for (c, m) in r.colonnes {
+            e.carte.reprendre(c.0, c.1, m);
+        }
+        if let Some(p) = r.partie {
+            p.appliquer(&mut e.joueur);
+            e.temps = p.temps;
+            e.choix = usize::from(p.choix).min(BARRE.len() - 1);
+            e.distance = i32::from(p.distance).clamp(2, 12);
+            e.hauteur = usize::from(p.hauteur).min(HAUTEURS.len() - 1);
+            e.partie_ecrite = p.coder();
+        }
+        enregistreur::lancer();
+    }
     // Le monde autour du point d'apparition, avant la première image.
     let debut = ns();
     let mut trame = Trame::new(1, 1);
@@ -158,6 +187,7 @@ pub fn jouer() -> ! {
         if !e.pause {
             jouer_image(&mut e, &actions, dt);
         }
+        enregistrer(&mut e, maintenant);
         // Monde autour du joueur.
         let t0 = ns();
         mettre_a_jour(&mut e, BUDGET);
@@ -191,6 +221,33 @@ pub fn jouer() -> ! {
         if t < fin {
             (s().dormir)((fin - t) / 1000);
         }
+    }
+}
+
+/// Confie à l'enregistreur ce qui a changé (colonnes, joueur), au plus une fois par seconde.
+fn enregistrer(e: &mut Etat, maintenant: u64) {
+    if !enregistreur::present() || maintenant - e.enregistre < ENREGISTREMENT || !enregistreur::libre() {
+        return;
+    }
+    e.enregistre = maintenant;
+    let mut t = Transaction::default();
+    for ((cx, cz), m) in e.carte.prendre_changees() {
+        let cle = sauvegarde::cle_colonne(cx, cz);
+        if m.is_empty() {
+            t.supprimer(cle.as_bytes());
+        } else {
+            t.poser(cle.as_bytes(), &sauvegarde::coder_colonne(m));
+        }
+    }
+    let p = Partie::de(&e.joueur, e.temps, e.choix, e.distance, e.hauteur).coder();
+    // Le joueur et l'heure : seulement s'il a bougé (l'heure seule ne compte pas, elle avance toujours).
+    let bouge = e.partie_ecrite.len() != p.len() || e.partie_ecrite[1..33] != p[1..33] || e.partie_ecrite[37..] != p[37..];
+    if bouge || !t.vide() {
+        t.poser(sauvegarde::CLE_PARTIE, &p);
+        e.partie_ecrite = p;
+    }
+    if !t.vide() {
+        enregistreur::confier(t);
     }
 }
 
@@ -552,6 +609,14 @@ fn interface(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f32)
             ),
             format!("{faces} faces, {} blocs changes", e.carte.nombre_modifications()),
             format!("Graine {:08x}{}", e.carte.graine, if e.joueur.vol { "  Vol" } else { "" }),
+            if enregistreur::present() {
+                let (u, t, n, i, us) = enregistreur::etat();
+                let taille = |o: u64| if o < 1 << 20 { format!("{} Kio", o >> 10) } else { format!("{} Mio", o >> 20) };
+                let duree = if us > 0 { format!(", ecrit en {:.1} ms", us as f32 / 1000.0) } else { String::new() };
+                format!("Magasin {} sur {}, transaction {n}, {i} instantanes{duree}", taille(u), taille(t))
+            } else {
+                String::from("Pas de magasin : rien n'est enregistre")
+            },
         ];
         for (i, ligne) in lignes.iter().enumerate() {
             im.texte(4 * t, (4 + i as i32 * 10) * t, ligne, t, 0xFFFFFF, Some(0x202020));

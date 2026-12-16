@@ -9,7 +9,10 @@
 #   - fichiers : deux démarrages de suite écrivent sur le disque SATA, le disque NVMe et une clé USB ; les
 #     volumes sont ensuite vérifiés par fsck_msdos (macOS) ;
 #   - options : test-extinction, test-redemarrage (avec -no-reboot : QEMU s'arrête seul), et l'écran d'erreur
-#     (test-panne : exception, test-panique, test-ecriture : code du noyau protégé, test-pile : débordement).
+#     (test-panne : exception, test-panique, test-ecriture : code du noyau protégé, test-pile : débordement) ;
+#   - magasin du monde (partition 2 de la clé de démarrage) : coupures de courant (QEMU tué net) pendant des
+#     écritures sans fin (test-coupure), puis vérification au démarrage suivant que rien de validé n'est perdu et
+#     que tout est cohérent ; partie reprise après une coupure (même graine, bloc posé toujours là).
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -36,8 +39,9 @@ image() {
     find "$OUT/esp" -name .DS_Store -delete
     rm -f "$OUT/esp/VOXELASM/OPTIONS.TXT"
     [ -n "${2:-}" ] && printf '%s\n' "$2" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
-    volume "$1" VOXELASM MBRSPUD 64m "$OUT/esp"
-    rm -rf "$OUT/esp"
+    hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 64m -format UDTO "$OUT/fat"
+    /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32
+    rm -rf "$OUT/esp" "$OUT/fat.cdr"
 }
 
 monitor() { printf '%s\n' "$1" | nc -U -w 2 "$SOCK" > /dev/null 2>&1 || true; }
@@ -101,6 +105,19 @@ lancer() {
     QEMU_PID=$!
 }
 
+# poser JOURNAL : regarde vers le sol, choisit la pierre (3) et la pose (clic droit). Le monde est tiré au
+# hasard : si rien n'est posé (rien à portée, ou place prise par le joueur), un quart de tour et on recommence.
+poser() {
+    monitor "mouse_move 0 200"
+    monitor "sendkey 3"; sleep 0.5
+    for essai in 1 2 3 4; do
+        monitor "mouse_button 2"; sleep 0.1; monitor "mouse_button 0"; sleep 1.5
+        LC_ALL=C grep -qE "Monde : bloc .* : Air -> Pierre" "$1" && break
+        monitor "mouse_move 650 0"; sleep 0.5
+    done
+    attendre "$1" "Monde : bloc .* : Air -> Pierre"
+}
+
 # essai NOM IMAGE ATTENDU [seul] : démarre sur q35 (256 Mio), attend ATTENDU ; « seul » : QEMU doit s'arrêter
 # de lui-même, sinon capture puis arrêt par le script
 essai() {
@@ -121,7 +138,8 @@ volume cle CLEUSB MBRSPUD 40m "$OUT/contenu/cle"
 cp "$OUT/cle.img" "$OUT/cle2.img"
 rm -rf "$OUT/contenu"
 image normal
-for o in fichiers extinction redemarrage panne panique ecriture pile; do image "$o" "test-$o"; done
+for o in fichiers extinction redemarrage panne panique ecriture pile coupure; do image "$o" "test-$o"; done
+image partie sans-programmes
 
 NVME="-drive file=$OUT/nvme.img,if=none,id=nv,format=raw,snapshot=on -device nvme,serial=voxel,drive=nv"
 USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2
@@ -137,11 +155,9 @@ attendre "$OUT/demarrage.log" "Programmes : [0-9]+ lances"
 monitor "sendkey q"
 monitor "sendkey shift-q"
 monitor "mouse_move 7 4"
-# Le monde : regarder vers le sol, choisir la pierre (3), la poser (clic droit) puis la casser (clic gauche).
+# Le monde : poser une pierre (clic droit) puis la casser (clic gauche).
 attendre "$OUT/demarrage.log" "Monde : [0-9]+ images/s"
-monitor "mouse_move 0 100"
-monitor "sendkey 3"; sleep 0.5
-monitor "mouse_button 2"; sleep 0.1; monitor "mouse_button 0"; sleep 0.5
+poser "$OUT/demarrage.log"
 monitor "mouse_button 1"; sleep 0.1; monitor "mouse_button 0"
 attendre "$OUT/demarrage.log" "Monde : bloc .* : Pierre -> Air"
 monitor "device_add usb-storage,id=c2,bus=xhci.0,port=4.2,drive=cle2"
@@ -204,6 +220,39 @@ for nom in fichiers nvme cle; do
     if fsck_msdos -n "$OUT/$nom-partition.img" > "$OUT/fsck-$nom.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-$nom.log"; fi
     rm -f "$OUT/$nom-partition.img"
 done
+
+# 5. Coupures de courant : le magasin écrit sans fin des transactions numérotées ; QEMU est tué net à un moment
+# pris au hasard ; au démarrage suivant, la dernière transaction validée doit être là, et tout cohérent.
+coupure() {  # coupure NOM : démarre, attend des transactions validées, coupe
+    PERSISTANT=1 lancer "$1" coupure q35 256
+    attendre "$OUT/$1.log" "Magasin : essai [0-9]+ valide" 20
+    sleep "0.$(od -An -N1 -tu1 /dev/urandom | tr -d ' ')"
+    kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
+}
+for n in 1 2 3 4 5 6; do coupure coupure$n; done
+PERSISTANT=1 lancer coupure7 coupure q35 256
+attendre "$OUT/coupure7.log" "Magasin : essai (coherent|INCOHERENT)"
+arreter
+for n in 1 2 3 4 5 6; do
+    valide=$(LC_ALL=C grep -aoE "essai [0-9]+ valide" "$OUT/coupure$n.log" | tail -1 | awk '{print $2}')
+    lu=$(LC_ALL=C grep -aoE "essai coherent, compteur [0-9]+" "$OUT/coupure$((n + 1)).log" | awk '{print $4}')
+    if [ -n "$valide" ] && [ -n "$lu" ] && [ "$lu" -ge "$valide" ]; then r=durable; else r=PERDU; fi
+    echo "coupure $n : derniere validee ${valide:-?}, relue ${lu:-?} : $r" >> "$OUT/coupures.log"
+done
+
+# 6. Partie reprise : un bloc posé, coupure une fois enregistré (1 s), même monde au démarrage suivant.
+PERSISTANT=1 lancer partie1 partie q35 256
+attendre "$OUT/partie1.log" "Monde : [0-9]+ images/s"
+poser "$OUT/partie1.log"
+sleep 3
+kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
+PERSISTANT=1 lancer partie2 partie q35 256
+attendre "$OUT/partie2.log" "Monde : [0-9]+ images/s"
+capture partie2
+arreter
+g1=$(LC_ALL=C grep -aoE "Monde : graine 0x[0-9a-f]+" "$OUT/partie1.log" | head -1)
+g2=$(LC_ALL=C grep -aoE "Monde : graine 0x[0-9a-f]+" "$OUT/partie2.log" | head -1)
+[ -n "$g1" ] && [ "$g1" = "$g2" ] && echo "meme graine : $g1" >> "$OUT/partie2.log"
 
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
@@ -304,6 +353,19 @@ done
 for nom in fichiers nvme cle; do
     verifier fsck-$nom "fsck sans erreur" "fichiers : fsck_msdos sur le volume $nom"
 done
+verifier demarrage "Magasin : prepare \\(neuf\\), disque [0-9]+ partition 2" "magasin : partition 0x7F trouvée et préparée"
+verifier demarrage "Monde : nouvelle partie, enregistree dans le magasin" "magasin : nouvelle partie enregistrée"
+verifier demarrage-pc "Monde : pas de magasin, rien ne sera enregistre" "pc : sans disque lisible, le monde tourne sans magasin"
+for n in 2 3 4 5 6 7; do
+    verifier coupure$n "Magasin : ouvert, disque [0-9]+ partition 2" "coupure $((n - 1)) : magasin rouvert après la coupure"
+    verifier coupure$n "Magasin : essai coherent, compteur [1-9]" "coupure $((n - 1)) : contenu cohérent"
+done
+for n in 1 2 3 4 5 6; do
+    verifier coupures "coupure $n : .* durable" "coupure $n : aucune transaction validée perdue"
+done
+verifier partie1 "Monde : nouvelle partie" "partie : nouvelle partie au premier démarrage"
+verifier partie2 "Monde : partie reprise \\(graine 0x[0-9a-f]+, 1 colonnes et [1-9] blocs changes, joueur\\), instantane" "partie : reprise après la coupure (bloc posé, joueur)"
+verifier partie2 "meme graine" "partie : même monde (même graine)"
 verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
 verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"
@@ -313,7 +375,7 @@ verifier panique "essai de l" "test-panique : message de la panique"
 verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
 verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
 verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
-for c in demarrage demarrage-pc demarrage-6g panne panique ecriture pile; do
+for c in demarrage demarrage-pc demarrage-6g partie2 panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

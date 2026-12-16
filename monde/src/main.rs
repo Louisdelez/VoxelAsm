@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+mod enregistreur;
 mod equipe;
 mod jeu;
 mod systeme;

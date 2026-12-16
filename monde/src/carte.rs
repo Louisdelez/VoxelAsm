@@ -6,7 +6,7 @@
 //! (`case_mut`) et ne lisant que des cases que personne n'écrit pendant ce lot. C'est à l'appelant de le garantir.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
@@ -32,6 +32,8 @@ pub struct Carte {
     cases: Box<[UnsafeCell<Colonne>]>,
     /// Modifications par colonne : (index du bloc, bloc).
     modifications: BTreeMap<(i32, i32), Vec<(u16, u8)>>,
+    /// Colonnes changées depuis le dernier enregistrement.
+    changees: BTreeSet<(i32, i32)>,
 }
 
 unsafe impl Sync for Carte {}
@@ -55,7 +57,7 @@ impl Carte {
                 })
             })
             .collect();
-        Carte { graine, cases, modifications: BTreeMap::new() }
+        Carte { graine, cases, modifications: BTreeMap::new(), changees: BTreeSet::new() }
     }
 
     /// La case de la colonne (cx, cz), quelle que soit la colonne qui l'occupe.
@@ -138,7 +140,26 @@ impl Carte {
             Some(e) => e.1 = b,
             None => m.push((i as u16, b)),
         }
+        self.changees.insert((cx, cz));
         true
+    }
+
+    /// Reprend les blocs changés d'une colonne (lus du magasin, avant que la colonne soit générée).
+    pub fn reprendre(&mut self, cx: i32, cz: i32, m: Vec<(u16, u8)>) {
+        if !m.is_empty() {
+            self.modifications.insert((cx, cz), m);
+        }
+    }
+
+    /// Les colonnes changées depuis l'appel précédent, avec leurs blocs changés.
+    pub fn prendre_changees(&mut self) -> Vec<((i32, i32), &[(u16, u8)])> {
+        let c = core::mem::take(&mut self.changees);
+        c.into_iter().map(|k| (k, self.modifications.get(&k).map_or(&[][..], Vec::as_slice))).collect()
+    }
+
+    /// Des colonnes restent à enregistrer.
+    pub fn a_enregistrer(&self) -> bool {
+        !self.changees.is_empty()
     }
 
     /// Le maillage de la colonne et de ses voisines est à refaire (après une modification).

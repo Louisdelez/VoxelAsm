@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMONDE");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND2");
 
 /// Adresse où le moteur du monde est placé (dans le dernier Gio, au-dessus du noyau : modèle de code `kernel`).
 pub const MONDE_VIRTUEL: u64 = 0xFFFF_FFFF_C000_0000;
@@ -49,6 +49,49 @@ pub struct Evenement {
     pub boutons: u32,
 }
 
+/// État du magasin du monde (voir [`Services::magasin_etat`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EtatMagasin {
+    pub blocs: u64,
+    pub utilises: u64,
+    pub cles: u64,
+    /// Numéro de la dernière transaction.
+    pub numero: u64,
+    pub instantanes: u32,
+}
+
+/// Réponses négatives des fonctions du magasin.
+pub const ABSENT: i64 = -1;
+pub const SANS_MAGASIN: i64 = -2;
+pub const ERREUR: i64 = -3;
+pub const PLEIN: i64 = -4;
+
+/// Opérations d'une transaction (pour [`Services::magasin_ecrire`]), à la suite : genre (1 poser, 2 supprimer),
+/// longueur de la clé (u16), longueur de la valeur (u32), la clé, la valeur ; entiers en petit-boutiste.
+pub const POSER: u8 = 1;
+pub const SUPPRIMER: u8 = 2;
+
+/// Une opération lue : (genre, clé, valeur).
+pub type OpLue<'a> = (u8, &'a [u8], &'a [u8]);
+
+/// Lit les opérations d'une transaction codée ; `None` si elle est mal formée.
+pub fn lire_op<'a>(d: &mut &'a [u8]) -> Option<OpLue<'a>> {
+    if d.len() < 7 {
+        return None;
+    }
+    let genre = d[0];
+    let lc = usize::from(u16::from_le_bytes([d[1], d[2]]));
+    let lv = u32::from_le_bytes([d[3], d[4], d[5], d[6]]) as usize;
+    let fin = 7usize.checked_add(lc)?.checked_add(lv)?;
+    if fin > d.len() || !matches!(genre, POSER | SUPPRIMER) {
+        return None;
+    }
+    let op = (genre, &d[7..7 + lc], &d[7 + lc..fin]);
+    *d = &d[fin..];
+    Some(op)
+}
+
 /// Les services du noyau.
 #[repr(C)]
 pub struct Services {
@@ -78,6 +121,19 @@ pub struct Services {
     pub evenement: extern "sysv64" fn(sortie: *mut Evenement) -> bool,
     /// Un nombre aléatoire (rdrand si le processeur l'a, sinon horloge mêlée).
     pub aleatoire: extern "sysv64" fn() -> u64,
+    /// Magasin du monde : la valeur d'une clé, copiée dans le tampon (au plus `capacite` octets) ; rend sa
+    /// longueur entière (plus que `capacite` : à redemander avec un tampon plus grand), ou [`ABSENT`],
+    /// [`SANS_MAGASIN`], [`ERREUR`].
+    pub magasin_lire: extern "sysv64" fn(cle: *const u8, longueur: usize, tampon: *mut u8, capacite: usize) -> i64,
+    /// Écrit une transaction (opérations codées comme le dit [`POSER`]) : toute ou rien, et sur le disque quand
+    /// la fonction rend. Rend son numéro, ou [`SANS_MAGASIN`], [`ERREUR`], [`PLEIN`].
+    pub magasin_ecrire: extern "sysv64" fn(ops: *const u8, longueur: usize) -> i64,
+    /// Les clés qui commencent par `prefixe`, à la suite (longueur u16, octets) ; rend la longueur entière.
+    pub magasin_cles: extern "sysv64" fn(prefixe: *const u8, longueur: usize, tampon: *mut u8, capacite: usize) -> i64,
+    /// Prend un instantané nommé ; rend son numéro. Seuls les `garder` derniers instantanés de ce nom restent.
+    pub magasin_instantane: extern "sysv64" fn(nom: *const u8, longueur: usize, garder: u32) -> i64,
+    /// État du magasin ; faux s'il n'y en a pas.
+    pub magasin_etat: extern "sysv64" fn(sortie: *mut EtatMagasin) -> bool,
 }
 
 unsafe impl Sync for Services {}

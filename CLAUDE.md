@@ -50,8 +50,14 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
     signaux, contexte donné aux gestionnaires de signaux ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
-    `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran), marque
-    `MAGIE` à changer quand elle change ;
+    `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin),
+    marque `MAGIE` à changer quand elle change ;
+  - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
+    `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
+    4096 octets avec sommes de contrôle (CRC-32C), deux entêtes alternés, instantanés, nettoyage qui recopie le
+    vivant. Sur sa propre partition : type MBR `0x7F`, ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970` ; le noyau
+    ne prépare qu'une partition dont les deux premiers blocs sont vides. C'est le seul stockage du monde (FAT32 :
+    clés et disques d'échange) ;
   - `monde/` — le moteur du monde → `VOXELASM/MONDE.ELF` : une bibliothèque (génération, lumière, maillage,
     tramage, joueur : toute la logique, testée sur le Mac par `make monde-test`) et un exécutable (lien avec le
     noyau, allocateur, `memcpy`…, équipe d'une tâche par cœur, boucle du jeu). Compilé pour la cible
@@ -92,7 +98,10 @@ canaux, mémoire partagée, signaux, droits ; option `sans-programmes` pour ne p
 d'alimentation qui éteint la machine, fichiers écrits
 sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran d'erreur (options `test-…`
 dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
-`make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal.
+Il coupe aussi le courant (QEMU tué net) pendant que le magasin écrit, et vérifie au démarrage suivant que rien
+de validé n'est perdu et que la partie est reprise (option `test-coupure`).
+`make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal ; son disque (`build/qemu.img`)
+est gardé, donc le monde aussi (`QEMU_NEUF=1` pour repartir de zéro).
 Le processeur est virtualisé par macOS (`-accel hvf`) quand le Mac le permet ; `ACCEL=tcg` force l'émulation
 (utile pour vérifier que rien ne dépend de la machine). La machine virtuelle a 4 cœurs (`SMP=1` pour un seul).
 La logique du moteur du monde se vérifie sur le Mac (`make monde-test`, lancé aussi par `make qemu-test` ;
@@ -101,7 +110,7 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 
 ## Arborescence
 
-- `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/` — le système (voir plus haut) ;
+- `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/`, `magasin/` — le système (voir plus haut) ;
   `Cargo.toml`, `Cargo.lock`, `.cargo/`
 - `programmes/` — bibliothèques Rust et C pour les programmes, programmes d'essai
 - `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
@@ -116,9 +125,11 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 
 - `make rust-deps` — installe Rust dans `tools/rust/` (une seule fois)
 - `make` — construit le chargeur, le noyau et les programmes, et `build/esp/`
-- `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
+- `make image` — crée `build/voxelasm.img` (`tools/image.py`) : table MBR, partition 1 FAT32 (le système),
+  partition 2 magasin du monde (`MAGASIN_MIO`, 256 par défaut), prête à écrire sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
-- `make monde-test` — tests du moteur du monde sur le Mac
+- `make monde-test` — tests du moteur du monde sur le Mac ; `make magasin-test` — tests du magasin (coupures de
+  courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
 - `make v1`, `make v1-run`, `make v1-image`, `make v1-qemu-test`, `make v1-qemu-test-systeme` — la version 1
   (`make deps` d'abord pour NASM) ; ses sorties vont dans `v1/build/`

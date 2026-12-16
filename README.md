@@ -17,10 +17,11 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | C | Pilotes : PCI Express, clavier et souris (PS/2, USB), disques (SATA, NVMe, USB), FAT32 | ✅ |
 | D | Processus et programmes : mode utilisateur, fils, signaux, canaux, droits ; bibliothèques Rust et C | ✅ |
 | E | Moteur du monde en Rust : génération, lumière, rendu logiciel sur tous les cœurs, joueur | ✅ |
-| F – H | Le monde : stockage, survie, le monde devient le bureau | ⬜ |
+| F | Magasin du monde : transactions, sommes de contrôle, instantanés, enregistrement continu | ✅ |
+| G – H | Le monde : survie, le monde devient le bureau | ⬜ |
 | I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
 
-![Phase E : le monde démarre sur la machine nue, dessiné par le moteur Rust sur tous les cœurs](docs/images/phase-e.png)
+![Phase F : le monde repris après une coupure de courant, avec l'état du magasin (F3)](docs/images/phase-f.png)
 
 ## Version 1 : le jeu en assembleur
 

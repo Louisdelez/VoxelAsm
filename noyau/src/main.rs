@@ -51,6 +51,7 @@ mod ecran;
 mod horloge;
 mod interruptions;
 mod memoire;
+mod magasin;
 mod monde;
 mod msc;
 mod nvme;
@@ -107,7 +108,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase E)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase F)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -226,6 +227,9 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     if demarrage.is_some() && !infos.option("sans-programmes") {
         taches::lancer("programmes", lancer_programmes, 0);
 
+    }
+    if infos.option("test-coupure") {
+        taches::lancer("essai-coupure", |_| magasin::essai_coupure(), 0);
     }
     if infos.option("test-fichiers") {
         // Après l'arrivée des clés USB (énumérées en arrière-plan).

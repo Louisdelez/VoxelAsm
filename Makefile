@@ -19,7 +19,7 @@ MONDE     := $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/monde
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test v1 v1-%
+.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test magasin-test v1 v1-%
 
 all: systeme
 
@@ -79,11 +79,15 @@ $(BUILD)/programmes-c/%.o: programmes/c/%.c $(LIBC_H)
 	clang $(CFLAGS_PROG) -c $< -o $@
 
 # Image disque brute (MBR + partition FAT32), prête à copier sur une clé USB.
+# Table MBR : partition 1 = volume FAT32 de démarrage, partition 2 = magasin du monde (type 0x7F, vide : le
+# noyau le prépare au premier démarrage), de MAGASIN_MIO Mio.
+MAGASIN_MIO ?= 256
 image: systeme
 	rm -f $(IMAGE) $(BUILD)/voxelasm.cdr
 	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
-		-layout MBRSPUD -size 64m -format UDTO $(BUILD)/voxelasm
-	mv $(BUILD)/voxelasm.cdr $(IMAGE)
+		-layout NONE -size 64m -format UDTO $(BUILD)/voxelasm
+	/usr/bin/python3 -I tools/image.py $(IMAGE) $(BUILD)/voxelasm.cdr $(MAGASIN_MIO)
+	rm -f $(BUILD)/voxelasm.cdr
 	@echo "Image prête : $(IMAGE)"
 
 # Processeur virtualisé par macOS (hvf) si le Mac le permet, sinon émulé (tcg) ; ACCEL=tcg pour forcer l'émulation.
@@ -91,19 +95,31 @@ ACCEL ?= $(shell [ "$$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && echo hvf
 SMP ?= 4
 
 # Démarre la clé virtuelle dans QEMU avec un vrai firmware UEFI, dans une fenêtre (journal du noyau sur le terminal).
-qemu: image
+# Le disque (build/qemu.img) est gardé d'une fois sur l'autre : le système y est remis à jour, le magasin (le
+# monde) reste. QEMU_NEUF=1 repart d'un magasin vide.
+qemu: systeme
 	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
+	rm -f $(BUILD)/qemu-fat.cdr $(if $(QEMU_NEUF),$(BUILD)/qemu.img)
+	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
+		-layout NONE -size 64m -format UDTO $(BUILD)/qemu-fat
+	/usr/bin/python3 -I tools/image.py $(BUILD)/qemu.img $(BUILD)/qemu-fat.cdr $(MAGASIN_MIO) garder
+	rm -f $(BUILD)/qemu-fat.cdr
 	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa -serial stdio \
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
-		-drive format=raw,file=$(IMAGE),snapshot=on
+		-drive format=raw,file=$(BUILD)/qemu.img
 
 # Logique du moteur du monde (génération, lumière, maillage, tramage, joueur), vérifiée sur le Mac.
 # MONDE_IMAGE=chemin.ppm : écrit aussi une image du monde dessinée par le moteur.
 monde-test:
 	VOXEL_IMAGE=$(MONDE_IMAGE) $(CARGO) test --offline --locked --release -p monde --lib --target x86_64-apple-darwin
 
+# Tests du magasin du monde sur le Mac (dont des milliers de coupures de courant simulées) ; la longue chasse
+# aux cas rares : MAGASIN_LONG=1.
+magasin-test:
+	$(CARGO) test --offline --locked --release -p magasin --target x86_64-apple-darwin $(if $(MAGASIN_LONG),-- --include-ignored)
+
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: monde-test systeme
+qemu-test: monde-test magasin-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

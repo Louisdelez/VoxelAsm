@@ -1,0 +1,361 @@
+//! Essais du magasin sur un disque simulé qui peut « perdre le courant » à n'importe quel bloc : les écritures
+//! pas encore vidées sont alors gardées ou perdues au hasard, et parfois à moitié écrites (secteurs de 512 octets).
+//! Chaque essai compare le magasin à un modèle simple après chaque coupure.
+
+use super::*;
+use alloc::collections::BTreeMap;
+use std::vec::Vec;
+
+struct Hasard(u64);
+
+impl Hasard {
+    fn suivant(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn sous(&mut self, n: u64) -> u64 {
+        self.suivant() % n.max(1)
+    }
+}
+
+/// Disque simulé : ce qui est sûr (vidé), ce que voient les lectures, les écritures en attente.
+struct Disque {
+    sur: Vec<[u8; BLOC]>,
+    vue: Vec<[u8; BLOC]>,
+    attente: Vec<(u64, [u8; BLOC])>,
+    /// Blocs qu'on peut encore écrire avant la coupure.
+    reste: Option<u64>,
+    coupe: bool,
+    ecrits: u64,
+}
+
+impl Disque {
+    fn new(blocs: usize) -> Disque {
+        Disque { sur: vec![[0; BLOC]; blocs], vue: vec![[0; BLOC]; blocs], attente: Vec::new(), reste: None, coupe: false, ecrits: 0 }
+    }
+
+    /// La coupure : un disque neuf avec ce qui est sûr, plus une partie de ce qui attendait.
+    fn couper(self, h: &mut Hasard) -> Disque {
+        let mut sur = self.sur;
+        for (b, d) in self.attente {
+            match h.sous(4) {
+                0 | 1 => sur[b as usize] = d,
+                2 => {
+                    // À moitié : quelques secteurs seulement.
+                    for s in 0..BLOC / 512 {
+                        if h.sous(2) == 0 {
+                            sur[b as usize][s * 512..(s + 1) * 512].copy_from_slice(&d[s * 512..(s + 1) * 512]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Disque { vue: sur.clone(), sur, attente: Vec::new(), reste: None, coupe: false, ecrits: self.ecrits }
+    }
+}
+
+impl Support for Disque {
+    fn blocs(&self) -> u64 {
+        self.sur.len() as u64
+    }
+    fn lire(&mut self, bloc: u64, t: &mut [u8]) -> bool {
+        for (k, morceau) in t.chunks_mut(BLOC).enumerate() {
+            morceau.copy_from_slice(&self.vue[bloc as usize + k]);
+        }
+        true
+    }
+    fn ecrire(&mut self, bloc: u64, d: &[u8]) -> bool {
+        assert!(bloc as usize + d.len() / BLOC <= self.sur.len());
+        for (k, morceau) in d.chunks(BLOC).enumerate() {
+            if self.coupe {
+                return false;
+            }
+            if let Some(r) = &mut self.reste {
+                if *r == 0 {
+                    self.coupe = true;
+                    return false;
+                }
+                *r -= 1;
+            }
+            let b: [u8; BLOC] = morceau.try_into().unwrap();
+            self.vue[bloc as usize + k] = b;
+            self.attente.push((bloc + k as u64, b));
+            self.ecrits += 1;
+        }
+        true
+    }
+    fn vider(&mut self) -> bool {
+        if self.coupe {
+            return false;
+        }
+        for (b, d) in self.attente.drain(..) {
+            self.sur[b as usize] = d;
+        }
+        true
+    }
+}
+
+type Etats = BTreeMap<Vec<u8>, Vec<u8>>;
+
+#[derive(Clone, PartialEq, Debug)]
+struct Modele {
+    cles: Etats,
+    instantanes: BTreeMap<u64, Etats>,
+}
+
+fn verifier(m: &mut Magasin<Disque>, modele: &Modele) {
+    let cles = m.cles(b"");
+    assert_eq!(cles, modele.cles.keys().cloned().collect::<Vec<_>>(), "clés");
+    for (c, v) in &modele.cles {
+        assert_eq!(m.lire(c).unwrap().as_ref(), Some(v), "valeur de {c:?}");
+    }
+    let numeros: Vec<u64> = m.instantanes().iter().map(|i| i.numero).collect();
+    assert_eq!(numeros, modele.instantanes.keys().copied().collect::<Vec<_>>(), "instantanés");
+    for (&n, etat) in &modele.instantanes {
+        for c in modele.cles.keys().chain(etat.keys()) {
+            assert_eq!(m.lire_instantane(c, n).unwrap().as_ref(), etat.get(c), "instantané {n}, clé {c:?}");
+        }
+    }
+}
+
+/// Ce que voit le magasin : comparé au modèle d'avant ou d'après une opération interrompue.
+fn etat_du_magasin(m: &mut Magasin<Disque>, cles_possibles: &[Vec<u8>]) -> Modele {
+    let mut cles = Etats::new();
+    for c in m.cles(b"") {
+        let v = m.lire(&c).unwrap().unwrap();
+        cles.insert(c, v);
+    }
+    let mut instantanes = BTreeMap::new();
+    for i in m.instantanes().to_vec() {
+        let mut e = Etats::new();
+        for c in cles_possibles {
+            if let Some(v) = m.lire_instantane(c, i.numero).unwrap() {
+                e.insert(c.clone(), v);
+            }
+        }
+        instantanes.insert(i.numero, e);
+    }
+    Modele { cles, instantanes }
+}
+
+fn valeur(h: &mut Hasard, cle: usize, n: u64) -> Vec<u8> {
+    let taille = match h.sous(10) {
+        0 => 0,
+        1 => h.sous(20_000) as usize,
+        _ => h.sous(1500) as usize,
+    };
+    (0..taille).map(|i| (i as u64 * 31 + cle as u64 * 7 + n) as u8).collect()
+}
+
+#[test]
+fn crc_connu() {
+    assert_eq!(crc32c(0, b"123456789"), 0xE306_9283);
+    assert_eq!(crc32c(crc32c(0, b"1234"), b"56789"), 0xE306_9283);
+}
+
+#[test]
+fn bases() {
+    let mut m = Magasin::formater(Disque::new(256), [7; 16], 1).unwrap();
+    assert_eq!(m.lire(b"a").unwrap(), None);
+    m.ecrire(&[Op::Poser(b"a", b"un"), Op::Poser(b"b", b"deux")], 2).unwrap();
+    m.ecrire(&[Op::Supprimer(b"a"), Op::Poser(b"c", &[9; 9000])], 3).unwrap();
+    assert_eq!(m.lire(b"a").unwrap(), None);
+    assert_eq!(m.lire(b"b").unwrap().as_deref(), Some(&b"deux"[..]));
+    assert_eq!(m.cles(b""), vec![b"b".to_vec(), b"c".to_vec()]);
+    assert_eq!(m.ecrire(&[Op::Poser(b"\0x", b"")], 4), Err(Erreur::CleInvalide));
+    let s = m.instantane("avant", 5).unwrap();
+    m.ecrire(&[Op::Poser(b"b", b"trois")], 6).unwrap();
+    assert_eq!(m.lire_instantane(b"b", s).unwrap().as_deref(), Some(&b"deux"[..]));
+    // Rouvert : tout est là.
+    let d = m.fermer();
+    let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+    assert_eq!(m.lire(b"b").unwrap().as_deref(), Some(&b"trois"[..]));
+    assert_eq!(m.lire(b"c").unwrap().as_deref(), Some(&[9u8; 9000][..]));
+    assert_eq!(m.lire_instantane(b"b", s).unwrap().as_deref(), Some(&b"deux"[..]));
+    m.revenir(s, 7).unwrap();
+    assert_eq!(m.lire(b"b").unwrap().as_deref(), Some(&b"deux"[..]));
+    assert_eq!(m.instantanes()[0].nom, "avant");
+}
+
+#[test]
+fn pas_un_magasin_ni_abime() {
+    let mut d = Disque::new(128);
+    d.vue[0][0] = 1;
+    assert_eq!(Magasin::ouvrir(d).err(), Some(Erreur::PasUnMagasin));
+    let m = Magasin::formater(Disque::new(128), [1; 16], 0).unwrap();
+    let mut d = m.fermer();
+    d.vue[0][100] ^= 1;
+    d.vue[1][100] ^= 1;
+    assert_eq!(Magasin::ouvrir(d).err(), Some(Erreur::Corrompu));
+    // Un seul entête abîmé : l'autre suffit.
+    let m = Magasin::formater(Disque::new(128), [1; 16], 0).unwrap();
+    let mut d = m.fermer();
+    d.vue[1][100] ^= 1;
+    assert!(Magasin::ouvrir(d).is_ok());
+    assert_eq!(Magasin::formater(Disque::new(10), [1; 16], 0).err(), Some(Erreur::TropPetit));
+}
+
+#[test]
+fn ancien_magasin_ignore() {
+    // Un nouveau magasin formaté par-dessus un ancien ne voit rien de l'ancien.
+    let mut m = Magasin::formater(Disque::new(128), [1; 16], 0).unwrap();
+    for i in 0..20u8 {
+        m.ecrire(&[Op::Poser(&[b'k', i], &[i; 100])], 0).unwrap();
+    }
+    let d = m.fermer();
+    let m = Magasin::formater(Disque { vue: d.sur.clone(), ..d }, [2; 16], 0).unwrap();
+    let d = m.fermer();
+    let m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+    assert!(m.cles(b"").is_empty());
+}
+
+#[test]
+fn nettoyage_longue_duree() {
+    let mut m = Magasin::formater(Disque::new(160), [3; 16], 0).unwrap();
+    let mut h = Hasard(99);
+    let mut modele = Etats::new();
+    for n in 0..5000u64 {
+        let k = h.sous(30) as usize;
+        let c = std::format!("cle{k}").into_bytes();
+        if h.sous(6) == 0 {
+            m.ecrire(&[Op::Supprimer(&c)], n).unwrap();
+            modele.remove(&c);
+        } else {
+            let v = (0..h.sous(800)).map(|i| (i + n) as u8).collect::<Vec<_>>();
+            m.ecrire(&[Op::Poser(&c, &v)], n).unwrap();
+            modele.insert(c, v);
+        }
+        assert!(m.etat().utilises <= 158);
+    }
+    let e = m.etat();
+    assert!(e.nettoyages > 50, "{e:?}");
+    let modele = Modele { cles: modele, instantanes: BTreeMap::new() };
+    verifier(&mut m, &modele);
+    let d = m.fermer();
+    let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+    verifier(&mut m, &modele);
+    // L'index ne garde pas les clés supprimées depuis longtemps.
+    assert!(m.index.len() <= 31, "{}", m.index.len());
+}
+
+/// Le grand essai : opérations au hasard, coupures au hasard (au milieu des écritures, des nettoyages, des
+/// entêtes), le magasin rouvert doit toujours être le modèle d'avant ou d'après l'opération coupée.
+fn coupures(graine: u64, blocs: usize, tours: usize) {
+    let mut h = Hasard(graine);
+    let mut m = Magasin::formater(Disque::new(blocs), [5; 16], 0).unwrap();
+    let mut modele = Modele { cles: Etats::new(), instantanes: BTreeMap::new() };
+    let toutes: Vec<Vec<u8>> = (0..40).map(|k| std::format!("cle{k}").into_bytes()).collect();
+    let mut coupures = 0;
+    for n in 0..tours as u64 {
+        // Parfois, la coupure arrivera pendant cette opération.
+        let coupe = h.sous(8) == 0;
+        if coupe {
+            m.s.reste = Some(h.sous(30));
+        }
+        let avant = modele.clone();
+        let mut apres = modele.clone();
+        let choix = h.sous(100);
+        let r = if choix < 80 {
+            let k = 1 + h.sous(5) as usize;
+            let mut ops_c: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+            for _ in 0..k {
+                let i = h.sous(40) as usize;
+                let v = if h.sous(5) == 0 { None } else { Some(valeur(&mut h, i, n)) };
+                ops_c.push((toutes[i].clone(), v));
+            }
+            for (c, v) in &ops_c {
+                match v {
+                    Some(v) => apres.cles.insert(c.clone(), v.clone()),
+                    None => apres.cles.remove(c),
+                };
+            }
+            let ops: Vec<Op> = ops_c.iter().map(|(c, v)| match v {
+                Some(v) => Op::Poser(c, v),
+                None => Op::Supprimer(c),
+            }).collect();
+            m.ecrire(&ops, n).map(|_| ())
+        } else if choix < 88 {
+            let numero = m.etat().numero;
+            apres.instantanes.insert(numero, modele.cles.clone());
+            m.instantane("essai", n).map(|_| ())
+        } else if choix < 96 {
+            match modele.instantanes.keys().nth(h.sous(modele.instantanes.len() as u64) as usize).copied() {
+                Some(s) => {
+                    apres.instantanes.remove(&s);
+                    m.supprimer_instantane(s, n)
+                }
+                None => Ok(()),
+            }
+        } else {
+            match modele.instantanes.keys().nth(h.sous(modele.instantanes.len() as u64) as usize).copied() {
+                Some(s) => {
+                    apres.cles = modele.instantanes[&s].clone();
+                    m.revenir(s, n).map(|_| ())
+                }
+                None => Ok(()),
+            }
+        };
+        match r {
+            Ok(()) => {
+                modele = apres;
+                if coupe {
+                    // Pas de coupure finalement (l'opération a tenu dans les blocs restants) : on la fait quand même.
+                    let d = m.fermer().couper(&mut h);
+                    m = Magasin::ouvrir(d).unwrap();
+                    coupures += 1;
+                    verifier(&mut m, &modele);
+                }
+            }
+            Err(Erreur::Support) => {
+                assert!(coupe);
+                let d = m.fermer().couper(&mut h);
+                m = Magasin::ouvrir(d).expect("le magasin doit s'ouvrir après une coupure");
+                coupures += 1;
+                let vu = etat_du_magasin(&mut m, &toutes);
+                if vu == apres {
+                    modele = apres;
+                } else {
+                    assert_eq!(vu, avant, "ni avant ni après l'opération coupée (tour {n})");
+                }
+                verifier(&mut m, &modele);
+            }
+            Err(Erreur::TropGros) => m.s.reste = None,
+            Err(Erreur::Plein) => {
+                // Trop d'instantanés : on en retire (sans coupure).
+                m.s.reste = None;
+                if let Some(&s) = modele.instantanes.keys().next() {
+                    m.supprimer_instantane(s, n).unwrap();
+                    modele.instantanes.remove(&s);
+                }
+            }
+            Err(e) => panic!("{e:?} au tour {n}"),
+        }
+    }
+    assert!(coupures > tours / 60, "{coupures} coupures");
+    // Le journal a fait plusieurs fois le tour (le compteur de nettoyages repart à zéro à chaque coupure).
+    assert!(m.debut > 3 * m.l, "début {} pour {} blocs", m.debut, m.l);
+}
+
+#[test]
+fn coupures_petit_disque() {
+    for graine in 1..=6 {
+        coupures(graine * 7919, 96, 1500);
+    }
+}
+
+#[test]
+fn coupures_grand_disque() {
+    coupures(424242, 400, 3000);
+}
+
+/// Longue chasse aux cas rares (`cargo test -- --ignored`).
+#[test]
+#[ignore]
+fn coupures_nombreuses() {
+    for graine in 1..=300u64 {
+        coupures(graine * 104729 + 17, 64 + (graine as usize % 5) * 60, 1500);
+    }
+}

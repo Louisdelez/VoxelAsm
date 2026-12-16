@@ -244,11 +244,37 @@ dans QEMU, et un essai sur au moins une vraie machine.
   une image entière). `make qemu-test` : 131/131 avec hvf, TCG et un seul cœur (15 vérifications nouvelles :
   monde chargé, généré et dessiné sur q35, pc et 6 Gio ; bloc posé puis cassé à la souris USB, cassé au clavier
   PS/2). Sur un seul cœur : encore 58 images/s, dessin 13 ms. Vraie machine : à faire.
-- Reporté : enregistrement du monde (phase F), réglages et écran titre, eau qui coule.
+- Reporté : réglages et écran titre, eau qui coule.
 
-#### Phase F — Magasin du monde ⬜
+#### Phase F — Magasin du monde ✅
 - Partition à nous, format transactionnel, sommes de contrôle, instantanés, enregistrement continu (plus de
   « sauvegarder ») ; tests de coupure de courant.
+- `magasin/` : une bibliothèque `no_std` (clés → valeurs), utilisée par le noyau et vérifiée sur le Mac.
+  Blocs de 4096 octets ; deux entêtes qui alternent (la génération valide la plus haute gagne) ; le reste est un
+  journal circulaire de transactions (tout ou rien) : entête de 64 octets, opérations, CRC-32C sur le tout. Une
+  écriture n'est validée qu'une fois sur le disque (vidage du cache du disque). À l'ouverture, le journal est
+  relu depuis le début donné par l'entête, jusqu'à la première transaction absente, déchirée ou d'un autre
+  magasin ; l'index (clé → versions) est en mémoire. Instantanés nommés (on relit une clé telle qu'elle était,
+  on revient en arrière) ; nettoyage qui recopie ce qui vit encore en tête du journal, puis avance le début
+  dans l'entête, sans jamais prendre plus de place qu'il n'en rend. Une réserve garde de quoi retirer un
+  instantané quand le magasin est plein.
+- Partition : type MBR `0x7F` ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970`. Le noyau ouvre la première qu'il
+  trouve (SATA, NVMe, USB), ne prépare qu'une partition dont les deux premiers blocs sont vides, et la sert au
+  monde (services : lire, écrire une transaction, lister des clés, instantané, état). `make image` : MBR,
+  partition 1 FAT32 (le système), partition 2 magasin (256 Mio par défaut, `tools/image.py`).
+- Le monde : graine, partie (joueur, heure, réglages) et blocs changés par colonne. Repris au démarrage (même
+  monde, bloc posé toujours là), un instantané à chaque démarrage (les 8 derniers restent), puis enregistré en
+  continu, au plus une fois par seconde, par une tâche à part (la boucle du jeu n'attend jamais le disque). F3
+  montre l'état du magasin. Sans magasin (clé FAT32 copiée à la main), le monde tourne sans rien enregistrer.
+- `make magasin-test` : formats, nettoyage sur la durée (5000 écritures sur 160 blocs), et des milliers de
+  coupures simulées (chaque écriture en attente gardée, perdue ou déchirée par secteurs de 512 octets), le
+  contenu comparé à chaque fois à un modèle ; `MAGASIN_LONG=1` : 300 graines sur des disques de 64 à 304 blocs.
+- `make qemu-test` : 156/156 (25 vérifications nouvelles) : magasin préparé sur la clé de démarrage ; 6
+  coupures (QEMU tué net) pendant des écritures sans fin, aucune transaction validée perdue, contenu cohérent ;
+  partie reprise après une coupure ; sans disque lisible (pc), le monde tourne sans magasin. Ouverture d'un
+  journal de 17 Mio : 0,3 s (lecture anticipée de 64 blocs). Aussi 156/156 sur un seul cœur. Vraie machine :
+  à faire.
+- Reporté : revenir à un instantané depuis le monde (phase H, avec l'interface), plusieurs mondes.
 
 #### Phase G — Survie ⬜
 - Inventaire, fabrication (recettes originales), outils, minerais ; santé, faim ; jour et nuit ; créatures

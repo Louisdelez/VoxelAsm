@@ -14,3 +14,4 @@ bench = false
 appels = { path = "../appels" }
 demarrage = { path = "../demarrage" }
 services = { path = "../services" }
+magasin = { path = "../magasin" }

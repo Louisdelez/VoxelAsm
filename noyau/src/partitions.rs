@@ -19,6 +19,21 @@ pub struct Partition {
     pub signature: [u8; 16],
     pub numero: u32,
     pub debut: u64,
+    /// Type de la partition : octet de la table MBR (0 pour GPT), identifiant du type GPT (zéros pour MBR).
+    pub type_mbr: u8,
+    pub type_gpt: [u8; 16],
+}
+
+/// Type MBR du magasin du monde (0x7F : « réservé aux usages propres et aux projets d'essai »).
+pub const MAGASIN_MBR: u8 = 0x7F;
+/// Type GPT du magasin du monde : 87febcf9-4b6e-4ad0-acbe-800c2a7d7970.
+pub const MAGASIN_GPT: [u8; 16] = [249, 188, 254, 135, 110, 75, 208, 74, 172, 190, 128, 12, 42, 125, 121, 112];
+
+impl Partition {
+    /// Une partition du magasin du monde.
+    pub fn magasin(&self) -> bool {
+        (self.genre_signature == 1 && self.type_mbr == MAGASIN_MBR) || (self.genre_signature == 2 && self.type_gpt == MAGASIN_GPT)
+    }
 }
 
 fn u32_(b: &[u8], o: usize) -> u32 {
@@ -58,7 +73,15 @@ pub fn explorer(d: &Arc<Disque>) -> Vec<Partition> {
         .filter(|(_, e)| e.0 != 0 && e.1 > 0 && e.2 > 0 && e.1 + e.2 <= d.secteurs)
         .collect();
     if secteur_fat(&s0) && valides.is_empty() {
-        return vec![Partition { disque: d.clone(), genre_signature: 0, signature: [0; 16], numero: 0, debut: 0 }];
+        return vec![Partition {
+            disque: d.clone(),
+            genre_signature: 0,
+            signature: [0; 16],
+            numero: 0,
+            debut: 0,
+            type_mbr: 0,
+            type_gpt: [0; 16],
+        }];
     }
     let signature_disque = u32_(&s0, 440).to_le_bytes();
     let mut liste = Vec::new();
@@ -70,7 +93,7 @@ pub fn explorer(d: &Arc<Disque>) -> Vec<Partition> {
         let p = disques::ajouter_partition(d, numero, e.1, e.2);
         let mut signature = [0; 16];
         signature[..4].copy_from_slice(&signature_disque);
-        liste.push(Partition { disque: p, genre_signature: 1, signature, numero, debut: e.1 });
+        liste.push(Partition { disque: p, genre_signature: 1, signature, numero, debut: e.1, type_mbr: e.0, type_gpt: [0; 16] });
     }
     liste
 }
@@ -109,6 +132,8 @@ fn gpt(d: &Arc<Disque>) -> Option<Vec<Partition>> {
             signature: e[16..32].try_into().unwrap(),
             numero,
             debut: premier,
+            type_mbr: 0,
+            type_gpt: e[0..16].try_into().unwrap(),
         });
     }
     Some(liste)

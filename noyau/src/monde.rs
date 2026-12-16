@@ -9,7 +9,7 @@ use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use demarrage::{FormatPixel, InfosDemarrage};
-use services::{Ecran, Evenement, MONDE_TAILLE, MONDE_VIRTUEL, Services};
+use services::{Ecran, EtatMagasin, Evenement, MONDE_TAILLE, MONDE_VIRTUEL, Services};
 
 use crate::fat::Volume;
 use crate::memoire::{self, PAGE};
@@ -128,6 +128,11 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         reveiller: s_reveiller,
         evenement: s_evenement,
         aleatoire: s_aleatoire,
+        magasin_lire: s_magasin_lire,
+        magasin_ecrire: s_magasin_ecrire,
+        magasin_cles: s_magasin_cles,
+        magasin_instantane: s_magasin_instantane,
+        magasin_etat: s_magasin_etat,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -217,6 +222,81 @@ extern "sysv64" fn s_evenement(sortie: *mut Evenement) -> bool {
         },
     };
     unsafe { *sortie = x };
+    true
+}
+
+/// Un nombre aléatoire (rdrand si le processeur l'a, sinon horloge mêlée).
+pub fn aleatoire() -> u64 {
+    s_aleatoire()
+}
+
+fn octets<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(p, n) } }
+}
+
+/// Copie ce qui tient dans le tampon ; rend la longueur entière.
+fn rendre(d: &[u8], tampon: *mut u8, capacite: usize) -> i64 {
+    let n = d.len().min(capacite);
+    if n > 0 {
+        unsafe { core::ptr::copy_nonoverlapping(d.as_ptr(), tampon, n) };
+    }
+    d.len() as i64
+}
+
+fn code(e: magasin::Erreur) -> i64 {
+    match e {
+        magasin::Erreur::Plein | magasin::Erreur::TropGros => services::PLEIN,
+        _ => services::ERREUR,
+    }
+}
+
+extern "sysv64" fn s_magasin_lire(cle: *const u8, n: usize, tampon: *mut u8, capacite: usize) -> i64 {
+    match crate::magasin::avec(|m| m.lire(octets(cle, n))) {
+        None => services::SANS_MAGASIN,
+        Some(Ok(Some(v))) => rendre(&v, tampon, capacite),
+        Some(Ok(None)) => services::ABSENT,
+        Some(Err(e)) => code(e),
+    }
+}
+
+extern "sysv64" fn s_magasin_ecrire(ops: *const u8, n: usize) -> i64 {
+    if !crate::magasin::present() {
+        return services::SANS_MAGASIN;
+    }
+    match crate::magasin::ecrire_code(octets(ops, n)) {
+        Ok(numero) => numero as i64,
+        Err(e) => code(e),
+    }
+}
+
+extern "sysv64" fn s_magasin_cles(prefixe: *const u8, n: usize, tampon: *mut u8, capacite: usize) -> i64 {
+    let Some(cles) = crate::magasin::avec(|m| m.cles(octets(prefixe, n))) else { return services::SANS_MAGASIN };
+    let mut d = alloc::vec::Vec::new();
+    for c in cles {
+        d.extend_from_slice(&(c.len() as u16).to_le_bytes());
+        d.extend_from_slice(&c);
+    }
+    rendre(&d, tampon, capacite)
+}
+
+extern "sysv64" fn s_magasin_instantane(nom: *const u8, n: usize, garder: u32) -> i64 {
+    if !crate::magasin::present() {
+        return services::SANS_MAGASIN;
+    }
+    match crate::magasin::instantane(texte(nom, n), garder as usize) {
+        Ok(numero) => numero as i64,
+        Err(e) => code(e),
+    }
+}
+
+extern "sysv64" fn s_magasin_etat(sortie: *mut EtatMagasin) -> bool {
+    let Some(e) = crate::magasin::avec(|m| {
+        let e = m.etat();
+        EtatMagasin { blocs: e.blocs, utilises: e.utilises, cles: e.cles as u64, numero: e.numero, instantanes: m.instantanes().len() as u32 }
+    }) else {
+        return false;
+    };
+    unsafe { *sortie = e };
     true
 }
 

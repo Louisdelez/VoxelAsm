@@ -6,7 +6,8 @@ Deux choses peuvent démarrer depuis une clé USB :
   `VOXELASM/NOYAU.ELF`, le moteur du monde `VOXELASM/MONDE.ELF` et les programmes d'essai dans `build/esp/`,
   `make image` en fait `build/voxelasm.img`. Il démarre, quitte le firmware, prend la machine en main, lance les
   programmes d'essai puis le monde : on y marche, on casse et on pose des blocs (ZQSD ou WASD selon le clavier,
-  souris, Échap pour l'aide). Rien n'est encore enregistré (phase F) ;
+  souris, Échap pour l'aide). Le monde s'enregistre tout seul, sans cesse, dans le **magasin du monde** :
+  la partition 2 de l'image (voir plus bas) ;
 - **la version 1**, le jeu complet en assembleur décrit dans la suite de ce guide : `make deps` (une fois) puis
   `make v1` construit `v1/build/esp/EFI/BOOT/BOOTX64.EFI`, et `make v1-image` donne `v1/build/voxelasm.img`.
   Dans ce guide, `make`, `make image`, `make qemu`… s'entendent alors `make v1`, `make v1-image`, `make v1-qemu`…,
@@ -19,7 +20,8 @@ clé.
 ## Essayer d'abord en émulation
 
 `make qemu-deps` (une fois), puis `make qemu` : la même image que la clé USB démarre dans QEMU avec
-OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les captures dans `build/qemu/`.
+OVMF, un vrai firmware UEFI. Son disque (`build/qemu.img`) est gardé d'une fois sur l'autre : on retrouve son
+monde ; `make qemu QEMU_NEUF=1` en commence un autre. `make qemu-test` le fait sans fenêtre et range les captures dans `build/qemu/`.
 Sur un Mac Intel, QEMU utilise la virtualisation du processeur (hvf) : le jeu tourne à sa vitesse réelle.
 Sans elle (`make qemu ACCEL=tcg`), le processeur est émulé et le rendu environ dix fois plus lent.
 La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
@@ -32,8 +34,12 @@ La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
    « Effacer » avec le format **MS-DOS (FAT)** et le schéma **Enregistrement de démarrage principal (MBR)**.
 3. Copier le dossier `build/esp/EFI` à la racine de la clé, puis éjecter la clé.
 
-`make image` produit aussi `build/voxelasm.img` (64 Mo, MBR + FAT32), une image brute à écrire telle quelle
-sur une clé avec un outil d'écriture d'images.
+Avec cette méthode, la clé n'a pas de magasin : le monde tourne mais rien n'est enregistré.
+
+`make image` produit `build/voxelasm.img`, une image brute à écrire telle quelle sur une clé avec un outil
+d'écriture d'images : table MBR, partition 1 FAT32 de 64 Mo (le système), partition 2 de 256 Mo (type 0x7F) pour
+le magasin du monde, préparé au premier démarrage (`make image MAGASIN_MIO=1024` pour 1 Gio). Le monde y est
+enregistré en continu, il n'y a rien à « sauvegarder » : une coupure de courant perd au plus la dernière seconde.
 
 ## Démarrer
 

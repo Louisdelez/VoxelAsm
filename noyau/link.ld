@@ -24,6 +24,7 @@ SECTIONS
     . = ALIGN(4096);
     __fin_lecture = .;
     .data : { *(.data .data.*) } :donnees
+    .got : { *(.got .got.*) } :donnees
     .bss : { *(.bss .bss.*) *(COMMON) } :donnees
     __fin_noyau = .;
 
