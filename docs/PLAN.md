@@ -7,6 +7,18 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
 
 ## La vision
 
+**Le jeu est l'OS.** Sur un PC classique, Windows est l'OS : c'est lui qui démarre, et c'est lui qui lance
+Word, un jeu ou un navigateur. Ici, c'est le monde de blocs qui démarre sur la machine nue, et c'est **lui qui
+lance les programmes** :
+
+```
+Windows :   matériel → Windows → Word, jeux, navigateur…
+Ici :       matériel → le monde de blocs (l'OS) → traitement de texte, navigateur, autres programmes…
+```
+
+Rien n'existe au-dessus ni à côté du monde : il n'y a pas de bureau d'où on lancerait le jeu, puisque le jeu
+est le système.
+
 On allume l'ordinateur et on **apparaît dans son monde**. Il n'y a ni bureau, ni fenêtres, ni explorateur de
 fichiers : le monde de blocs, en survie, *est* le système. On y construit sa base ; ses documents sont des
 objets rangés dans des coffres, ses programmes des machines qu'on fabrique et qu'on pose. On éteint la machine
@@ -32,7 +44,7 @@ autre jeu.
 | Dossier | Un coffre étiqueté ; des coffres reliés forment une arborescence (une pièce = un projet) |
 | Fichier texte, image, son, vidéo | Un **carnet**, une **toile** (accrochable au mur), un **cristal sonore**, une **bobine** |
 | Autres fichiers | Une **boîte scellée** (gardée telle quelle, ouverte par le programme qui la comprend) |
-| Programme, application | Une **machine** fabriquée et posée, avec son écran dans le monde ; elle tourne en vrai processus |
+| Programme, application | Lancé par le monde : une **machine** fabriquée et posée, avec son écran dans le monde (ou en plein écran) ; elle tourne en vrai processus |
 | Terminal | La **console**, une machine (avec un vrai interpréteur de commandes) |
 | Gestionnaire de tâches | La salle des machines : chaque programme en marche est visible, on le coupe pour l'arrêter |
 | Recherche | Un **index** qui trouve un objet par son nom ou son contenu et montre son coffre |
@@ -95,13 +107,14 @@ autre jeu.
 ### Architecture
 - **Chargeur UEFI** (`x86_64-unknown-uefi`) : lit le noyau, prépare mémoire et écran, quitte le firmware, saute au
   noyau. Le firmware ne sert plus qu'au démarrage.
-- **Noyau** (`x86_64-unknown-none`), monolithique et modulaire : vraies interruptions (APIC, IOAPIC, MSI),
-  ordonnanceur préemptif sur tous les cœurs, mémoire virtuelle, **processus en mode utilisateur** (anneau 3) avec
-  appels système, pilotes qui pourront sortir du noyau plus tard.
-- **Le monde est le cœur** : son moteur (rendu, génération, physique, survie) est le service central du système,
-  lancé juste après le noyau, au plus près de lui, et c'est lui qui donne l'écran, le clavier et la souris aux
-  programmes (sur les écrans des machines). Le magasin du monde est le seul stockage : il n'y a pas de système
-  de fichiers caché dessous, les documents sont des objets du monde.
+- **Noyau** (`x86_64-unknown-none`) = le monde + les pilotes : vraies interruptions (APIC, IOAPIC, MSI),
+  ordonnanceur préemptif sur tous les cœurs, mémoire virtuelle, **programmes lancés par le monde** en mode
+  utilisateur (anneau 3), avec des appels système vers le monde.
+- **Le monde est le noyau** : le moteur du monde (rendu, génération, physique, survie) fait partie du noyau,
+  avec les pilotes ; c'est lui qui démarre la machine, gère la mémoire et les cœurs, et **lance les
+  programmes** (chacun dans son processus isolé : s'il plante, le monde continue). Il leur donne l'écran
+  (sur un écran posé dans le monde, ou en plein écran), le clavier et la souris. Le magasin du monde est le seul
+  stockage : les documents sont des objets du monde.
 - **Rendu logiciel** multicœur avec AVX2, puis accélération graphique là où un pilote existe (`virtio-gpu`,
   Intel).
 - **Stockage** : le **magasin du monde**, un format à nous, transactionnel, avec sommes de contrôle et
