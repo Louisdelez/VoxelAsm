@@ -28,6 +28,8 @@ C_attr_dy:              resd 4
 C_raster_texture:       resq 1
 C_tri_area:             resq 1
 C_raster_shade:         resd 1
+C_raster_mode:          resd 1                  ; boucle du triangle : 1 brouillard + 2 mélange
+C_raster_blend:         resd 1                  ; 1 = eau (mélangée, sans profondeur)
 C_raster_drawn:         resd 1                  ; compteurs de ce cœur (additionnés pour l'affichage)
 C_raster_culled:        resd 1
 C_raster_clipped:       resd 1
@@ -64,6 +66,7 @@ C_quad_vertices:        resb 5 * CV_SIZE        ; 4 sommets, plus le sommet 0 re
 C_draw_cx:              resd 1
 C_draw_cz:              resd 1
 C_draw_left:            resd 1
+C_draw_slot:            resd 1                  ; case de la colonne dessinée
 C_chunks_drawn:         resd 1
 C_quads_drawn:          resd 1
 C_quad_out:             resd 1                  ; ET des codes de sortie des coins de la face en cours
@@ -85,6 +88,8 @@ C_mesh_count:           resd 1
         alignb  8
 C_mesh_write:           resq 1
 C_mesh_link:            resq 1
+C_mesh_pass:            resd 1                  ; 0 blocs pleins, 1 eau
+C_mesh_water:           resd 1                  ; 1 = le tronçon contient de l'eau
 C_mesh_mask:            resb CHUNK_SIZE * CHUNK_SIZE
 ; Bruit
         alignb  16

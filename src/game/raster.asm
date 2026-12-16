@@ -7,6 +7,8 @@
 ;                                                lignes de l'écran, y peint le ciel (dégradé vertical), y vide
 ;                                                la profondeur et remet ses compteurs à zéro
 ;   raster_triangle(rcx = 3 sommets, rdx = texture 16 × 16, r8d = luminosité 0…256)   [rbp : contexte]
+;                                                C_raster_blend du contexte : 1 = mélangé à moitié avec ce qui
+;                                                est déjà dessiné, sans écrire la profondeur (eau)
 ;
 ; L'état d'un triangle en cours et les compteurs sont dans le contexte du cœur (context.asm, rbp) :
 ; plusieurs cœurs dessinent en même temps, chacun dans sa bande de lignes (même tampon de profondeur).
@@ -28,6 +30,9 @@
 ;  5. Texture « en perspective » : u/w et v/w sont linéaires à l'écran (avec 1/w, dans un seul registre
 ;     SSE) ; par pixel, w = 1/(1/w) (approximation rcpss affinée d'une itération de Newton) redonne u, v.
 ;     Le pixel de texture est éclairé par la luminosité du triangle (multiplication par composante).
+;  6. Brouillard : l'attribut s des sommets vaut (distance − début du brouillard) × 128 / (fin − début) ;
+;     s/w est interpolé avec les autres (4e composante), puis borné à 0…128 par pixel : le pixel va vers
+;     fog_color d'autant. Triangle dont aucun sommet n'est dans le brouillard : boucle sans brouillard.
 ;
 ; Compteurs (pour l'affichage de mise au point) : C_raster_drawn, C_raster_culled, C_raster_clipped par cœur ;
 ; raster_drawn, raster_culled, raster_clipped : leurs sommes, faites par l'appelant.
@@ -41,6 +46,15 @@
 %define CV_S            24
 %define CV_SIZE         32
 %define CLIP_PLANES     5
+; Astres du ciel (sky_objects, remplis par ambiance.asm) : rectangle de pixels inclus, couleur
+%define SO_X0           0
+%define SO_Y0           4
+%define SO_X1           8
+%define SO_Y1           12
+%define SO_COLOR        16
+%define SO_VISIBLE      20
+%define SO_SIZE         24
+%define SKY_OBJECTS     2               ; soleil, lune
 %define POLY_MAX        9               ; 3 sommets + 1 par plan, et une marge
 
 %ifdef PART_CODE                                ; macros : définies une seule fois
@@ -89,14 +103,119 @@
 
 ; SPAN_EDGE arête : resserre [r14d, r13d] aux x où l'arête est ≥ 0 sur la ligne courante ; ligne vide :
 ; saut à .next_row (étiquette de raster_screen_triangle). Utilise eax, ecx, edx.
-%macro SPAN_EDGE 1
+; RASTER_ROWS brouillard (0/1), mélange (0/1) : parcours des lignes et des pixels du triangle (voir plus haut).
+%macro RASTER_ROWS 2
+        mov     r15d, [rbp + C_box_y0]
+%%row:
+        ; Portion de la ligne dans le triangle : pour chaque arête, E(x) = E(0) + x·pas est linéaire ;
+        ; E ≥ 0 donne x ≥ ⌈−E(0)/pas⌉ (pas > 0) ou x ≤ ⌊E(0)/−pas⌋ (pas < 0). r14d = début, r13d = fin
+        ; (relatifs à box_x0) ; exactement les pixels qu'un test pixel par pixel garderait.
+        xor     r14d, r14d
+        mov     r13d, [rbp + C_box_x1]
+        sub     r13d, [rbp + C_box_x0]
+        SPAN_EDGE e12, %%next_row
+        SPAN_EDGE e20, %%next_row
+        SPAN_EDGE e01, %%next_row
+        cmp     r14d, r13d
+        jg      %%next_row
+        mov     rax, [raster_surface]
+        mov     edi, [rax + SURF_PITCH]
+        imul    edi, r15d
+        add     edi, [rbp + C_box_x0]
+        add     edi, r14d
+        shl     rdi, 2
+        add     rdi, [rax + SURF_BASE]          ; pixel
+        mov     esi, r15d
+        imul    esi, esi, VIEW_W
+        add     esi, [rbp + C_box_x0]
+        add     esi, r14d
+        shl     rsi, 2
+        add     rsi, [raster_depth]             ; profondeur
+        cvtsi2ss xmm0, r14d
+        shufps  xmm0, xmm0, 0
+        mulps   xmm0, [rbp + C_attr_dx]
+        addps   xmm0, [rbp + C_attr_row]                ; (1/w, u/w, v/w, 0) au premier pixel
+        movaps  xmm1, [rbp + C_attr_dx]
+        mov     ecx, r13d
+        sub     ecx, r14d
+        inc     ecx
+%%pixel:
+        comiss  xmm0, [rsi]
+        jbe     %%skip                           ; derrière ce qui est déjà dessiné
+%if %2 == 0
+        movss   [rsi], xmm0                     ; (l'eau n'écrit pas la profondeur)
+%endif
+        rcpss   xmm2, xmm0                      ; w ≈ 1/(1/w), puis Newton : w × (2 − (1/w) × w)
+        movss   xmm3, xmm0
+        mulss   xmm3, xmm2
+        mulss   xmm3, xmm2
+        addss   xmm2, xmm2
+        subss   xmm2, xmm3
+        shufps  xmm2, xmm2, 0
+        mulps   xmm2, xmm0                      ; (1, u, v, 0)
+        addps   xmm2, xmm6
+        cvttps2dq xmm2, xmm2
+        pshufd  xmm3, xmm2, 0x55
+        movd    eax, xmm3                       ; u
+        pshufd  xmm3, xmm2, 0xAA
+        movd    edx, xmm3                       ; v
+        and     eax, TEX_SIZE - 1
+        and     edx, TEX_SIZE - 1
+        shl     edx, 4
+        add     eax, edx
+        movd    xmm3, [rbx + rax*4]             ; pixel de texture
+        punpcklbw xmm3, xmm4
+        pmullw  xmm3, xmm5
+        psrlw   xmm3, 8
+%if %1
+        packssdw xmm2, xmm2                     ; brouillard (4e mot), borné à 0…128
+        pmaxsw  xmm2, xmm4
+        pminsw  xmm2, [fog_max]
+        pshuflw xmm2, xmm2, 0xFF
+        movdqa  xmm8, xmm9                      ; couleur + (brouillard − couleur) × f / 128
+        psubw   xmm8, xmm3
+        pmullw  xmm8, xmm2
+        psraw   xmm8, 7
+        paddw   xmm3, xmm8
+%endif
+%if %2
+        movd    xmm8, [rdi]                     ; moitié de ce qui est déjà dessiné
+        punpcklbw xmm8, xmm4
+        paddw   xmm3, xmm8
+        psrlw   xmm3, 1
+%endif
+        packuswb xmm3, xmm3
+        movd    [rdi], xmm3
+%%skip:
+        addps   xmm0, xmm1
+        add     rdi, 4
+        add     rsi, 4
+        dec     ecx
+        jnz     %%pixel
+%%next_row:
+        mov     eax, [rbp + C_e12_dy]
+        add     [rbp + C_e12_row], eax
+        mov     eax, [rbp + C_e20_dy]
+        add     [rbp + C_e20_row], eax
+        mov     eax, [rbp + C_e01_dy]
+        add     [rbp + C_e01_row], eax
+        movaps  xmm0, [rbp + C_attr_row]
+        addps   xmm0, [rbp + C_attr_dy]
+        movaps  [rbp + C_attr_row], xmm0
+        inc     r15d
+        cmp     r15d, [rbp + C_box_y1]
+        jbe     %%row
+        jmp     .done
+%endmacro
+
+%macro SPAN_EDGE 2                              ; arête, étiquette de la ligne suivante
         mov     eax, [rbp + C_%1_row]
         mov     ecx, [rbp + C_%1_dx]
         test    ecx, ecx
         jg      %%rising
         jl      %%falling
         test    eax, eax                        ; arête horizontale : tout ou rien
-        js      .next_row
+        js      %2
         jmp     %%done
 %%rising:
         test    eax, eax
@@ -110,7 +229,7 @@
         jmp     %%done
 %%falling:
         test    eax, eax
-        js      .next_row                       ; dehors et s'en éloigne
+        js      %2                              ; dehors et s'en éloigne
         neg     ecx
         xor     edx, edx
         div     ecx                             ; ⌊E/−pas⌋
@@ -210,6 +329,38 @@ raster_band:
         inc     ebx
         cmp     ebx, edx
         jbe     .sky_row
+        ; soleil et lune (carrés déjà bornés à l'écran par ambiance.asm), sur les lignes de la bande
+        lea     rsi, [sky_objects]
+        mov     r12d, SKY_OBJECTS
+.object:
+        cmp     dword [rsi + SO_VISIBLE], 0
+        je      .object_next
+        mov     ebx, [rsi + SO_Y0]
+        cmp     ebx, [rbp + C_band_top]
+        cmovl   ebx, [rbp + C_band_top]
+        mov     r8d, [rsi + SO_Y1]
+        cmp     r8d, edx
+        cmovg   r8d, edx
+.object_row:
+        cmp     ebx, r8d
+        jg      .object_next
+        mov     rax, [raster_surface]
+        mov     ecx, [rax + SURF_PITCH]
+        imul    ecx, ebx
+        add     ecx, [rsi + SO_X0]
+        mov     rdi, [rax + SURF_BASE]
+        lea     rdi, [rdi + rcx*4]
+        mov     ecx, [rsi + SO_X1]
+        sub     ecx, [rsi + SO_X0]
+        inc     ecx
+        mov     eax, [rsi + SO_COLOR]
+        rep     stosd
+        inc     ebx
+        jmp     .object_row
+.object_next:
+        add     rsi, SO_SIZE
+        dec     r12d
+        jnz     .object
         mov     ecx, [rbp + C_band_top]
         pop     r12
         pop     rdi
@@ -374,6 +525,16 @@ raster_triangle:
         mov     r12, rcx
         mov     [rbp + C_raster_texture], rdx
         mov     [rbp + C_raster_shade], r8d
+        movss   xmm0, [rcx + CV_S]              ; brouillard : le plus grand s des sommets
+        maxss   xmm0, [rcx + CV_SIZE + CV_S]
+        maxss   xmm0, [rcx + 2*CV_SIZE + CV_S]
+        xorps   xmm1, xmm1
+        xor     eax, eax
+        comiss  xmm0, xmm1
+        seta    al                              ; 1 : brouillard
+        mov     ecx, [rbp + C_raster_blend]
+        lea     eax, [rax + rcx*2]              ; mode : 0 simple, 1 brouillard, 2 mélange, 3 les deux
+        mov     [rbp + C_raster_mode], eax
 
         ; Codes de sortie des trois sommets
         mov     rsi, r12
@@ -445,7 +606,9 @@ raster_triangle:
         movss   xmm1, [rsi + rax + CV_V]
         mulss   xmm1, xmm0
         movss   [r10 + rdx + 8], xmm1
-        mov     dword [r10 + rdx + 12], 0
+        movss   xmm1, [rsi + rax + CV_S]
+        mulss   xmm1, xmm0
+        movss   [r10 + rdx + 12], xmm1          ; (…, s/w) : brouillard
         movss   xmm1, [rsi + rax + CV_X]
         mulss   xmm1, xmm0                      ; x/w dans [−1, 1]
         mulss   xmm1, [half_w16]
@@ -495,8 +658,10 @@ raster_screen_triangle:
         push    r13
         push    r14
         push    r15
-        sub     rsp, 40
-        movdqu  [rsp], xmm6                     ; (xmm6 : préservé par la convention d'appel)
+        sub     rsp, 72
+        movdqu  [rsp], xmm6                     ; (xmm6, xmm8, xmm9 : préservés par la convention d'appel)
+        movdqu  [rsp + 16], xmm8
+        movdqu  [rsp + 32], xmm9
         lea     rax, [rbp + C_screen_x]
         lea     r9, [rbp + C_screen_y]
         lea     r10, [rbp + C_screen_a]
@@ -631,93 +796,29 @@ raster_screen_triangle:
         pshuflw xmm5, xmm5, 0
         movaps  xmm6, [tex_offset]
         mov     rbx, [rbp + C_raster_texture]
-        mov     r15d, [rbp + C_box_y0]
-.row:
-        ; Portion de la ligne dans le triangle : pour chaque arête, E(x) = E(0) + x·pas est linéaire ;
-        ; E ≥ 0 donne x ≥ ⌈−E(0)/pas⌉ (pas > 0) ou x ≤ ⌊E(0)/−pas⌋ (pas < 0). r14d = début, r13d = fin
-        ; (relatifs à box_x0) ; exactement les pixels qu'un test pixel par pixel garderait.
-        xor     r14d, r14d
-        mov     r13d, [rbp + C_box_x1]
-        sub     r13d, [rbp + C_box_x0]
-        SPAN_EDGE e12
-        SPAN_EDGE e20
-        SPAN_EDGE e01
-        cmp     r14d, r13d
-        jg      .next_row
-        mov     rax, [raster_surface]
-        mov     edi, [rax + SURF_PITCH]
-        imul    edi, r15d
-        add     edi, [rbp + C_box_x0]
-        add     edi, r14d
-        shl     rdi, 2
-        add     rdi, [rax + SURF_BASE]          ; pixel
-        mov     esi, r15d
-        imul    esi, esi, VIEW_W
-        add     esi, [rbp + C_box_x0]
-        add     esi, r14d
-        shl     rsi, 2
-        add     rsi, [raster_depth]             ; profondeur
-        cvtsi2ss xmm0, r14d
-        shufps  xmm0, xmm0, 0
-        mulps   xmm0, [rbp + C_attr_dx]
-        addps   xmm0, [rbp + C_attr_row]                ; (1/w, u/w, v/w, 0) au premier pixel
-        movaps  xmm1, [rbp + C_attr_dx]
-        mov     ecx, r13d
-        sub     ecx, r14d
-        inc     ecx
-.pixel:
-        comiss  xmm0, [rsi]
-        jbe     .skip                           ; derrière ce qui est déjà dessiné
-        movss   [rsi], xmm0
-        rcpss   xmm2, xmm0                      ; w ≈ 1/(1/w), puis Newton : w × (2 − (1/w) × w)
-        movss   xmm3, xmm0
-        mulss   xmm3, xmm2
-        mulss   xmm3, xmm2
-        addss   xmm2, xmm2
-        subss   xmm2, xmm3
-        shufps  xmm2, xmm2, 0
-        mulps   xmm2, xmm0                      ; (1, u, v, 0)
-        addps   xmm2, xmm6
-        cvttps2dq xmm2, xmm2
-        pshufd  xmm3, xmm2, 0x55
-        movd    eax, xmm3                       ; u
-        pshufd  xmm3, xmm2, 0xAA
-        movd    edx, xmm3                       ; v
-        and     eax, TEX_SIZE - 1
-        and     edx, TEX_SIZE - 1
-        shl     edx, 4
-        add     eax, edx
-        movd    xmm3, [rbx + rax*4]             ; pixel de texture
-        punpcklbw xmm3, xmm4
-        pmullw  xmm3, xmm5
-        psrlw   xmm3, 8
-        packuswb xmm3, xmm3
-        movd    [rdi], xmm3
-.skip:
-        addps   xmm0, xmm1
-        add     rdi, 4
-        add     rsi, 4
-        dec     ecx
-        jnz     .pixel
-.next_row:
-        mov     eax, [rbp + C_e12_dy]
-        add     [rbp + C_e12_row], eax
-        mov     eax, [rbp + C_e20_dy]
-        add     [rbp + C_e20_row], eax
-        mov     eax, [rbp + C_e01_dy]
-        add     [rbp + C_e01_row], eax
-        movaps  xmm0, [rbp + C_attr_row]
-        addps   xmm0, [rbp + C_attr_dy]
-        movaps  [rbp + C_attr_row], xmm0
-        inc     r15d
-        cmp     r15d, [rbp + C_box_y1]
-        jbe     .row
-        jmp     .done
+        movd    xmm9, [fog_color]               ; couleur du brouillard (4 mots)
+        punpcklbw xmm9, xmm4
+        mov     eax, [rbp + C_raster_mode]
+        cmp     eax, 1
+        je      .rows_fog
+        cmp     eax, 2
+        je      .rows_blend
+        cmp     eax, 3
+        je      .rows_fog_blend
+        RASTER_ROWS 0, 0
+.rows_fog:
+        RASTER_ROWS 1, 0
+.rows_blend:
+        RASTER_ROWS 0, 1
+.rows_fog_blend:
+        RASTER_ROWS 1, 1
 .culled:
         inc     dword [rbp + C_raster_culled]
 .done:
         movdqu  xmm6, [rsp]
-        add     rsp, 40
+        movdqu  xmm8, [rsp + 16]
+        movdqu  xmm9, [rsp + 32]
+        add     rsp, 72
         pop     r15
         pop     r14
         pop     r13
@@ -733,8 +834,11 @@ raster_screen_triangle:
 %ifdef PART_DATA
         align   16
         align   16
-tex_offset:             dd 16.0, 16.0, 16.0, 16.0
+tex_offset:             dd 16.0, 16.0, 16.0, 0.0  ; (u, v ≥ 0 avant troncature ; brouillard tel quel)
+fog_max:                times 8 dw 128           ; brouillard complet
 raster_surface:         dq 0
+fog_color:              dd 0                     ; couleur du brouillard (ambiance.asm)
+sky_objects:            times SKY_OBJECTS * SO_SIZE db 0
 sky_top:                dd 0                     ; couleurs du ciel de l'image en cours
 sky_bottom:             dd 0
 raster_depth:           dq 0

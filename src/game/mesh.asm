@@ -8,7 +8,8 @@
 ;                               dessine sur tous les cœurs (parallel_run) : l'écran est découpé en bandes
 ;                               de lignes, que les cœurs se partagent au fur et à mesure (draw_job)
 ;
-; Maillage : seules les faces visibles (bloc plein contre de l'air) sont gardées, et les faces voisines de
+; Maillage : seules les faces visibles sont gardées (bloc plein contre de l'air ou de l'eau ; eau contre
+; de l'air, dans une seconde liste, maillée seulement si le tronçon contient de l'eau), et les faces voisines de
 ; même orientation et de même texture sont fusionnées en rectangles (« maillage glouton ») : pour chaque
 ; orientation et chaque tranche de 16 × 16 faces, on prend la première face libre, on l'étend le plus
 ; loin possible sur la ligne, puis sur les lignes suivantes tant qu'elles sont pleines sur cette largeur.
@@ -45,10 +46,13 @@
 %define PAGE_QUADS      ((PAGE_BYTES - 8) / QUAD_SIZE)  ; 511 faces après le pointeur vers la page suivante
 %define MESH_PAGES      4096                    ; réserve : 16 Mio
 
-; Descripteur de tronçon (CH_SIZE octets) : tronçon cy de la case s au numéro s × WORLD_CY + cy
+; Descripteur de tronçon (CH_SIZE octets) : tronçon cy de la case s au numéro s × WORLD_CY + cy.
+; Deux listes de faces de même forme : les blocs pleins, puis l'eau (dessinée à part, transparente).
 %define CH_PAGES        0                       ; u64 première page (0 : aucune face)
 %define CH_COUNT        8                       ; u32 nombre de faces
-%define CH_SIZE         16
+%define CH_LIST         16                      ; taille d'une liste
+%define CH_WATER        CH_LIST                 ; liste de l'eau (CH_WATER + CH_PAGES, CH_WATER + CH_COUNT)
+%define CH_SIZE         (2 * CH_LIST)
 %define BANDS_PER_CORE  2                       ; bandes d'écran par cœur (partage du travail)
 %define BANDS_MAX       24
 
@@ -110,22 +114,40 @@ mesh_column:
         mov     [rbp + C_mesh_oz], r8d
         mov     rdi, [chunk_desc]
         mov     eax, ebx
-        shl     eax, 6                          ; × WORLD_CY × CH_SIZE
+        shl     eax, 7                          ; × WORLD_CY × CH_SIZE
         add     rdi, rax
         xor     esi, esi                        ; cy
 .chunk:
         mov     eax, esi
         shl     eax, CHUNK_SHIFT
         mov     [rbp + C_mesh_oy], eax
-        lea     rax, [rdi + CH_PAGES]           ; la première page s'accrochera ici
+        mov     dword [rbp + C_mesh_water], 0
+        xor     r12d, r12d                      ; passe : 0 blocs pleins, 1 eau
+.pass:
+        mov     [rbp + C_mesh_pass], r12d
+        mov     eax, r12d
+        shl     eax, 4                          ; × CH_LIST
+        lea     rax, [rdi + rax + CH_PAGES]     ; la première page s'accrochera ici
         mov     [rbp + C_mesh_link], rax
-        mov     qword [rdi + CH_PAGES], 0
+        mov     qword [rax], 0
+        mov     dword [rax + CH_COUNT - CH_PAGES], 0
         mov     dword [rbp + C_mesh_left], 0
         mov     dword [rbp + C_mesh_count], 0
+        test    r12d, r12d
+        jz      .mesh
+        cmp     dword [rbp + C_mesh_water], 0
+        je      .passes_done                    ; pas d'eau dans ce tronçon
+.mesh:
         call    mesh_chunk
-        mov     eax, [rbp + C_mesh_count]
-        mov     [rdi + CH_COUNT], eax
-        lock add [mesh_quads], eax
+        mov     eax, r12d
+        shl     eax, 4
+        mov     ecx, [rbp + C_mesh_count]
+        mov     [rdi + rax + CH_COUNT], ecx
+        lock add [mesh_quads], ecx
+        inc     r12d
+        cmp     r12d, 2
+        jb      .pass
+.passes_done:
         add     rdi, CH_SIZE
         inc     esi
         cmp     esi, WORLD_CY
@@ -149,9 +171,9 @@ mesh_free_column:
         and     byte [rax + rdx + CO_STATE], 0xFF ^ COL_MESHED
         mov     rdx, [chunk_desc]
         mov     eax, ecx
-        shl     eax, 6
+        shl     eax, 7                          ; × WORLD_CY × CH_SIZE
         add     rdx, rax
-        mov     ecx, WORLD_CY
+        mov     ecx, WORLD_CY * 2               ; listes (blocs pleins et eau de chaque tronçon)
 .chunk:
         mov     eax, [rdx + CH_COUNT]
         lock sub [mesh_quads], eax
@@ -172,7 +194,7 @@ mesh_free_column:
         jnz     .page
         mov     dword [page_lock], 0
 .next:
-        add     rdx, CH_SIZE
+        add     rdx, CH_LIST
         dec     ecx
         jnz     .chunk
         ret
@@ -238,9 +260,24 @@ mesh_chunk:
         add     ecx, [rbp + C_normal_x]
         add     edx, [rbp + C_normal_y]
         add     r8d, [rbp + C_normal_z]
+        cmp     esi, BLOCK_WATER
+        je      .water_block
+        cmp     dword [rbp + C_mesh_pass], 0
+        jne     .store                          ; passe de l'eau : rien d'autre
         call    world_get                       ; voisin dans la direction de la face
         test    eax, eax
-        jnz     .store                          ; couvert : face invisible
+        jz      .visible
+        cmp     eax, BLOCK_WATER
+        jne     .store                          ; couvert : face invisible
+        jmp     .visible                        ; (vue à travers l'eau)
+.water_block:
+        mov     dword [rbp + C_mesh_water], 1
+        cmp     dword [rbp + C_mesh_pass], 0
+        je      .store                          ; l'eau a sa propre passe
+        call    world_get
+        test    eax, eax
+        jnz     .store                          ; seulement contre de l'air
+.visible:
         lea     rax, [block_textures]
         lea     rax, [rax + rsi*4]
         mov     ecx, [rbp + C_face_slot_cur]
@@ -558,7 +595,8 @@ draw_job:
         ret
 
 ; draw_band() [rbp : contexte, bande déjà choisie] : les tronçons maillés à moins de la distance de vue,
-; colonne par colonne en s'éloignant de la caméra.
+; colonne par colonne en s'éloignant de la caméra ; puis l'eau, des colonnes lointaines aux proches
+; (mélangée à ce qui est derrière, sans écrire la profondeur).
 draw_band:
         push    rbx
         push    rsi
@@ -569,34 +607,88 @@ draw_band:
         push    r15
         sub     rsp, 32
         mov     r12d, [draw_limit]
+        mov     dword [rbp + C_raster_blend], 0
         xor     ebx, ebx                        ; entrée de ring
 .column:
         cmp     ebx, [ring_count]
-        jae     .done
+        jae     .water
         lea     rax, [ring]
         mov     eax, [rax + rbx*4]
         RING_ENTRY r8d
         cmp     r8d, r12d
-        ja      .done
+        ja      .water
         mov     [rbp + C_draw_cx], ecx
         mov     [rbp + C_draw_cz], edx
         call    column_state
         test    eax, COL_MESHED
         jz      .next_column
-        mov     r13d, r10d                      ; case
+        mov     [rbp + C_draw_slot], r10d
         xor     r14d, r14d                      ; k : cy = k xor draw_flip
 .chunk:
-        mov     edx, r14d
-        xor     edx, [draw_flip]
-        mov     eax, r13d
+        mov     ecx, r14d
+        xor     ecx, [draw_flip]
+        xor     edx, edx                        ; liste des blocs pleins
+        call    draw_chunk
+        inc     r14d
+        cmp     r14d, WORLD_CY
+        jb      .chunk
+.next_column:
+        inc     ebx
+        jmp     .column
+.water:                                         ; ebx = colonnes à portée
+        mov     dword [rbp + C_raster_blend], 1
+.water_column:
+        dec     ebx
+        js      .done
+        lea     rax, [ring]
+        mov     eax, [rax + rbx*4]
+        RING_ENTRY r8d
+        mov     [rbp + C_draw_cx], ecx
+        mov     [rbp + C_draw_cz], edx
+        call    column_state
+        test    eax, COL_MESHED
+        jz      .water_column
+        mov     [rbp + C_draw_slot], r10d
+        mov     r14d, WORLD_CY - 1
+.water_chunk:
+        mov     ecx, r14d
+        xor     ecx, [draw_flip]
+        mov     edx, CH_WATER
+        call    draw_chunk
+        dec     r14d
+        jns     .water_chunk
+        jmp     .water_column
+.done:
+        mov     dword [rbp + C_raster_blend], 0
+        add     rsp, 32
+        pop     r15
+        pop     r14
+        pop     r13
+        pop     r12
+        pop     rdi
+        pop     rsi
+        pop     rbx
+        ret
+
+; draw_chunk(ecx = cy, edx = liste : 0 ou CH_WATER) [rbp : C_draw_cx, C_draw_slot, C_draw_cz] : les faces de
+; cette liste du tronçon, s'il est dans le champ de vision de la bande.
+draw_chunk:
+        push    rsi
+        push    rdi
+        push    r15
+        sub     rsp, 32
+        mov     r8d, ecx
+        mov     eax, [rbp + C_draw_slot]
         shl     eax, 2
-        add     eax, edx
-        shl     eax, 4
+        add     eax, ecx
+        shl     eax, 5                          ; × CH_SIZE
         mov     rdi, [chunk_desc]
         add     rdi, rax
+        add     rdi, rdx
         cmp     dword [rdi + CH_COUNT], 0
-        je      .next_chunk
+        je      .done
         mov     ecx, [rbp + C_draw_cx]
+        mov     edx, r8d
         mov     r8d, [rbp + C_draw_cz]
         call    chunk_setup
         ; élimination : les 8 coins du tronçon hors d'un même plan du champ de vision (de la bande)
@@ -631,9 +723,12 @@ draw_band:
         inc     esi
         cmp     esi, 8
         jb      .box_corner
-        jmp     .next_chunk
+        jmp     .done
 .visible:
+        cmp     dword [rbp + C_raster_blend], 0
+        jne     .counted
         inc     dword [rbp + C_chunks_drawn]
+.counted:
         movaps  xmm0, [rbp + C_chunk_origin]    ; caméra vue depuis le coin du tronçon
         xorps   xmm0, [sign_all]
         movaps  [rbp + C_camera_local], xmm0
@@ -654,22 +749,11 @@ draw_band:
         mov     rdi, [rdi]
         test    r15d, r15d
         jnz     .page
-.next_chunk:
-        inc     r14d
-        cmp     r14d, WORLD_CY
-        jb      .chunk
-.next_column:
-        inc     ebx
-        jmp     .column
 .done:
         add     rsp, 32
         pop     r15
-        pop     r14
-        pop     r13
-        pop     r12
         pop     rdi
         pop     rsi
-        pop     rbx
         ret
 
 ; chunk_setup(ecx = cx, edx = cy, r8d = cz) : chunk_origin = coin du tronçon relatif à la caméra (x, y, z, 0),
@@ -759,8 +843,24 @@ draw_quad:
         add     ecx, edx
 .cz:
         cvtsi2ss xmm3, ecx
+        ; brouillard : (distance à la caméra − fog_start) × fog_scale
+        movss   xmm4, xmm1
+        addss   xmm4, [rbp + C_chunk_origin]
+        mulss   xmm4, xmm4
+        movss   xmm5, xmm2
+        addss   xmm5, [rbp + C_chunk_origin + 4]
+        mulss   xmm5, xmm5
+        addss   xmm4, xmm5
+        movss   xmm5, xmm3
+        addss   xmm5, [rbp + C_chunk_origin + 8]
+        mulss   xmm5, xmm5
+        addss   xmm4, xmm5
+        sqrtss  xmm4, xmm4
+        subss   xmm4, [fog_start]
+        mulss   xmm4, [fog_scale]
         CORNER_CLIP
         movups  [rdi + CV_X], xmm0
+        movss   [rdi + CV_S], xmm4
         push    rsi
         mov     rsi, rdi
         call    outcode                         ; (hors de la bande de ce cœur ?)
@@ -791,7 +891,9 @@ draw_quad:
         inc     dword [rbp + C_quads_drawn]
         ; deux triangles : (0, 1, 2) et (0, 2, 3)
         lea     rax, [dir_shade]
-        movzx   r15d, word [rax + r14*2]        ; luminosité de l'orientation
+        movzx   r15d, word [rax + r14*2]        ; luminosité de l'orientation …
+        imul    r15d, [light_level]             ; … × lumière du moment
+        shr     r15d, 8
         movzx   ecx, byte [rsi + Q_TEX]
         call    tex_address
         mov     r14, rax
@@ -846,6 +948,9 @@ band_rows:              dd 0
 band_next:              dd 0                    ; prochaine bande à prendre (lock xadd)
 page_lock:              dd 0
 f16:                    dd 16.0
+fog_start:              dd 1000.0               ; brouillard (ambiance.asm) : distance où il commence …
+fog_scale:              dd 0.0                  ; … et 128 / (fin − début)
+light_level:            dd 256                  ; lumière du moment (ambiance.asm), sur 256
 uv_inset:               dd 0.02
 
 ; Orientations 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z

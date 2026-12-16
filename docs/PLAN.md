@@ -145,8 +145,17 @@ Légende : ✅ fait · 🚧 en cours · ⬜ à faire
   choisi ; police bitmap 5 × 7 dessinée pour le jeu (phase 2).
 - Les blocs changés ne sont gardés que tant que leur colonne reste en mémoire : leur sauvegarde est la phase 11.
 
-### Phase 10 — Lumière et ambiance ⬜
-- Occlusion ambiante, lumière du ciel, torches, brouillard, cycle jour/nuit, eau transparente.
+### Phase 10 — Lumière et ambiance (premier volet ✅)
+- ✅ Cycle jour/nuit : une journée de 20 minutes de jeu (`ambiance.asm`) ; lumière des faces de 22 % la nuit
+  à 100 % le jour ; ciel en dégradé de la nuit au jour, horizon orangé à l'aube et au crépuscule ; soleil et
+  lune (carrés projetés, sous l'horizon : cachés) ; heure dans les infos F3, T avance d'une heure.
+- ✅ Brouillard : distance de chaque coin des faces, interpolée par pixel avec la perspective, vers la couleur
+  de l'horizon, de la moitié de la distance de vue à son bord (cache le bord du monde chargé). Sous l'eau :
+  bleu sombre, opaque à 16 blocs. Triangles hors du brouillard : boucle de pixels sans lui.
+- ✅ Eau transparente : maillée dans une seconde liste par tronçon (le fond, sous l'eau, est maintenant
+  maillé), dessinée après les blocs pleins, des colonnes lointaines aux proches, mélangée à moitié avec ce
+  qui est derrière, sans écrire la profondeur.
+- Second volet : lumière du ciel (ombre sous les surplombs, grottes sombres), torches, occlusion ambiante.
 
 ### Phase 11 — Sauvegarde ⬜
 - Chunks modifiés et position du joueur dans `\VOXELASM\SAVES\` sur la partition EFI.

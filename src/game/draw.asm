@@ -6,6 +6,7 @@
 ;                                        d'épaisseur (Bresenham), extrémités comprises
 ;   draw_dim(rcx = surface)              assombrit toute la surface de moitié (fond d'un menu)
 ;   eax = color_scale(ecx = couleur, edx = facteur 0…256)   chaque composante × facteur / 256
+;   eax = color_lerp(ecx = couleur a, edx = couleur b, r8d = t 0…256)   a + (b − a) × t / 256, par composante
 ;
 ; Coordonnées signées ; tout ce qui sort de la surface est coupé.
 
@@ -143,6 +144,34 @@ draw_vgradient:
         pop     r12
         pop     rdi
         pop     rsi
+        pop     rbx
+        ret
+
+color_lerp:
+        push    rbx
+        xor     eax, eax
+        mov     r11d, 16                        ; décalage de la composante (rouge, vert, bleu)
+.channel:
+        mov     r9d, ecx
+        mov     r10d, edx
+        push    rcx
+        mov     ecx, r11d
+        shr     r9d, cl
+        shr     r10d, cl
+        pop     rcx
+        and     r9d, 0xFF
+        and     r10d, 0xFF
+        sub     r10d, r9d
+        imul    r10d, r8d
+        sar     r10d, 8
+        add     r9d, r10d
+        push    rcx
+        mov     ecx, r11d
+        shl     r9d, cl
+        pop     rcx
+        or      eax, r9d
+        sub     r11d, 8
+        jns     .channel
         pop     rbx
         ret
 

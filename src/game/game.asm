@@ -8,6 +8,7 @@
 ;   eax = game_start()      après game_init et l'éventuel game_load : génère le monde autour du joueur
 ;                           (graine de la sauvegarde, ou nouvelle graine au hasard) ; rend la graine
 ;
+; Phase 10 : jour et nuit, brouillard, eau transparente (ambiance.asm, raster.asm).
 ; Phase 9 : on vise un bloc (contour), on le casse ou on en pose un, choisi dans la barre d'objets (interact.asm).
 ; Phase 8 : le joueur marche (gravité, saut, nage) ou vole (touche V), arrêté par les blocs (player.asm).
 ; Phase 7 : un monde infini généré à partir d'une graine (world.asm, noise.asm), chargé par colonnes de
@@ -16,8 +17,6 @@
 ; clavier, regard aux flèches ou à la souris) ; infos de mise au point (F3) ; menu pause (Échap).
 ; Unités : 1 = un bloc. Angles en radians.
 
-%define SKY_TOP         0x1B3A6B
-%define SKY_BOTTOM      0x9CCDEB
 %define SPAWN_SEARCH    56              ; distance maximale à l'origine pour trouver la terre ferme
 %define SPAWN_X         8               ; point de départ de la recherche (centre de la colonne 0, 0)
 %define SPAWN_Z         8
@@ -374,11 +373,22 @@ game_update:
         je      .farther
         cmp     edx, '='
         je      .farther
+        cmp     edx, 't'
+        je      .later
         cmp     edx, '-'
         jne     .time
         cmp     eax, VIEW_MIN
         jbe     .time
         dec     dword [view_distance]
+        jmp     .time
+.later:                                         ; T : une heure plus tard
+        movss   xmm0, [game_time]
+        addss   xmm0, [one_hour]
+        comiss  xmm0, [time_wrap]
+        jb      .later_store
+        subss   xmm0, [time_unwrap]             ; (un nombre entier de journées : même heure)
+.later_store:
+        movss   [game_time], xmm0
         jmp     .time
 .farther:
         cmp     eax, VIEW_MAX
@@ -443,12 +453,6 @@ game_draw:
         mov     r12, rcx                        ; surface
         mov     rbx, rdx                        ; FRAME
 
-        ; La scène, sur un ciel en dégradé (peint par bandes, avec la profondeur, par les cœurs qui dessinent)
-        mov     rcx, r12
-        mov     edx, SKY_TOP
-        mov     r8d, SKY_BOTTOM
-        call    raster_begin
-
         ; Vue = Rx(−tangage) × Ry(−lacet) ; vue-projection = P × vue. La translation de la caméra n'y est pas :
         ; world_draw place chaque tronçon relativement à la caméra (précision loin de l'origine).
         lea     rcx, [m_view]
@@ -467,6 +471,14 @@ game_draw:
         lea     rdx, [m_proj]
         lea     r8, [m_view]
         call    mat4_mul
+
+        ; Moment de la journée : ciel, lumière, brouillard, astres ; puis la scène, sur le ciel en dégradé
+        ; (peint par bandes, avec la profondeur, par les cœurs qui dessinent)
+        call    ambiance_update
+        mov     rcx, r12
+        mov     edx, [sky_now_top]
+        mov     r8d, [sky_now_bottom]
+        call    raster_begin
 
         lea     rcx, [m_vp]
         lea     rdx, [cam_x]
@@ -499,6 +511,20 @@ game_draw:
         mov     rax, r15
         APPEND_U32 ecx
         APPEND_STR str_seconds
+        APPEND_STR str_hour
+        mov     r15, rax
+        mov     eax, [day_minutes]
+        xor     edx, edx
+        mov     ecx, 60
+        div     ecx
+        mov     r14d, edx                       ; minutes
+        mov     ecx, eax                        ; heures
+        mov     rax, r15
+        call    append_2digits
+        mov     byte [rax], ':'
+        inc     rax
+        mov     ecx, r14d
+        call    append_2digits
         APPEND_STR str_work
         mov     r15, rax
         mov     eax, [rbx + FR_WORK_US]
@@ -635,6 +661,23 @@ game_draw:
         pop     rbx
         ret
 
+; rax = append_2digits(rax = fin de chaîne, ecx = 0…99) : nombre sur deux chiffres (« 07 »).
+append_2digits:
+        push    rbx
+        mov     rbx, rax
+        mov     eax, ecx
+        xor     edx, edx
+        mov     ecx, 10
+        div     ecx
+        add     al, '0'
+        add     dl, '0'
+        mov     [rbx], al
+        mov     [rbx + 1], dl
+        mov     byte [rbx + 2], 0
+        lea     rax, [rbx + 2]
+        pop     rbx
+        ret
+
 ; hud_print(ecx = x, edx = y, r8 = chaîne, r9d = taille) : texte blanc avec ombre, sur la surface r12.
 hud_print:
         push    rbx
@@ -689,6 +732,9 @@ dt:                     dd 0.0
 
 ; Réglages
 half_block:             dd 0.5
+one_hour:               dd 50.0                 ; DAY_LENGTH / 24
+time_wrap:              dd 72000.0              ; DAY_LENGTH × 60 : game_time reste loin de la limite de la sauvegarde
+time_unwrap:            dd 60000.0              ; DAY_LENGTH × 50
 eye_f:                  dd 1.62                 ; hauteur des yeux (comme eye_height, player.asm)
 pitch_start:            dd -0.35
 proj_f:                 dd 1.4281480            ; 1 / tan(35°) : champ vertical de 70°
@@ -710,6 +756,7 @@ str_title:              db "VoxelAsm", 0
 str_fps:                db "Images/s : ", 0
 str_time:               db 10, "Temps : ", 0
 str_seconds:            db " s", 0
+str_hour:               db "   Heure : ", 0
 str_work:               db "   Dessin : ", 0
 str_ms:                 db " ms", 0
 str_tris:               db 10, "Triangles : ", 0
@@ -735,9 +782,9 @@ str_new:                db "nouvelle", 0
 str_resumed:            db "reprise", 0
 str_hide:               db 10, "F3 : masquer ces infos", 0
 str_help:               db "ZQSD/WASD : avancer  Fleches/souris : regarder  Espace : sauter  V : voler  Echap : pause", 10
-                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : choisir le bloc", 0
+                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : bloc  T : +1 heure", 0
 str_help_fly:           db "ZQSD/WASD : avancer  Souris : regarder  Espace/C : haut/bas  V : marcher  Echap : pause", 10
-                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : choisir le bloc", 0
+                        db "Clic gauche ou X : casser  Clic droit ou E : poser  1 a 9 : bloc  T : +1 heure", 0
 str_target:             db 10, "Vise : ", 0
 str_nothing:            db "rien", 0
 str_at:                 db " (", 0

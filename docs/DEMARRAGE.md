@@ -32,7 +32,7 @@ sur une clé avec un outil d'écriture d'images.
   Ensuite : brancher la clé, allumer en maintenant **Option (⌥)**, choisir « EFI Boot ».
 - **Mac Apple Silicon** : non compatible (pas de firmware UEFI x86-64).
 
-## Ce que fait la version actuelle (phase 9)
+## Ce que fait la version actuelle (phase 10, premier volet)
 
 Messages de démarrage (écran, souris, sauvegarde), puis un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée
@@ -44,7 +44,9 @@ reprise retrouve le sien. Pour changer de monde, supprimer `VOXELASM/PARTIE.DAT`
 banc d'essai). On s'y promène à pied (on saute pour monter d'un bloc, on nage dans l'eau) ou en vol ;
 les blocs arrêtent le joueur dans les deux modes. On casse le bloc visé (entouré d'un contour, à 5 blocs au
 plus) et on en pose d'autres, choisis dans la barre en bas de l'écran. Ces changements ne sont pas encore
-sauvegardés : ils disparaissent quand on s'éloigne beaucoup ou qu'on redémarre. Commandes :
+sauvegardés : ils disparaissent quand on s'éloigne beaucoup ou qu'on redémarre. Le jour et la nuit
+alternent (une journée dure 20 minutes ; l'heure est gardée dans la sauvegarde), le lointain se perd dans le
+brouillard et l'eau laisse voir le fond. Commandes :
 
 | Touche | Action |
 |---|---|
@@ -57,6 +59,7 @@ sauvegardés : ils disparaissent quand on s'éloigne beaucoup ou qu'on redémarr
 | Clic gauche ou X | casser le bloc visé (tenir pour continuer) |
 | Clic droit ou E | poser le bloc choisi contre la face visée |
 | 1 à 9 | choisir le bloc dans la barre |
+| T | avancer d'une heure |
 | + (ou =), − | distance de vue : de 2 à 12 tronçons de 16 blocs (6 au départ ; gardée dans la sauvegarde) |
 | F3 | afficher ou masquer les infos (images/s, triangles, position) |
 
