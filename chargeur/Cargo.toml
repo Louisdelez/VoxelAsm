@@ -1,0 +1,9 @@
+[package]
+name = "chargeur"
+description = "Chargeur UEFI : lit le noyau, prépare la mémoire et l'écran, quitte le firmware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+demarrage = { path = "../demarrage" }

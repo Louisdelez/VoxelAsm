@@ -4,3 +4,4 @@ tools/qemu/
 tools/.deps/
 *.o
 .DS_Store
+tools/rust/

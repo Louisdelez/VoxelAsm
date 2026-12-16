@@ -1,7 +1,19 @@
 # Démarrer VoxelAsm sur une vraie machine
 
-Le jeu est un fichier `BOOTX64.EFI`. Le firmware UEFI d'un PC le lance automatiquement s'il le trouve
-à l'emplacement `EFI/BOOT/BOOTX64.EFI` d'une partition FAT32.
+Deux choses peuvent démarrer depuis une clé USB :
+
+- **le système** (dossier racine, en Rust, phase A) : `make` construit le chargeur `EFI/BOOT/BOOTX64.EFI` et le
+  noyau `VOXELASM/NOYAU.ELF` dans `build/esp/`, `make image` en fait `build/voxelasm.img`. Pour l'instant, il
+  démarre, quitte le firmware et affiche ce qu'il a trouvé (processeur, mémoire, écran, ACPI) : le monde viendra
+  avec les phases suivantes ;
+- **la version 1**, le jeu complet en assembleur décrit dans la suite de ce guide : `make deps` (une fois) puis
+  `make v1` construit `v1/build/esp/EFI/BOOT/BOOTX64.EFI`, et `make v1-image` donne `v1/build/voxelasm.img`.
+  Dans ce guide, `make`, `make image`, `make qemu`… s'entendent alors `make v1`, `make v1-image`, `make v1-qemu`…,
+  et `build/` est `v1/build/`.
+
+Dans les deux cas, le firmware UEFI d'un PC lance automatiquement le fichier `EFI/BOOT/BOOTX64.EFI` d'une partition
+FAT32. Pour le système, copier **tout le contenu** de `build/esp/` (dossiers `EFI` et `VOXELASM`) à la racine de la
+clé.
 
 ## Essayer d'abord en émulation
 
@@ -10,7 +22,7 @@ OVMF, un vrai firmware UEFI. `make qemu-test` le fait sans fenêtre et range les
 Sur un Mac Intel, QEMU utilise la virtualisation du processeur (hvf) : le jeu tourne à sa vitesse réelle.
 Sans elle (`make qemu ACCEL=tcg`), le processeur est émulé et le rendu environ dix fois plus lent.
 La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
-`make qemu-test-systeme` essaie le **mode système** (le jeu quitte le firmware et pilote la machine, voir plus bas).
+`make v1-qemu-test-systeme` essaie le **mode système** (le jeu quitte le firmware et pilote la machine, voir plus bas).
 
 ## Préparer une clé USB (méthode simple, sans effacer autre chose que la clé)
 
@@ -35,7 +47,7 @@ sur une clé avec un outil d'écriture d'images.
 
 Pour installer le jeu sur un disque, seul ou à côté d'un autre système : [INSTALLATION.md](INSTALLATION.md).
 
-## Ce que fait la version actuelle (phase 15)
+## Ce que fait la version 1 (phase 15)
 
 Messages de démarrage (écran, souris, sauvegarde), puis l'écran titre, avec le monde derrière le menu, et un monde de blocs infini à l'horizontale (64 blocs de
 haut), généré autour du joueur au fil de ses déplacements à partir d'une graine tirée au hasard (affichée

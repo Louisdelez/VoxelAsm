@@ -1,0 +1,19 @@
+# Espace de travail Rust du système. Construit par le Makefile avec le Rust de tools/rust (make rust-deps),
+# sans réseau (--offline) : aucune bibliothèque extérieure pour l'instant.
+[workspace]
+resolver = "3"
+members = ["demarrage", "chargeur", "noyau"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Pas de déroulement de pile : une panique affiche l'écran d'erreur et arrête la machine.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+debug = 1

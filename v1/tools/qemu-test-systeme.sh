@@ -14,8 +14,8 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
-QEMU=tools/qemu/bin/qemu-system-x86_64
-FIRMWARE=tools/qemu/share/qemu/edk2-x86_64-code.fd
+QEMU=../tools/qemu/bin/qemu-system-x86_64
+FIRMWARE=../tools/qemu/share/qemu/edk2-x86_64-code.fd
 OUT=build/qemu-systeme
 SOCK=$OUT/monitor.sock
 
@@ -42,7 +42,7 @@ monitor() { printf '%s\n' "$1" | nc -U -w 2 "$SOCK" > /dev/null 2>&1 || true; }
 capture() {
     monitor "screendump $ROOT/$OUT/$1.ppm"
     sleep 1
-    if /usr/bin/python3 -I tools/ppm2png.py "$OUT/$1.ppm" "$OUT/$1.png" 2>/dev/null; then
+    if /usr/bin/python3 -I ../tools/ppm2png.py "$OUT/$1.ppm" "$OUT/$1.png" 2>/dev/null; then
         echo "capture : $OUT/$1.png"
     else
         echo "capture impossible : $1 (QEMU arrêté ?)"

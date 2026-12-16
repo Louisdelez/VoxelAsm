@@ -1,90 +1,79 @@
-# VoxelAsm — build entièrement local au projet.
-# Outils : NASM compilé dans tools/nasm (make deps) + outils fournis par macOS (clang, hdiutil).
+# VoxelAsm — le système (Rust), construit entièrement dans le projet.
+# Outils : Rust installé dans tools/rust (make rust-deps), QEMU + OVMF dans tools/qemu (make qemu-deps),
+# et ceux de macOS (hdiutil, python3). La version 1 (le jeu en assembleur) vit dans v1/ : make v1, make v1-run…
 
-NASM      := tools/nasm/bin/nasm
 BUILD     := build
-EFI       := $(BUILD)/BOOTX64.EFI
 ESP       := $(BUILD)/esp
-HOST      := $(BUILD)/uefi-host
 IMAGE     := $(BUILD)/voxelasm.img
 
-GAME_SRCS := $(shell find src -name '*.asm' -o -name '*.inc')
+# Rust du projet, sans rustup ni dossier personnel : tout reste dans tools/rust et build/.
+CARGO     := tools/rust/bin/cargo
+export RUSTC            := $(CURDIR)/tools/rust/bin/rustc
+export CARGO_HOME       := $(CURDIR)/tools/rust/cargo-home
+export CARGO_TARGET_DIR := $(CURDIR)/$(BUILD)/cargo
+CARGO_FLAGS := --offline --locked --release
+CHARGEUR  := $(CARGO_TARGET_DIR)/x86_64-unknown-uefi/release/chargeur.efi
+NOYAU     := $(CARGO_TARGET_DIR)/x86_64-unknown-none/release/noyau
 
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all run profile image clean deps qemu-deps qemu qemu-test qemu-test-systeme
+.PHONY: all systeme image clean rust-deps deps qemu-deps qemu qemu-test v1 v1-%
 
-all: $(EFI) $(ESP)/EFI/BOOT/BOOTX64.EFI $(HOST)
+all: systeme
 
+rust-deps:
+	./tools/fetch-rust.sh
+
+# NASM, pour la version 1.
 deps:
 	./tools/fetch-deps.sh
 
-# Émulateur QEMU + firmware UEFI OVMF, compilés dans tools/qemu (optionnel, ~20 min).
+# Émulateur QEMU + firmware UEFI OVMF, compilés dans tools/qemu (une seule fois, ~20 min).
 qemu-deps:
 	./tools/fetch-qemu.sh
 
-# Processeur virtualisé par macOS (hvf) si le Mac le permet, sinon émulé (tcg) ; ACCEL=tcg pour forcer l'émulation.
-ACCEL ?= $(shell [ "$$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && echo hvf || echo tcg)
-# Nombre de cœurs de la machine virtuelle (SMP=1 : un seul cœur).
-SMP ?= 4
+# Chargeur UEFI et noyau (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
+#   EFI/BOOT/BOOTX64.EFI  le chargeur        VOXELASM/NOYAU.ELF  le noyau
+systeme: | $(BUILD)
+	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
+	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
+	$(CARGO) build $(CARGO_FLAGS) -p noyau --target x86_64-unknown-none
+	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM
+	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
+	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
 
-# Démarre la clé USB virtuelle dans QEMU avec un vrai firmware UEFI, dans une fenêtre.
-qemu: image
-	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
-	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa \
-		-drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
-		-drive format=raw,file=$(IMAGE),snapshot=on
-
-# Test automatique dans QEMU (sans fenêtre) : captures dans build/qemu/.
-qemu-test: image
-	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
-
-# Mode système (le jeu pilote la machine) dans QEMU : jeu au clavier PS/2, extinction, écran d'erreur
-# (avec BOOTX64-panne.efi, qui provoque une exception exprès). Captures dans build/qemu-systeme/.
-qemu-test-systeme: $(EFI) $(BUILD)/BOOTX64-panne.efi
-	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test-systeme.sh
-
-$(BUILD)/BOOTX64-panne.efi: $(GAME_SRCS) | $(BUILD) $(NASM)
-	$(NASM) -f bin -I src/ -DTEST_PANNE -o $@ src/uefi/image.asm
-
-# Le jeu : image PE32+ construite par NASM en sortie brute.
-$(EFI): $(GAME_SRCS) | $(BUILD) $(NASM)
-	$(NASM) -f bin -I src/ -o $@ src/uefi/image.asm
-	/usr/bin/python3 -I tools/check-pic.py $@ || { rm -f $@; exit 1; }
-
-# Arborescence de la partition EFI, telle qu'elle doit être sur la clé USB.
-$(ESP)/EFI/BOOT/BOOTX64.EFI: $(EFI)
-	mkdir -p $(dir $@)
-	cp $< $@
-
-# Banc d'essai macOS (imitation de l'UEFI).
-$(BUILD)/host.o: host/host.asm src/inc/efi.inc | $(BUILD) $(NASM)
-	$(NASM) -f macho64 -I src/ -o $@ host/host.asm
-
-$(HOST): $(BUILD)/host.o
-	clang -arch x86_64 -o $@ $< -framework AppKit -framework QuartzCore -framework CoreGraphics -lobjc
-
-run: all
-	./$(HOST) $(EFI)
-
-# Profil : où le jeu passe son temps sur le banc d'essai, par fonction (outil sample de macOS).
-profile: all
-	/usr/bin/python3 -I tools/profile-host.py
-
-# Image disque brute (MBR + partition FAT32) contenant EFI/BOOT/BOOTX64.EFI.
-image: $(ESP)/EFI/BOOT/BOOTX64.EFI
+# Image disque brute (MBR + partition FAT32), prête à copier sur une clé USB.
+image: systeme
 	rm -f $(IMAGE) $(BUILD)/voxelasm.cdr
 	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
 		-layout MBRSPUD -size 64m -format UDTO $(BUILD)/voxelasm
 	mv $(BUILD)/voxelasm.cdr $(IMAGE)
 	@echo "Image prête : $(IMAGE)"
 
+# Processeur virtualisé par macOS (hvf) si le Mac le permet, sinon émulé (tcg) ; ACCEL=tcg pour forcer l'émulation.
+ACCEL ?= $(shell [ "$$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && echo hvf || echo tcg)
+SMP ?= 4
+
+# Démarre la clé virtuelle dans QEMU avec un vrai firmware UEFI, dans une fenêtre (journal du noyau sur le terminal).
+qemu: image
+	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
+	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa -serial stdio \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF) \
+		-drive format=raw,file=$(IMAGE),snapshot=on
+
+# Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
+qemu-test: systeme
+	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
+
+# Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…
+v1:
+	$(MAKE) -C v1
+v1-%:
+	$(MAKE) -C v1 $*
+
 $(BUILD):
 	mkdir -p $@
-
-$(NASM):
-	@echo "NASM absent : lancez 'make deps'." && exit 1
 
 clean:
 	rm -rf $(BUILD)

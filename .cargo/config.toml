@@ -1,0 +1,3 @@
+# Noyau : placé dans les 2 derniers Gio de l'espace d'adressage, sans code relogeable (link.ld, via noyau/build.rs).
+[target.x86_64-unknown-none]
+rustflags = ["-C", "code-model=kernel", "-C", "relocation-model=static"]

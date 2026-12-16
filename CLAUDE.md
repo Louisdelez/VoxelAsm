@@ -1,12 +1,13 @@
 # VoxelAsm
 
-Jeu voxel original (monde en cubes, minage, construction), écrit en assembleur x86-64,
-qui **démarre seul sans système d'exploitation** : c'est une application UEFI (`BOOTX64.EFI`)
-qu'on lance depuis une clé USB ou un SSD. Le jeu est son propre « OS ».
+Un système d'exploitation original dont le cœur est un monde de blocs : **le jeu est l'OS**. On allume la machine,
+on apparaît dans son monde (survie, construction), et c'est ce monde qui démarre sur le matériel nu et qui lance
+les programmes, comme Windows lance Word ailleurs. Un OS vivant, en 3D, qu'on utilise en y jouant.
+Feuille de route : `docs/PLAN.md` (plan v2, phases A à Q).
 
-**Nouvelle direction (plan v2, `docs/PLAN.md`)** : un vrai système d'exploitation dont le bureau est le monde de
-blocs, écrit surtout en Rust (assembleur là où c'est obligatoire). Le passage à Rust se fait en phase A, qui
-réécrira aussi ce fichier ; d'ici là, les règles ci-dessous (assembleur, NASM) restent celles du code actuel.
+Le système est écrit en **Rust** (assembleur là où c'est obligatoire). La version 1, le jeu complet écrit en
+assembleur (phases 0 à 15), vit dans `v1/` et se construit toujours (`make v1`, voir plus bas) ; elle sert de
+référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git : `v1-assembleur`.
 
 ## Isolation du projet (règle absolue)
 
@@ -17,84 +18,79 @@ réécrira aussi ce fichier ; d'ici là, les règles ci-dessous (assembleur, NAS
   dans `build/` (par exemple `build/essais/`), jamais dans `/tmp` ni ailleurs sur le disque du Mac.
 - Tout ce dont le projet a besoin (sources, ressources, scripts, outils, sorties de build) vit dans ce dossier.
 - Outils autorisés : ceux déjà fournis par macOS/Xcode (`clang`, `ld`, `make`, `hdiutil`, `python3`…)
-  et ceux que `tools/fetch-deps.sh` (NASM) et `tools/fetch-qemu.sh` (émulateur QEMU + firmware OVMF)
-  téléchargent et construisent **dans** `tools/`. Le Python utilisé est celui de macOS (`/usr/bin/python3`),
+  et ceux que les scripts de `tools/` téléchargent et installent **dans** `tools/` :
+  `fetch-rust.sh` (Rust, version fixée, archives vérifiées), `fetch-qemu.sh` (QEMU + firmware OVMF),
+  `fetch-deps.sh` (NASM, pour la version 1). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
-- Aucun gestionnaire de paquets global (pas de `brew install`, `pip install`, `npm -g`…), rien d'installé
-  dans le système, aucune variable d'environnement globale.
+- Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
+  et `CARGO_TARGET_DIR` (`build/cargo`) pointés dans le projet ; rien dans `~/.cargo` ni `~/.rustup`.
+  Pour lancer cargo à la main, passer par `make` ou reprendre ces trois variables.
+- Aucun gestionnaire de paquets global (pas de `brew install`, `pip install`, `npm -g`, `cargo install`…), rien
+  d'installé dans le système, aucune variable d'environnement globale.
+- Bibliothèques Rust (crates) : aucune pour l'instant. Toute bibliothèque ajoutée est copiée dans `vendor/`
+  (`cargo vendor`), relue avant d'entrer, et la construction reste sans réseau (`--offline --locked`).
 
 ## Jeu original
 
-On fait un jeu du genre voxel, pas une copie : nom, textures, sons, blocs et interface sont créés pour ce projet.
-Aucun asset ni nom repris d'un jeu existant.
+Un jeu du genre « survie et construction en blocs », pas une copie : nom, blocs, créatures, recettes, textures,
+sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un jeu existant.
 
 ## Cible technique
 
 - Matériel : tout PC x86-64 avec firmware UEFI (Mac Intel inclus). Pas de BIOS ancien, pas d'Apple Silicon.
-- Assembleur : **NASM** (`tools/nasm/bin/nasm`), syntaxe NASM, fichiers `.asm`.
-- Binaire : `BOOTX64.EFI`, image PE32+ construite à la main par NASM en sortie brute (`-f bin`),
-  en-têtes PE écrits dans `src/uefi/image.asm`. Pas d'éditeur de liens. Les modules sont listés dans
-  `src/modules.inc`, inclus deux fois (code puis données) ; un nouveau module s'ajoute là.
-- Le code doit être **indépendant de la position** : adressage relatif à RIP (`default rel`),
-  pas d'adresse absolue en dur dans les données (le firmware peut charger l'image n'importe où).
-  Piège : `[etiquette + rsi*8]` ne peut pas être relatif à RIP et NASM l'encode en absolu sans prévenir ;
-  écrire `lea rax, [etiquette]` puis `[rax + rsi*8]`. `tools/check-pic.py` le vérifie à chaque `make`.
-- Convention d'appel : **Microsoft x64** (celle de l'UEFI), partout dans le jeu :
-  arguments rcx, rdx, r8, r9 puis pile ; 32 octets d'« espace fantôme » réservés par l'appelant ;
-  pile alignée sur 16 octets avant `call` ; rbx, rbp, rdi, rsi, r12–r15, xmm6–xmm15 préservés.
-- Plusieurs cœurs : tout état modifiable du dessin, du maillage et de la génération vit dans le contexte du cœur
-  (`struc CTX`, `src/game/context.asm`), adressé par **rbp** (`[rbp + C_…]`) ; une variable globale n'y est
-  écrite que par le cœur principal, hors des travaux parallèles (`parallel_run`), ou avec `lock`/un verrou.
-- Pas de GPU : le rendu est **logiciel** (le processeur calcule chaque pixel) puis copié dans le framebuffer
-  fourni par l'UEFI (Graphics Output Protocol).
-- Services UEFI utilisés : GOP (écran), Simple Text Input (clavier), Simple File System (sauvegardes),
-  AllocatePages (mémoire), Stall (temps), ResetSystem (éteindre), MP Services (plusieurs cœurs).
-- Mode système (`src/kernel/`, demandé par le fichier `\VOXELASM\SYSTEME`) : après `ExitBootServices`, plus
-  aucun service de démarrage ; restent les services d'exécution (ResetSystem, Get/SetVariable). Toute la mémoire
-  est réservée avant ; une fonction de plateforme qui appelle le firmware doit tester `system_mode`.
-  Les chaînes UTF-16 passées au firmware doivent être à une adresse paire (`align 2`) : l'EDK2 le vérifie et
-  s'arrête net sinon.
-
-## Banc d'essai macOS
-
-Pour développer sans redémarrer la machine, `host/` contient un petit programme macOS qui **imite l'UEFI** :
-il charge `build/BOOTX64.EFI` en mémoire, lui fournit de fausses tables UEFI (écran dans une fenêtre,
-clavier, fichiers dans `build/esp/`) et saute à son point d'entrée. C'est le même binaire que sur la clé.
-Le banc d'essai ne remplace pas un test sur vraie machine à chaque étape importante.
+- Rust **1.100.1**, édition 2024, `#![no_std]`, sans bibliothèque extérieure. Espace de travail Cargo :
+  - `demarrage/` — le contrat entre chargeur et noyau (`InfosDemarrage`, `#[repr(C)]`, marque `MAGIE` à changer
+    quand la structure change) ;
+  - `chargeur/` — cible `x86_64-unknown-uefi` → `EFI/BOOT/BOOTX64.EFI` : lit `\VOXELASM\NOYAU.ELF` et
+    `\VOXELASM\OPTIONS.TXT`, prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
+    haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
+  - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
+    (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`).
+- Assembleur : dans Rust (`asm!`, `naked_asm!`, `global_asm!`), seulement là où c'est obligatoire (entrées des
+  exceptions et interruptions, registres de contrôle, ports, changement de pile).
+- Conventions d'appel : le chargeur suit celle de l'UEFI (`extern "efiapi"`) ; le noyau est appelé en
+  `extern "sysv64"` avec `rdi` = `&InfosDemarrage`.
+- Le noyau est compilé **sans SSE ni AVX** (cible à calcul flottant logiciel : pas d'état SIMD à sauvegarder à
+  chaque interruption ; Rust refuse d'y activer SSE). Le code qui en a besoin (rendu du monde) sera compilé à part
+  pour une cible qui les permet (voir `docs/PLAN.md`, phase E).
+- Après `ExitBootServices`, plus aucun service de démarrage ; restent les services d'exécution
+  (`InfosDemarrage::services_execution`). Les chaînes UTF-16 passées au firmware doivent être à une adresse paire :
+  la macro `w!` les place dans un tableau de `u16` (l'EDK2 vérifie l'alignement et s'arrête net sinon).
+- `unsafe` : chaque bloc garde la plus petite portée possible ; pas de référence vers un `static mut`
+  (utiliser `&raw mut`) ; état partagé derrière `verrou::Verrou`.
+- Journal du noyau sur le port série COM1 (lu par les tests) et à l'écran ; l'écran d'erreur (`noyau/src/panne.rs`)
+  affiche exceptions et paniques au lieu de redémarrer.
+- Pas de GPU : le rendu sera **logiciel** (le processeur calcule chaque pixel) dans l'écran laissé par l'UEFI (GOP).
 
 ## Émulation avec un vrai firmware UEFI
 
-`make qemu-test` démarre `build/voxelasm.img` (l'image de la clé USB) dans QEMU avec OVMF, le firmware UEFI
-de référence (EDK2), sans fenêtre : captures d'écran et texte de la console dans `build/qemu/`.
-C'est le test à faire avant chaque commit qui touche au démarrage. `make qemu` fait la même chose dans une fenêtre.
-Le processeur est virtualisé par macOS (`-accel hvf`, vitesse réelle) quand le Mac le permet ; `ACCEL=tcg` force
-l'émulation (environ dix fois plus lente pour le rendu, utile pour vérifier qu'il ne dépend pas de la machine).
-La machine virtuelle a 4 cœurs (`SMP=1` pour un seul). Le banc d'essai imite les services MP avec des fils
-d'exécution (autant que de processeurs logiques, 8 au plus ; `UEFI_HOST_CORES=n` pour en imposer n).
-Sur le banc d'essai macOS, l'affichage de la fenêtre coûte cher : ses images/s sous-estiment le jeu.
+`make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
+fenêtre : démarrage normal (q35, ancienne machine pc, 6 Gio de mémoire) et écran d'erreur (options `test-panne` et
+`test-panique` dans `OPTIONS.TXT`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
+`make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal.
+Le processeur est virtualisé par macOS (`-accel hvf`) quand le Mac le permet ; `ACCEL=tcg` force l'émulation
+(utile pour vérifier que rien ne dépend de la machine). La machine virtuelle a 4 cœurs (`SMP=1` pour un seul).
+Il n'y a pas (encore) de banc d'essai macOS pour le système Rust : QEMU est le banc d'essai. Un test sur vraie
+machine reste nécessaire à chaque étape importante.
 
 ## Arborescence
 
-- `src/uefi/` — en-tête PE, point d'entrée `efi_main`, services UEFI (console, horloge, clavier, vidéo, mémoire)
-- `src/kernel/` — mode système : quitter le firmware, GDT/IDT/pages, écran d'erreur, cœurs (ACPI, APIC), PS/2, série,
-  PCI, USB (xHCI, concentrateurs, claviers, souris et clés), disques (SATA AHCI, NVMe), partitions et FAT32
-- `src/game/` — cœur du jeu (monde, rendu logiciel, physique), sans dépendance à la plateforme
-- `src/inc/` — constantes et structures UEFI, macros communes (`.inc`)
-- `host/` — banc d'essai macOS (imitation de l'UEFI)
+- `demarrage/`, `chargeur/`, `noyau/` — le système (voir plus haut) ; `Cargo.toml`, `Cargo.lock`, `.cargo/`
+- `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
+  propres (PE32+ écrit à la main, code indépendant de la position, convention Microsoft x64, contexte par cœur
+  dans `rbp`…) sont décrites dans l'historique de ce fichier (étiquette `v1-assembleur`)
 - `assets/` — ressources originales du jeu
-- `docs/` — feuille de route et notes de conception
-- `tools/` — scripts du projet ; `tools/nasm/` et `tools/qemu/` construits par les scripts (ignorés par git)
-- `build/` — sorties : `BOOTX64.EFI`, `esp/` (arborescence de la partition EFI), image disque (ignoré par git)
+- `docs/` — feuille de route (`PLAN.md`), démarrage, installation ; `docs/historique/` : plan de la version 1
+- `tools/` — scripts du projet ; `tools/rust/`, `tools/qemu/`, `tools/nasm/` construits par les scripts (ignorés)
+- `build/` — sorties : `cargo/`, `esp/` (arborescence de la partition EFI), `voxelasm.img`, `qemu/` (ignoré par git)
 
 ## Commandes
 
-- `make deps` — télécharge et compile NASM dans `tools/nasm/` (une seule fois)
-- `make` — construit `build/BOOTX64.EFI`
-- `make run` — lance le jeu dans le banc d'essai macOS
-- `make profile` — profil du jeu sur le banc d'essai, par fonction (`tools/profile-host.py`, outil `sample` de macOS)
+- `make rust-deps` — installe Rust dans `tools/rust/` (une seule fois)
+- `make` — construit le chargeur et le noyau, et `build/esp/`
 - `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
-- `make qemu-test-systeme` — test du mode système (le jeu quitte le firmware ; PS/2 puis USB), de l'écran d'erreur
-  et des sauvegardes par nos pilotes (SATA, NVMe, clé USB, puis `fsck_msdos`), dans `build/qemu-systeme/`
+- `make v1`, `make v1-run`, `make v1-image`, `make v1-qemu-test`, `make v1-qemu-test-systeme` — la version 1
+  (`make deps` d'abord pour NASM) ; ses sorties vont dans `v1/build/`
 - `make clean` — supprime `build/`

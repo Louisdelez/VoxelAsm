@@ -1,5 +1,9 @@
 # Installer VoxelAsm sur un disque (SSD, disque dur)
 
+> Ce guide décrit la **version 1** (le jeu en assembleur, `make v1` ; `build/` s'entend `v1/build/`). Le système
+> en Rust aura son installateur, dans le monde, en phase N ; d'ici là, il se copie de la même façon, avec le dossier
+> `VOXELASM` (le noyau) en plus du dossier `EFI`.
+
 La clé USB (voir [DEMARRAGE.md](DEMARRAGE.md)) suffit pour jouer. Ce guide sert à mettre le jeu sur un disque
 interne ou externe, pour qu'il démarre sans clé : **à côté d'un système existant** (double démarrage) ou **seul**
 sur un disque qui lui est réservé.

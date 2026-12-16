@@ -137,11 +137,24 @@ dans QEMU, et un essai sur au moins une vraie machine.
 
 ### Socle
 
-#### Phase A — Fondations Rust ⬜
-- `tools/fetch-rust.sh`, `rust-toolchain.toml`, espace de travail Cargo, `vendor/`, `Makefile` comme point
-  d'entrée (`make`, `make image`, `make qemu-test`).
-- Chargeur UEFI en Rust (noyau ELF, tables de pages, carte de la mémoire, écran, ACPI), noyau minimal (console
-  série, écran, écran d'erreur), `CLAUDE.md` réécrit, tests QEMU adaptés.
+#### Phase A — Fondations Rust ✅
+- `tools/fetch-rust.sh` : Rust 1.100.1 installé dans `tools/rust/` à partir des archives officielles, dont les
+  empreintes viennent d'un manifeste à l'empreinte fixée ; ni rustup ni dossier personnel. Espace de travail
+  Cargo sans aucune bibliothèque extérieure (`demarrage`, `chargeur`, `noyau`) ; `Makefile` comme point d'entrée.
+- Chargeur UEFI en Rust (structures de l'UEFI écrites à la main) : lit `\VOXELASM\NOYAU.ELF` et les options,
+  copie le noyau, construit les tables des pages (mémoire vue à l'identique en pages de 1 Gio ou 2 Mio jusqu'au
+  bout de la carte de la mémoire et de l'écran ; noyau à `0xFFFFFFFF80000000` en pages de 4 Kio), relève l'écran,
+  l'ACPI et la fréquence du processeur, quitte le firmware et saute au noyau.
+- Noyau minimal : GDT et IDT à lui, port série, texte à l'écran (police de la version 1), écran d'erreur pour les
+  exceptions et les paniques.
+- La version 1 passe dans `v1/` (toujours construite et testée : `make v1`, `make v1-qemu-test…`) ; étiquette
+  git `v1-assembleur`.
+- `make qemu-test` : démarrage sur q35, sur l'ancienne machine pc et avec 6 Gio, écran d'erreur (exception et
+  panique) ; 35/35 avec hvf, un cœur et TCG. Essai sur vraie machine : à faire.
+- Constat pour la phase E : la cible du noyau (`x86_64-unknown-none`) calcule les flottants sans SSE, et Rust
+  refuse d'y activer SSE ou AVX, même fonction par fonction. Le noyau reste ainsi (pas d'état SIMD à sauver à
+  chaque interruption) ; le moteur du monde, qui a besoin de SIMD, sera compilé à part pour une cible qui le
+  permet et chargé par le noyau avec les mêmes droits, l'état SIMD sauvé à chaque changement de tâche.
 
 #### Phase B — Noyau ⬜
 - Mémoire : cadres physiques, mémoire virtuelle, tas, pages sans cache et en *write-combining*.

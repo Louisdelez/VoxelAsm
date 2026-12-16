@@ -1,12 +1,32 @@
 # VoxelAsm
 
-Jeu voxel original — un monde de blocs à explorer, creuser et construire — écrit entièrement en
-**assembleur x86-64**, qui **démarre seul, sans système d'exploitation**. C'est une application UEFI
-(`BOOTX64.EFI`, environ 80 Ko) : on la met sur une clé USB ou un disque, on allume le PC, et le jeu démarre.
-Pas de carte graphique : chaque pixel est calculé par le processeur, sur tous ses cœurs.
+Un système d'exploitation original dont le cœur est un **monde de blocs**. On allume l'ordinateur et on apparaît
+dans son monde, en survie : on y construit sa base, on range ses documents dans des coffres, on allume des machines
+pour lancer des programmes, on éteint en allant se coucher. **Le jeu est l'OS** : c'est lui qui démarre sur la
+machine nue et lui qui lance les programmes. Un OS vivant, en 3D, qu'on utilise en y jouant.
 
-VoxelAsm devient peu à peu le **système de la machine** : en mode système, il quitte le firmware et pilote
-lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
+Feuille de route : [docs/PLAN.md](docs/PLAN.md). Le système est écrit en **Rust** (assembleur là où c'est
+obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur tout PC x86-64.
+
+## Où en est le système
+
+| Phase | | État |
+|---|---|---|
+| A | Fondations Rust : chargeur UEFI, noyau en haut de la mémoire, écran d'erreur | ✅ |
+| B | Noyau : mémoire, interruptions, cœurs, ACPI | ⬜ |
+| C | Pilotes : PCI, PS/2, USB, disques, FAT32 (repris de la version 1) | ⬜ |
+| D | Processus et programmes | ⬜ |
+| E – H | Le monde : moteur, stockage, survie, le monde devient le bureau | ⬜ |
+| I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+
+![Le noyau Rust, phase A](docs/images/phase-a.png)
+
+## Version 1 : le jeu en assembleur
+
+Avant le système, VoxelAsm a été un jeu complet écrit entièrement en **assembleur x86-64**, qui démarre seul, sans
+système d'exploitation (application UEFI d'environ 80 Ko, rendu logiciel sur tous les cœurs). Il vit dans
+[`v1/`](v1/) et se construit toujours (`make deps && make v1-run`) ; il sert de référence pour les pilotes et le
+rendu repris en Rust.
 
 ![Écran titre](docs/images/titre.jpg)
 
@@ -14,7 +34,7 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 |---|---|
 | ![Plage et océan](docs/images/plage.jpg) | ![Forêt, en mode système, clavier et souris USB](docs/images/foret.jpg) |
 
-## Le jeu
+### Le jeu
 
 - Monde infini à l'horizontale (64 blocs de haut), tiré d'une graine au hasard : îles et continents,
   collines, montagnes enneigées, déserts, forêts, plages, grottes et minerais.
@@ -26,7 +46,7 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 - Textures et interface dessinées par le jeu lui-même au démarrage : aucun fichier d'image, aucun asset repris
   d'un autre jeu.
 
-## Sous le capot
+### Sous le capot
 
 - Image PE32+ écrite à la main avec NASM (`-f bin`), sans éditeur de liens ; code indépendant de la position.
 - Rendu logiciel : maillage par tronçons de 16 blocs de côté, faces cachées retirées, tramage des triangles avec
@@ -41,7 +61,7 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 
 ![Écran d'erreur du mode système](docs/images/ecran-erreur.jpg)
 
-## Où en est le projet
+### Ses phases
 
 | Phases | | État |
 |---|---|---|
@@ -55,23 +75,20 @@ lui-même le processeur, ses cœurs, l'USB, le clavier et la souris.
 | 19 | Réseau et multijoueur en réseau local (option) | ⬜ |
 
 Tout est vérifié dans QEMU avec un vrai firmware UEFI (OVMF) ; les essais sur vraies machines suivent.
-Détails de cette première version : [docs/historique/PLAN-v1-assembleur.md](docs/historique/PLAN-v1-assembleur.md).
-
-**Nouvelle direction** : un système d'exploitation dont le bureau est le monde de blocs, en survie (documents
-dans des coffres, applications en machines). Feuille de route : [docs/PLAN.md](docs/PLAN.md).
+Détails : [docs/historique/PLAN-v1-assembleur.md](docs/historique/PLAN-v1-assembleur.md). Les phases 16 à 19
+sont remplacées par le plan du système.
 
 ## Essayer
 
-On développe sur un Mac, avec les outils de Xcode ; le jeu, lui, tourne sur PC x86-64 et Mac Intel.
+On développe sur un Mac, avec les outils de Xcode ; le système, lui, tourne sur PC x86-64 et Mac Intel.
 
 ```
-make deps                     # compile NASM dans tools/ (une seule fois)
-make                          # construit build/BOOTX64.EFI
-make run                      # lance le jeu dans le banc d'essai macOS (imitation de l'UEFI)
+make rust-deps                # installe Rust dans tools/rust (une seule fois, rien dans le système)
+make                          # construit le chargeur UEFI et le noyau (build/esp/)
 make image                    # crée build/voxelasm.img, à écrire sur une clé USB
 make qemu-deps && make qemu   # démarre l'image dans QEMU avec le firmware OVMF (QEMU compilé dans tools/)
-make qemu-test                # test automatique (mode firmware) : jeu, sauvegarde, redémarrage, extinction
-make qemu-test-systeme        # test du mode système : PS/2, USB, écran d'erreur, sauvegardes SATA/NVMe/USB
+make qemu-test                # test automatique : démarrage (q35, pc, 6 Gio), écrans d'erreur
+make deps && make v1-run      # la version 1 (assembleur) dans son banc d'essai macOS
 ```
 
 - Démarrer sur une vraie machine (clé USB, Mac Intel, commandes) : [docs/DEMARRAGE.md](docs/DEMARRAGE.md)
@@ -84,12 +101,11 @@ ancien, pas de Mac Apple Silicon.
 
 | Dossier | Contenu |
 |---|---|
-| `src/uefi/` | en-tête PE, point d'entrée, services UEFI (console, temps, clavier, souris, écran, fichiers, cœurs) |
-| `src/game/` | le jeu : monde, génération, maillage, rendu logiciel, lumière, joueur, menus, sauvegarde |
-| `src/kernel/` | mode système : prise de la machine, processeur, cœurs, PS/2, série, PCI, USB, clavier, disques, FAT32 |
-| `src/inc/` | constantes UEFI et du jeu |
-| `host/` | banc d'essai macOS : charge le même `BOOTX64.EFI` et imite l'UEFI dans une fenêtre |
-| `tools/` | scripts : NASM et QEMU compilés dans le projet, tests QEMU, contrôle du code indépendant de la position |
+| `demarrage/` | le contrat entre le chargeur et le noyau |
+| `chargeur/` | chargeur UEFI (`BOOTX64.EFI`) : lit le noyau, prépare la mémoire, quitte le firmware |
+| `noyau/` | le noyau (`NOYAU.ELF`) : processeur, écran, port série, écran d'erreur |
+| `v1/` | la version 1 en assembleur : le jeu, son mode système, son banc d'essai macOS, ses tests |
+| `tools/` | scripts : Rust, QEMU et NASM installés dans le projet, test QEMU |
 | `docs/` | feuille de route, démarrage, installation, captures |
 
 Le projet est autonome : tout vit dans son dossier, rien n'est installé dans le système. Règles du projet :
@@ -97,5 +113,5 @@ Le projet est autonome : tout vit dans son dossier, rien n'est installé dans le
 
 ## Licence
 
-MIT — voir [LICENSE](LICENSE). Les outils compilés dans `tools/` (NASM, QEMU, OVMF, glib, pixman…) gardent
-leurs propres licences.
+MIT — voir [LICENSE](LICENSE). Les outils installés dans `tools/` (Rust, NASM, QEMU, OVMF, glib, pixman…)
+gardent leurs propres licences.

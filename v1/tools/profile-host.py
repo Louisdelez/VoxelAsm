@@ -18,7 +18,7 @@ tmp = tempfile.mkdtemp(prefix="profil-", dir="build")   # sur le disque du proje
 wrap = os.path.join(tmp, "carte.asm")
 with open(wrap, "w") as f:
     f.write('[map symbols %s]\n%%include "uefi/image.asm"\n' % os.path.join(tmp, "carte.txt"))
-subprocess.run(["tools/nasm/bin/nasm", "-f", "bin", "-I", "src/", "-o", os.path.join(tmp, "x.efi"), wrap], check=True)
+subprocess.run(["../tools/nasm/bin/nasm", "-f", "bin", "-I", "src/", "-o", os.path.join(tmp, "x.efi"), wrap], check=True)
 if open(os.path.join(tmp, "x.efi"), "rb").read() != open("build/BOOTX64.EFI", "rb").read():
     sys.exit("build/BOOTX64.EFI n'est pas à jour : lancez make")
 symbols = []

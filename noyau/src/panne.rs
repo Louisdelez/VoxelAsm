@@ -1,0 +1,68 @@
+//! L'écran d'erreur : quand le noyau ne peut pas continuer (exception du processeur, panique), il l'écrit sur le
+//! port série et à l'écran, puis arrête la machine. Rien n'est perdu de ce qui était enregistré.
+
+use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::cpu::{self, Cadre, NOMS_EXCEPTIONS};
+use crate::ecran::{Console, Rvb, Surface};
+use crate::serie;
+
+static EN_PANNE: AtomicBool = AtomicBool::new(false);
+
+pub fn exception(c: &Cadre) -> ! {
+    let v = c.vecteur as usize;
+    let nom = NOMS_EXCEPTIONS.get(v).copied().unwrap_or("?");
+    let cr2 = if v == 14 { cpu::cr2() } else { 0 };
+    arreter(
+        format_args!("Exception {v} : {nom}"),
+        format_args!(
+            "code {:#x}   RIP {:#018x}   RSP {:#018x}   CR2 {:#x}\n\
+             RAX {:#018x}  RBX {:#018x}  RCX {:#018x}\n\
+             RDX {:#018x}  RSI {:#018x}  RDI {:#018x}\n\
+             RBP {:#018x}  R8  {:#018x}  R9  {:#018x}\n\
+             R10 {:#018x}  R11 {:#018x}  R12 {:#018x}\n\
+             R13 {:#018x}  R14 {:#018x}  R15 {:#018x}\n\
+             RFLAGS {:#x}   CS {:#x}   SS {:#x}",
+            c.code, c.rip, c.rsp, cr2, c.rax, c.rbx, c.rcx, c.rdx, c.rsi, c.rdi, c.rbp, c.r8, c.r9, c.r10,
+            c.r11, c.r12, c.r13, c.r14, c.r15, c.rflags, c.cs, c.ss
+        ),
+    )
+}
+
+#[panic_handler]
+fn panique(info: &core::panic::PanicInfo) -> ! {
+    arreter(format_args!("Panique du noyau"), format_args!("{info}"))
+}
+
+fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
+    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+    if EN_PANNE.swap(true, Ordering::Relaxed) {
+        // Erreur pendant l'affichage de l'erreur : on s'en tient au port série.
+        serie::ecrire_force(format_args!("\nPANNE (pendant l'ecran d'erreur) : {titre}\n"));
+        cpu::arreter();
+    }
+    serie::ecrire_force(format_args!("\nPANNE : {titre}\n{details}\n"));
+    if let Some(infos) = crate::infos() {
+        let s = unsafe { Surface::depuis(&infos.ecran) };
+        s.degrade(Rvb(70, 18, 24), Rvb(20, 6, 10));
+        let echelle = if s.largeur >= 1600 { 3 } else { 2 };
+        let marge = 12 * echelle;
+        let mut c = Console::new(s, marge, marge, echelle + 1);
+        c.ombre = Some(Rvb(0, 0, 0));
+        let _ = write!(c, "Le système s'est arrêté");
+        c.a_la_ligne();
+        c.echelle = echelle;
+        c.a_la_ligne();
+        c.couleur = Rvb(255, 210, 120);
+        let _ = write!(c, "{titre}\n\n");
+        c.couleur = Rvb(255, 255, 255);
+        let _ = write!(c, "{details}\n\n");
+        c.couleur = Rvb(200, 200, 200);
+        let _ = write!(
+            c,
+            "Notez ce message (ou prenez-le en photo). Maintenez le bouton d'alimentation pour éteindre."
+        );
+    }
+    cpu::arreter()
+}
