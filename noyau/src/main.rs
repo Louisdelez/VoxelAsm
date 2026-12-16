@@ -1,15 +1,18 @@
-//! Le noyau du système (phase B : le noyau proprement dit).
+//! Le noyau du système (phases B et C : le noyau et ses pilotes de base).
 //!
 //! Le chargeur UEFI l'a copié en haut de l'espace d'adressage et lui passe [`InfosDemarrage`]. Le noyau :
 //! 1. installe ses tables du processeur (les exceptions affichent l'écran d'erreur) et son journal série ;
 //! 2. prend la mémoire en main (cadres, ses propres tables des pages, tas) et passe sur une pile à lui ;
 //! 3. lit les tables ACPI, étalonne le temps, allume les APIC et la minuterie, démarre tous les cœurs ;
-//! 4. lance l'ordonnanceur et des tâches de démonstration, et montre l'état de chaque cœur à l'écran ;
-//! 5. éteint la machine au bouton d'alimentation.
+//! 4. parcourt le bus PCI, lit l'horloge, prend le clavier et la souris (PS/2, USB), les disques (SATA, NVMe,
+//!    USB), leurs partitions et leurs volumes FAT32, et retrouve son volume de démarrage ;
+//! 5. lance des tâches de démonstration et montre l'état du système à l'écran ;
+//! 6. éteint la machine au bouton d'alimentation.
 //!
-//! Options (`\VOXELASM\OPTIONS.TXT`), pour les essais : `test-panne` (exception), `test-panique`,
-//! `test-ecriture` (écriture dans le code du noyau, interdite), `test-pile` (débordement de pile d'une tâche),
-//! `test-redemarrage` (redémarre au bout d'une seconde), `test-extinction` (s'éteint au bout d'une seconde).
+//! Options (`\VOXELASM\OPTIONS.TXT`) : `clavier-qwertz`, `clavier-qwerty` (AZERTY sinon) ; pour les essais :
+//! `test-panne` (exception), `test-panique`, `test-ecriture` (écriture dans le code du noyau, interdite),
+//! `test-pile` (débordement de pile d'une tâche), `test-redemarrage`, `test-extinction` (au bout d'une seconde),
+//! `test-fichiers` (écritures et lectures sur chaque volume FAT32).
 
 #![no_std]
 #![no_main]
@@ -33,20 +36,32 @@ macro_rules! afficher {
 }
 
 mod acpi;
+mod ahci;
 mod alimentation;
 mod apic;
 mod coeurs;
 mod cpu;
+mod disques;
+mod entrees;
+mod fat;
 mod ecran;
 mod horloge;
 mod interruptions;
 mod memoire;
+mod msc;
+mod nvme;
 mod panne;
+mod partitions;
+mod pci;
 mod police;
+mod ps2;
+mod rtc;
 mod serie;
+mod stockage;
 mod tas;
 mod taches;
 mod verrou;
+mod xhci;
 
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -87,7 +102,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase B)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase C)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -150,6 +165,68 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     }
     journal!("Alimentation : {}\n", alimentation);
 
+    let fonctions = pci::init(a);
+    journal!("PCI : {} fonctions ({})\n", fonctions.len(), if pci::ecam() { "PCI Express" } else { "ports 0xCF8" });
+    for f in fonctions {
+        journal!(
+            "PCI : {:02x}:{:02x}.{} {:04x}:{:04x} {:06x} {}\n",
+            f.bus, f.appareil, f.fonction, f.fabricant, f.modele, f.classe, f.nom()
+        );
+    }
+    afficher!("PCI : {} fonctions\n", fonctions.len());
+    match rtc::init(a) {
+        Some(d) => {
+            afficher!("Date : {}\n", d);
+            journal!("Date : {:04}-{:02}-{:02} {:02}:{:02}:{:02}\n", d.annee, d.mois, d.jour, d.heure, d.minute, d.seconde);
+        }
+        None => afficher!("Date : horloge illisible\n"),
+    }
+    if infos.option("clavier-qwertz") {
+        entrees::regler_disposition(entrees::Disposition::Qwertz);
+    } else if infos.option("clavier-qwerty") {
+        entrees::regler_disposition(entrees::Disposition::Qwerty);
+    }
+    let ps2 = ps2::init(a);
+    afficher!("PS/2 : {}\n", ps2);
+    taches::lancer("entrées", echo_entrees, 0);
+
+    // Disques.
+    for f in fonctions {
+        match f.classe {
+            0x010601 => {
+                ahci::init(f);
+            }
+            0x010802 => {
+                nvme::init(f);
+            }
+            0x0C0330 => {
+                xhci::init(f);
+            }
+            _ => {}
+        }
+    }
+    for d in disques::liste() {
+        let ligne = alloc::format!(
+            "Disque {} : {}, {}, {} ({} octets par secteur)",
+            d.numero,
+            d.genre,
+            d.modele,
+            disques::taille_lisible(d.octets()),
+            d.taille_secteur
+        );
+        afficher!("{}\n", ligne);
+    }
+    volumes(infos);
+    if infos.option("test-fichiers") {
+        // Après l'arrivée des clés USB (énumérées en arrière-plan).
+        taches::lancer("essai-fichiers", |_| {
+            taches::dormir_ms(3000);
+            for (v, _) in stockage::volumes() {
+                essai_fichiers(&v);
+            }
+        }, 0);
+    }
+
     essai_tas();
     essais(infos);
 
@@ -193,12 +270,113 @@ fn calcul(i: usize) {
     }
 }
 
+/// Écrit dans le journal chaque touche et chaque clic reçus (pour les tests), et compte les mouvements.
+static TEXTE: verrou::Verrou<alloc::string::String> = verrou::Verrou::new(alloc::string::String::new());
+static SOURIS: [core::sync::atomic::AtomicI32; 3] = [const { core::sync::atomic::AtomicI32::new(0) }; 3];
+
+fn echo_entrees(_: usize) {
+    loop {
+        entrees::SIGNAL.attendre_que(u64::MAX, entrees::en_attente);
+        while let Some(e) = entrees::lire() {
+            match e {
+                entrees::Evenement::Touche { usage, appuyee: true, caractere, source } => {
+                    let origine = if source == 0 { "PS/2" } else { "USB" };
+                    {
+                        let mut t = TEXTE.prendre();
+                        match caractere {
+                            Some('\u{8}') => {
+                                t.pop();
+                            }
+                            Some('\n') => t.clear(),
+                            Some(c) => {
+                                if t.chars().count() >= 60 {
+                                    t.remove(0);
+                                }
+                                t.push(c);
+                            }
+                            None => {}
+                        }
+                    }
+                    match caractere {
+                        Some('\n') => journal!("Touche {} : {:#04x} Entree\n", origine, usage),
+                        Some(c) => journal!("Touche {} : {:#04x} '{}'\n", origine, usage, c),
+                        None => journal!("Touche {} : {:#04x} {}\n", origine, usage, entrees::nom_touche(usage)),
+                    }
+                }
+                entrees::Evenement::Souris { dx, dy, molette, boutons } => {
+                    SOURIS[0].fetch_add(dx, Ordering::Relaxed);
+                    SOURIS[1].fetch_add(dy, Ordering::Relaxed);
+                    SOURIS[2].store(i32::from(boutons), Ordering::Relaxed);
+                    journal!("Souris : {} {} {} {}\n", dx, dy, molette, boutons)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn sommeil(_: usize) {
     let debut = horloge::ns();
     taches::dormir_ms(500);
     let mesure = (horloge::ns() - debut) / 1_000_000;
     SOMMEIL_MESURE.store(mesure as usize, Ordering::Relaxed);
     journal!("Sommeil : 500 ms demandees, {} ms mesurees\n", mesure);
+}
+
+/// Partitions et volumes FAT32 des disques trouvés au démarrage ; rend le volume de démarrage s'il est retrouvé.
+fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
+    for d in disques::liste() {
+        if d.partition.is_none() {
+            stockage::brancher(&d);
+        }
+    }
+    let demarrage = stockage::chercher_demarrage(&infos.volume);
+    for (v, disque) in stockage::volumes() {
+        let libre = v.libre().map_or(alloc::string::String::from("?"), disques::taille_lisible);
+        let est = demarrage.as_ref().is_some_and(|d| alloc::sync::Arc::ptr_eq(d, &v));
+        afficher!(
+            "Volume « {} » : disque {}, {} libres sur {}{}\n",
+            v.nom,
+            disque,
+            libre,
+            disques::taille_lisible(v.taille()),
+            if est { " (démarrage)" } else { "" }
+        );
+    }
+    match &demarrage {
+        Some(v) => journal!("Volume de demarrage : {}\n", v.nom),
+        None => afficher!("Volume de démarrage introuvable\n"),
+    }
+    demarrage
+}
+
+/// Essai des fichiers sur le volume de démarrage : compteur de démarrages, dossier et nom long, suppression.
+fn essai_fichiers(v: &fat::Volume) {
+    let _ = v.creer_dossier("/VOXELASM");
+    let n = v
+        .lire("/VOXELASM/DEMARRAGES.TXT")
+        .ok()
+        .and_then(|t| core::str::from_utf8(&t).ok().and_then(|s| s.trim().parse::<u32>().ok()))
+        .unwrap_or(0)
+        + 1;
+    let ecrit = v.ecrire("/VOXELASM/DEMARRAGES.TXT", alloc::format!("{}\n", n).as_bytes());
+    journal!("Fichiers : {} : demarrage numero {} ({:?})\n", v.nom, n, ecrit);
+    let gros: Vec<u8> = (0..200_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    let _ = v.creer_dossier("/Essais de VoxelAsm");
+    let ecrit = v.ecrire("/Essais de VoxelAsm/Un fichier au nom très long.bin", &gros);
+    let relu = v.lire("/essais de voxelasm/UN FICHIER AU NOM TRÈS LONG.BIN");
+    journal!(
+        "Fichiers : {} : nom long et 200000 octets : {:?}, relu {}\n",
+        v.nom,
+        ecrit,
+        if relu.as_deref() == Ok(&gros[..]) { "identique" } else { "DIFFERENT" }
+    );
+    let _ = v.ecrire("/Essais de VoxelAsm/court.txt", b"court");
+    let liste: Vec<_> = v.lister("/Essais de VoxelAsm").map(|l| l.into_iter().map(|e| e.nom).collect()).unwrap_or_default();
+    journal!("Fichiers : {} : dossier {}\n", v.nom, liste.join(", "));
+    let s1 = v.supprimer("/Essais de VoxelAsm/court.txt");
+    let s2 = v.supprimer("/Essais de VoxelAsm");
+    journal!("Fichiers : {} : suppression {:?} {:?} (dossier non vide refuse)\n", v.nom, s1, s2);
 }
 
 fn essai_tas() {
@@ -286,7 +464,7 @@ fn bilan(calculs: usize) {
 /// L'état des cœurs et des tâches, redessiné en place.
 fn etat(s: &ecran::Surface, marge: u32, y: u32, echelle: u32, calculs: usize) {
     let n = coeurs::nombre();
-    let lignes = n as u32 + 3;
+    let lignes = n as u32 + 6;
     s.degrade_lignes(y, lignes * 10 * echelle, CIEL_HAUT, CIEL_BAS);
     let mut c = Console::new(*s, marge, y, echelle);
     c.ombre = Some(Rvb(30, 50, 90));
@@ -320,5 +498,20 @@ fn etat(s: &ecran::Surface, marge: u32, y: u32, echelle: u32, calculs: usize) {
     if sommeil > 0 {
         let _ = writeln!(c, "Sommeil de 500 ms mesuré : {} ms", sommeil);
     }
+    let volumes: Vec<_> = stockage::volumes().into_iter().map(|(v, _)| v.nom.clone()).collect();
+    let _ = writeln!(c, "Volumes : {}", if volumes.is_empty() { alloc::string::String::from("aucun") } else { volumes.join(", ") });
+    let _ = writeln!(
+        c,
+        "Clavier {} : « {} »",
+        entrees::disposition().nom(),
+        TEXTE.prendre().as_str()
+    );
+    let _ = writeln!(
+        c,
+        "Souris : {}, {} ; boutons {:03b}",
+        SOURIS[0].load(Ordering::Relaxed),
+        SOURIS[1].load(Ordering::Relaxed),
+        SOURIS[2].load(Ordering::Relaxed)
+    );
     let _ = write!(c, "Le bouton d'alimentation éteint la machine.");
 }

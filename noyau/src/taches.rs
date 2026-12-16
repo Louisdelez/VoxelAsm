@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use core::arch::naked_asm;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::coeurs::{self, Coeur};
 use crate::interruptions::Cadre;
@@ -35,6 +35,9 @@ pub struct Tache {
     pub nom: &'static str,
     etat: AtomicU8,
     reveil: AtomicU64,
+    /// Signal attendu (et sa valeur au début de l'attente) : la tâche repart quand il change.
+    signal: AtomicPtr<AtomicU64>,
+    signal_vu: AtomicU64,
     pub coeur: AtomicU32,
     pile: Option<(u64, u64)>,
     entree: Option<(fn(usize), usize)>,
@@ -46,6 +49,8 @@ unsafe impl Send for P {}
 static FILE: Verrou<VecDeque<P>> = Verrou::new(VecDeque::new());
 static PROCHAIN_ID: AtomicU64 = AtomicU64::new(1);
 static VIVANTES: AtomicU64 = AtomicU64::new(0);
+/// Un signal a été donné : au prochain tic, les cœurs regardent si une tâche qui attendait peut repartir.
+static REVEIL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usize), usize)>) -> *mut Tache {
     VIVANTES.fetch_add(1, Ordering::Relaxed);
@@ -55,6 +60,8 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         nom,
         etat: AtomicU8::new(PRETE),
         reveil: AtomicU64::new(0),
+        signal: AtomicPtr::new(null_mut()),
+        signal_vu: AtomicU64::new(0),
         coeur: AtomicU32::new(0),
         pile,
         entree,
@@ -128,8 +135,127 @@ pub fn ceder() {
 
 /// Dort au moins `ms` millisecondes.
 pub fn dormir_ms(ms: u64) {
-    courante().reveil.store(horloge::ns() + ms * 1_000_000, Ordering::Relaxed);
+    let t = courante();
+    t.reveil.store(horloge::ns() + ms * 1_000_000, Ordering::Relaxed);
     ceder();
+    t.reveil.store(0, Ordering::Relaxed);
+}
+
+/// Un signal qu'une tâche peut attendre (fin d'une commande d'un disque, événement d'un contrôleur…) :
+/// un compteur que [`Signal::signaler`] avance, depuis une interruption ou une autre tâche.
+pub struct Signal(AtomicU64);
+
+impl Signal {
+    pub const fn new() -> Signal {
+        Signal(AtomicU64::new(0))
+    }
+
+    pub fn signaler(&self) {
+        self.0.fetch_add(1, Ordering::Release);
+        REVEIL.store(true, Ordering::Release);
+    }
+
+    /// Comme [`Signal::attendre_que`], mais si le périphérique n'a pas d'interruption (`sonder`), la condition est
+    /// vérifiée en boucle en laissant passer les autres tâches.
+    pub fn attendre_ou_sonder(&self, sonder: bool, delai_ms: u64, mut condition: impl FnMut() -> bool) -> bool {
+        if !sonder {
+            return self.attendre_que(delai_ms, condition);
+        }
+        let fin = horloge::ns().saturating_add(delai_ms.saturating_mul(1_000_000));
+        loop {
+            if condition() {
+                return true;
+            }
+            if horloge::ns() >= fin {
+                return false;
+            }
+            ceder();
+        }
+    }
+
+    /// Attend que `condition` soit vraie (vérifiée à chaque signal), au plus `delai_ms` ; rend la condition.
+    pub fn attendre_que(&self, delai_ms: u64, mut condition: impl FnMut() -> bool) -> bool {
+        let fin = horloge::ns().saturating_add(delai_ms.saturating_mul(1_000_000));
+        loop {
+            let vu = self.0.load(Ordering::Acquire);
+            if condition() {
+                return true;
+            }
+            if horloge::ns() >= fin {
+                return false;
+            }
+            let t = courante();
+            t.signal_vu.store(vu, Ordering::Relaxed);
+            t.signal.store((&raw const self.0).cast_mut(), Ordering::Release);
+            t.reveil.store(fin, Ordering::Relaxed);
+            ceder();
+            t.signal.store(null_mut(), Ordering::Relaxed);
+            t.reveil.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Verrou pour les tâches : qui le trouve pris attend (sans tourner) qu'il se libère. Pour ce qui dure (une
+/// commande d'un disque…) ; jamais dans une interruption.
+pub struct Exclusif<T> {
+    pris: core::sync::atomic::AtomicBool,
+    signal: Signal,
+    valeur: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for Exclusif<T> {}
+unsafe impl<T: Send> Send for Exclusif<T> {}
+
+pub struct GardeExclusive<'a, T> {
+    e: &'a Exclusif<T>,
+}
+
+impl<T> Exclusif<T> {
+    pub const fn new(v: T) -> Self {
+        Exclusif { pris: core::sync::atomic::AtomicBool::new(false), signal: Signal::new(), valeur: core::cell::UnsafeCell::new(v) }
+    }
+
+    pub fn prendre(&self) -> GardeExclusive<'_, T> {
+        loop {
+            if !self.pris.swap(true, Ordering::Acquire) {
+                return GardeExclusive { e: self };
+            }
+            self.signal.attendre_que(u64::MAX, || !self.pris.load(Ordering::Relaxed));
+        }
+    }
+}
+
+impl<T> core::ops::Deref for GardeExclusive<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.e.valeur.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for GardeExclusive<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.e.valeur.get() }
+    }
+}
+
+impl<T> Drop for GardeExclusive<'_, T> {
+    fn drop(&mut self) {
+        self.e.pris.store(false, Ordering::Release);
+        self.e.signal.signaler();
+    }
+}
+
+fn attendait(t: &Tache) -> bool {
+    t.reveil.load(Ordering::Relaxed) != 0 || !t.signal.load(Ordering::Relaxed).is_null()
+}
+
+/// Une tâche peut repartir : son heure de réveil est passée, ou le signal qu'elle attend a changé.
+fn prete(t: &Tache, maintenant: u64) -> bool {
+    if t.reveil.load(Ordering::Relaxed) <= maintenant {
+        return true;
+    }
+    let s = t.signal.load(Ordering::Acquire);
+    !s.is_null() && unsafe { (*s).load(Ordering::Acquire) } != t.signal_vu.load(Ordering::Relaxed)
 }
 
 /// Tâche d'attente : arrête le cœur jusqu'à la prochaine interruption.
@@ -145,7 +271,8 @@ pub fn tic(_cadre: &mut Cadre) {
     let c = coeurs::courant();
     c.tics.fetch_add(1, Ordering::Relaxed);
     let tranche = c.tranche.fetch_add(1, Ordering::Relaxed) + 1;
-    if tranche >= TRANCHE || c.tache.load(Ordering::Relaxed) == c.attente.load(Ordering::Relaxed) {
+    let reveil = REVEIL.load(Ordering::Relaxed) && REVEIL.swap(false, Ordering::Acquire);
+    if tranche >= TRANCHE || reveil || c.tache.load(Ordering::Relaxed) == c.attente.load(Ordering::Relaxed) {
         planifier();
     }
 }
@@ -158,8 +285,11 @@ fn planifier() {
     let maintenant = horloge::ns();
     let suivante = {
         let mut f = FILE.prendre();
+        // D'abord une tâche qui attendait (sommeil, signal) et peut repartir : les tâches qui attendent des
+        // entrées-sorties passent avant celles qui calculent.
         f.iter()
-            .position(|t| unsafe { (*t.0).reveil.load(Ordering::Relaxed) } <= maintenant)
+            .position(|t| attendait(unsafe { &*t.0 }) && prete(unsafe { &*t.0 }, maintenant))
+            .or_else(|| f.iter().position(|t| prete(unsafe { &*t.0 }, maintenant)))
             .and_then(|i| f.remove(i))
             .map(|t| t.0)
     };
@@ -167,7 +297,7 @@ fn planifier() {
     let suivante = match suivante {
         Some(t) => t,
         None => {
-            let peut_continuer = a.etat.load(Ordering::Relaxed) == EN_COURS && a.reveil.load(Ordering::Relaxed) <= maintenant;
+            let peut_continuer = a.etat.load(Ordering::Relaxed) == EN_COURS && prete(a, maintenant);
             if ancienne == attente || peut_continuer {
                 c.tranche.store(0, Ordering::Relaxed);
                 return;

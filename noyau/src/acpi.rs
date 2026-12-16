@@ -61,6 +61,8 @@ pub struct Fadt {
     pub tmr_32: bool,
     pub reinit: Option<(Adresse, u8)>,
     pub materiel_reduit: bool,
+    /// Registre CMOS du siècle (0 : aucun).
+    pub siecle: u8,
     pub dsdt: u64,
 }
 
@@ -233,6 +235,7 @@ fn lire_fadt(f: &[u8]) -> Fadt {
         tmr_32: drapeaux & (1 << 8) != 0,
         reinit: None,
         materiel_reduit: drapeaux & (1 << 20) != 0,
+        siecle: f.get(108).copied().unwrap_or(0),
         dsdt: u64::from(u32_(f, 40)),
     };
     if f.len() >= 129 && drapeaux & (1 << 10) != 0 {

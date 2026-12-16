@@ -7,7 +7,7 @@
 #![no_std]
 
 /// Marque en tête de [`InfosDemarrage`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-A1");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-C1");
 
 /// Adresse virtuelle où le noyau est placé (les 2 derniers Gio de l'espace d'adressage).
 pub const NOYAU_VIRTUEL: u64 = 0xFFFF_FFFF_8000_0000;
@@ -107,6 +107,21 @@ pub struct InfosDemarrage {
     /// Texte de `\VOXELASM\OPTIONS.TXT` s'il existe (mots séparés par des espaces).
     pub options: [u8; OPTIONS_MAX],
     pub options_taille: u32,
+    /// Partition d'où le chargeur a été lu (nœud « disque dur » du chemin du périphérique UEFI), pour que le
+    /// noyau retrouve son volume de démarrage.
+    pub volume: VolumeDemarrage,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VolumeDemarrage {
+    /// 0 : inconnu ; 1 : table MBR (signature du disque dans les 4 premiers octets) ; 2 : GPT (identifiant unique
+    /// de la partition).
+    pub genre_signature: u8,
+    pub numero: u32,
+    pub debut: u64,
+    pub secteurs: u64,
+    pub signature: [u8; 16],
 }
 
 impl InfosDemarrage {

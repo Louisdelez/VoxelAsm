@@ -157,6 +157,12 @@ pub fn cadres_contigus(n: u64, limite: u64) -> Option<u64> {
     Some(p)
 }
 
+/// Mémoire pour un périphérique (DMA) : `pages` cadres contigus sous 4 Gio, remis à zéro ; (physique, virtuelle).
+pub fn dma(pages: u64) -> Option<(u64, u64)> {
+    let p = cadres_contigus(pages, 1 << 32)?;
+    Some((p, virt(p)))
+}
+
 pub fn liberer_cadre(p: u64) {
     CADRES.prendre().marquer(p / PAGE, false);
 }
@@ -312,6 +318,27 @@ static PROCHAINE_PROJECTION: AtomicU64 = AtomicU64::new(PROJECTIONS);
 
 /// Projette les registres d'un périphérique (ou l'image de l'écran) et rend leur adresse virtuelle.
 pub fn projeter_es(phys: u64, taille: u64, cache: Cache) -> u64 {
+    if phys % MO2 == 0 && taille % MO2 == 0 && taille > 0 {
+        // Grande zone alignée (espace de configuration PCI Express) : pages de 2 Mio.
+        let mut v = PROCHAINE_PROJECTION.load(Ordering::Relaxed);
+        loop {
+            let debut = v.next_multiple_of(MO2);
+            match PROCHAINE_PROJECTION.compare_exchange(v, debut + taille + MO2, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => {
+                    v = debut;
+                    break;
+                }
+                Err(x) => v = x,
+            }
+        }
+        let _t = TABLES.prendre();
+        let mut d = 0;
+        while d < taille {
+            poser(v + d, phys + d, PRESENT | ECRITURE | NX | GLOBALE | cache.bits(), 2);
+            d += MO2;
+        }
+        return v;
+    }
     let debut = phys & !(PAGE - 1);
     let pages = (phys + taille - debut).div_ceil(PAGE);
     let v = PROCHAINE_PROJECTION.fetch_add((pages + 1) * PAGE, Ordering::Relaxed);

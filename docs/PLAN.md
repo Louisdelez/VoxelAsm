@@ -173,9 +173,24 @@ dans QEMU, et un essai sur au moins une vraie machine.
 - Reporté : interpréteur AML complet (avec les pilotes qui en ont besoin, phase C ou plus tard), MSI/MSI-X
   (phase C, avec PCI Express), `async` (quand les pilotes en auront l'usage).
 
-#### Phase C — Pilotes de base (reprise de la v1, avec interruptions) ⬜
-- PCI Express, PS/2, xHCI (concentrateurs USB 2 et 3, branchements à chaud partout), HID, *mass storage*, AHCI,
-  NVMe, horloge, partitions GPT/MBR, FAT32 (puis exFAT).
+#### Phase C — Pilotes de base (reprise de la v1, avec interruptions) ✅
+- PCI et PCI Express (table MCFG, sinon ports 0xCF8), zones de registres, interruptions par message (MSI-X ou
+  MSI) ; l'ordonnanceur gagne un signal d'attente (une tâche dort jusqu'à la fin de sa commande) et un verrou
+  pour les tâches ; les tâches réveillées passent avant celles qui calculent.
+- Entrées : une file commune pour tous les claviers et souris ; dispositions AZERTY (France), QWERTZ (Suisse),
+  QWERTY (États-Unis) avec Maj, AltGr et verrouillage des majuscules. Clavier et souris PS/2 (molette) avec
+  interruptions ; horloge de la machine (date et heure).
+- Disques : SATA (AHCI) et NVMe avec interruptions, clés et disques USB (Bulk-Only, SCSI) ; partitions GPT et MBR ;
+  FAT32 en lecture et écriture (noms longs, dossiers, suppression, ordre d'écriture prudent contre les coupures).
+  Le chargeur transmet la partition de démarrage (chemin UEFI) : le noyau retrouve son volume.
+- USB (xHCI) : reprise au firmware, ports Intel passés au xHCI, claviers et souris (protocole « boot ») servis
+  depuis l'interruption, concentrateurs USB 2 (appareils lents derrière eux), branchement et retrait à chaud
+  partout (les concentrateurs sont interrogés quatre fois par seconde).
+- `make qemu-test` : 88/88 avec hvf, TCG et un seul cœur (q35 avec NVMe, clé USB 3, concentrateur, clavier et
+  souris USB, clé branchée puis retirée ; pc avec PS/2 ; fichiers écrits sur trois disques, relus au démarrage
+  suivant et vérifiés par `fsck_msdos`). Vraie machine : à faire.
+- Reporté : concentrateurs USB 3 (leur moitié USB 2 sert), répétition des touches USB (avec l'interface),
+  exFAT, disques IDE (anciennes machines en mode IDE), partitions étendues du MBR, touches mortes.
 
 #### Phase D — Processus et programmes ⬜
 - Mode utilisateur (anneau 3), espace mémoire par processus, appels système, signaux, fils d'exécution.

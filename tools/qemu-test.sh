@@ -1,8 +1,11 @@
 #!/bin/sh
 # Test automatique du système dans QEMU + OVMF (vrai firmware UEFI), sans fenêtre.
-#   - démarrage sur q35 (disque SATA), sur l'ancienne machine pc (disque IDE) et avec 6 Gio de mémoire : le noyau
-#     prend la mémoire, démarre tous les cœurs, répartit des tâches de calcul, dort juste ; puis le bouton
-#     d'alimentation (system_powerdown) doit éteindre la machine (QEMU s'arrête seul) ;
+#   - démarrage sur q35 avec un disque NVMe (GPT), un contrôleur USB 3 (clavier, souris, clé, concentrateur avec
+#     un second clavier), touches et souris envoyées, clé branchée puis retirée derrière le concentrateur, puis
+#     bouton d'alimentation : la machine doit s'éteindre (QEMU s'arrête seul) ;
+#   - démarrage sur l'ancienne machine pc (clavier et souris PS/2) et avec 6 Gio de mémoire ;
+#   - fichiers : deux démarrages de suite écrivent sur le disque SATA, le disque NVMe et une clé USB ; les
+#     volumes sont ensuite vérifiés par fsck_msdos (macOS) ;
 #   - options : test-extinction, test-redemarrage (avec -no-reboot : QEMU s'arrête seul), et l'écran d'erreur
 #     (test-panne : exception, test-panique, test-ecriture : code du noyau protégé, test-pile : débordement).
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
@@ -19,15 +22,19 @@ SOCK=$OUT/monitor.sock
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# image NOM [OPTIONS] : clé FAT32 avec le système de build/esp, et ce texte dans \VOXELASM\OPTIONS.TXT
+# volume NOM ÉTIQUETTE DISPOSITION TAILLE DOSSIER : image FAT32 (MBRSPUD ou GPTSPUD) du contenu de DOSSIER
+volume() {
+    hdiutil create -quiet -srcfolder "$5" -volname "$2" -fs "MS-DOS FAT32" -layout "$3" -size "$4" -format UDTO "$OUT/$1"
+    mv "$OUT/$1.cdr" "$OUT/$1.img"
+}
+# image NOM [OPTIONS] : clé de démarrage avec le système de build/esp, et ce texte dans \VOXELASM\OPTIONS.TXT
 image() {
     rm -rf "$OUT/esp"
     cp -R build/esp "$OUT/esp"
+    find "$OUT/esp" -name .DS_Store -delete
     rm -f "$OUT/esp/VOXELASM/OPTIONS.TXT"
     [ -n "${2:-}" ] && printf '%s\n' "$2" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
-    hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" \
-        -layout MBRSPUD -size 64m -format UDTO "$OUT/$1"
-    mv "$OUT/$1.cdr" "$OUT/$1.img"
+    volume "$1" VOXELASM MBRSPUD 64m "$OUT/esp"
     rm -rf "$OUT/esp"
 }
 
@@ -42,10 +49,10 @@ capture() {
         echo "capture impossible : $1"
     fi
 }
-# attendre FICHIER TEXTE : au plus 90 s
+# attendre FICHIER TEXTE [NOMBRE] : au plus 120 s, jusqu'à NOMBRE lignes (1 par défaut)
 attendre() {
-    for i in $(seq 1 180); do
-        if LC_ALL=C grep -qE "$2" "$1" 2>/dev/null; then sleep 1; return 0; fi
+    for i in $(seq 1 240); do
+        if [ "$(LC_ALL=C grep -cE "$2" "$1" 2>/dev/null || true)" -ge "${3:-1}" ]; then sleep 1; return 0; fi
         sleep 0.5
     done
     echo "attente dépassée : « $2 » absent de $1"
@@ -76,35 +83,114 @@ fin_seule() {
     arreter
 }
 
-# essai NOM IMAGE ATTENDU [MACHINE [MÉMOIRE [SUITE]]] : démarre, attend le texte ATTENDU sur le port série,
-# capture l'écran ; SUITE : « bouton » (bouton d'alimentation, puis arrêt seul attendu), « seul » (arrêt seul
-# attendu) ; sinon QEMU est arrêté par le script.
-essai() {
+# lancer NOM IMAGE MACHINE MÉMOIRE [ARGUMENTS QEMU…] : démarre QEMU en arrière-plan
+lancer() {
+    nom=$1; img=$2; machine=$3; memoire=$4; shift 4
     rm -f "$SOCK"
     reboot=
-    [ "$1" = redemarrage ] && reboot=-no-reboot
-    "$QEMU" -machine "${4:-q35}" -accel "$ACCEL" -smp "$SMP" -m "${5:-256}" -net none -display none $reboot \
+    [ "$nom" = redemarrage ] && reboot=-no-reboot
+    instantane=,snapshot=on
+    [ "${PERSISTANT:-}" = 1 ] && instantane=
+    "$QEMU" -machine "$machine" -accel "$ACCEL" -smp "$SMP" -m "$memoire" -net none -display none $reboot \
         -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
-        -drive format=raw,file="$OUT/$2.img",snapshot=on \
-        -serial file:"$OUT/$1.log" \
-        -monitor unix:"$SOCK",server,nowait &
+        -drive format=raw,file="$OUT/$img.img$instantane" \
+        -serial file:"$OUT/$nom.log" \
+        -monitor unix:"$SOCK",server,nowait "$@" &
     QEMU_PID=$!
+}
+
+# essai NOM IMAGE ATTENDU [seul] : démarre sur q35 (256 Mio), attend ATTENDU ; « seul » : QEMU doit s'arrêter
+# de lui-même, sinon capture puis arrêt par le script
+essai() {
+    lancer "$1" "$2" q35 256
     attendre "$OUT/$1.log" "$3"
-    case "${6:-}" in
-        bouton) capture "$1"; monitor system_powerdown; fin_seule "$1" ;;
+    case "${4:-}" in
         seul) fin_seule "$1" ;;
         *) capture "$1"; arreter ;;
     esac
 }
 
+mkdir -p "$OUT/contenu/nvme/DOCS" "$OUT/contenu/cle"
+printf 'Bonjour depuis un disque NVMe\n' > "$OUT/contenu/nvme/LISEZMOI.TXT"
+printf 'un fichier au nom long\n' > "$OUT/contenu/nvme/DOCS/Un nom de fichier long.txt"
+printf 'Bonjour depuis une cle USB\n' > "$OUT/contenu/cle/CLE.TXT"
+volume nvme DONNEES GPTSPUD 100m "$OUT/contenu/nvme"
+volume cle CLEUSB MBRSPUD 40m "$OUT/contenu/cle"
+cp "$OUT/cle.img" "$OUT/cle2.img"
+rm -rf "$OUT/contenu"
 image normal
-for o in extinction redemarrage panne panique ecriture pile; do image "$o" "test-$o"; done
+for o in fichiers extinction redemarrage panne panique ecriture pile; do image "$o" "test-$o"; done
 
-essai demarrage normal "Bilan : calcul" q35 256 bouton
-essai demarrage-pc normal "Bilan : calcul" pc 256 bouton
-essai demarrage-6g normal "Bilan : calcul" q35 6144 bouton
-essai extinction extinction "Extinction" q35 256 seul
-essai redemarrage redemarrage "Redemarrage" q35 256 seul
+NVME="-drive file=$OUT/nvme.img,if=none,id=nv,format=raw,snapshot=on -device nvme,serial=voxel,drive=nv"
+USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2
+ -drive if=none,id=cle,file=$OUT/cle.img,format=raw,snapshot=on -device usb-storage,bus=xhci.0,drive=cle,port=3
+ -device usb-hub,bus=xhci.0,port=4 -device usb-kbd,bus=xhci.0,port=4.1
+ -drive if=none,id=cle2,file=$OUT/cle2.img,format=raw,snapshot=on"
+
+# 1. q35 : NVMe, USB, touches, souris, clé branchée puis retirée, bouton d'alimentation.
+lancer demarrage normal q35 256 $NVME $USB
+attendre "$OUT/demarrage.log" "Bilan : calcul"
+attendre "$OUT/demarrage.log" "USB : clavier, concentrateur"
+monitor "sendkey q"
+monitor "sendkey shift-q"
+monitor "mouse_move 7 4"
+monitor "device_add usb-storage,id=c2,bus=xhci.0,port=4.2,drive=cle2"
+attendre "$OUT/demarrage.log" "Volume CLEUSB : FAT32, disque [0-9]+ partition 1" 2
+monitor "device_del c2"
+attendre "$OUT/demarrage.log" "Disque [0-9]+ retir"
+sleep 1
+capture demarrage
+monitor system_powerdown
+fin_seule demarrage
+
+# 2. pc : clavier et souris PS/2.
+lancer demarrage-pc normal pc 256
+attendre "$OUT/demarrage-pc.log" "Bilan : calcul"
+monitor "sendkey q"
+monitor "mouse_move 7 4"
+sleep 1
+capture demarrage-pc
+monitor system_powerdown
+fin_seule demarrage-pc
+
+# 3. 6 Gio.
+lancer demarrage-6g normal q35 6144
+attendre "$OUT/demarrage-6g.log" "Bilan : calcul"
+capture demarrage-6g
+monitor system_powerdown
+fin_seule demarrage-6g
+
+# 4. Fichiers sur trois disques, deux démarrages de suite.
+for n in 1 2; do
+    PERSISTANT=1 lancer fichiers$n fichiers q35 256 \
+        -drive file="$OUT/nvme.img",if=none,id=nv,format=raw -device nvme,serial=voxel,drive=nv \
+        -device qemu-xhci,id=xhci -drive if=none,id=cle,file="$OUT/cle.img",format=raw \
+        -device usb-storage,bus=xhci.0,drive=cle,port=3
+    attendre "$OUT/fichiers$n.log" "Fichiers : .* : suppression" 3
+    arreter
+done
+# Partitions extraites des images (MBR ou GPT), vérifiées par fsck_msdos.
+/usr/bin/python3 -I - "$OUT" <<'PY'
+import struct, sys
+out = sys.argv[1]
+for nom in ("fichiers", "nvme", "cle"):
+    d = open(f"{out}/{nom}.img", "rb").read()
+    if d[512:520] == b"EFI PART":
+        lba = struct.unpack("<Q", d[512 + 72:512 + 80])[0]
+        a, b = struct.unpack("<QQ", d[lba * 512 + 32:lba * 512 + 48])
+        debut, fin = a, b + 1
+    else:
+        debut, n = struct.unpack("<II", d[446 + 8:446 + 16])
+        fin = debut + n
+    open(f"{out}/{nom}-partition.img", "wb").write(d[debut * 512:fin * 512])
+PY
+for nom in fichiers nvme cle; do
+    if fsck_msdos -n "$OUT/$nom-partition.img" > "$OUT/fsck-$nom.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-$nom.log"; fi
+    rm -f "$OUT/$nom-partition.img"
+done
+
+essai extinction extinction "Extinction" seul
+essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
 essai panique panique "PANNE : Panique du noyau"
 essai ecriture ecriture "PANNE : Exception 14"
@@ -125,14 +211,43 @@ for j in demarrage demarrage-pc demarrage-6g; do
     verifier $j "ACPI : r.+vision [0-9], .*[1-9] c.+urs, [1-9] IOAPIC" "$j : tables ACPI (MADT)"
     verifier $j "Horloge : TSC [0-9]+\\.[0-9]+ GHz \\((minuterie ACPI|HPET)\\)" "$j : TSC étalonné"
     verifier $j "Coeurs : $SMP en marche" "$j : $SMP cœur(s) démarré(s)"
+    verifier $j "Date : 20[0-9][0-9]-[01][0-9]-[0-3][0-9]" "$j : date lue dans l'horloge de la machine"
+    verifier $j "PCI : [1-9][0-9]* fonctions" "$j : bus PCI parcouru"
     verifier $j "Tas : ok" "$j : tas du noyau"
     verifier $j "Sommeil : 500 ms demandees, (49[5-9]|5[0-2][0-9]) ms mesurees" "$j : sommeil d'une tâche (500 ms ± 25)"
     verifier $j "Bilan : calcul sur $SMP coeur\\(s\\)" "$j : tâches de calcul réparties sur les $SMP cœur(s)"
-    verifier $j "Bilan : coeur $((SMP - 1)) \\(APIC [0-9]+\\) : [1-9][0-9]* tics" "$j : minuterie sur le dernier cœur"
     verifier $j "Bouton d'alimentation : extinction" "$j : bouton d'alimentation reçu"
     verifier $j "QEMU arrete seul" "$j : machine éteinte (QEMU arrêté seul)"
 done
+verifier demarrage "PCI : .* \\(PCI Express\\)" "q35 : configuration PCI Express (MCFG)"
+verifier demarrage "Disque [0-9]+ : NVMe 0, QEMU NVMe Ctrl" "q35 : disque NVMe"
+verifier demarrage "Disque [0-9]+ : SATA, port 0" "q35 : disque SATA (AHCI)"
+verifier demarrage "Volume DONNEES : FAT32, disque [0-9]+ partition 1" "q35 : partition GPT et volume FAT32 du disque NVMe"
+verifier demarrage "Volume de demarrage : VOXELASM" "q35 : volume de démarrage retrouvé"
+verifier demarrage "USB : clavier, port" "q35 : clavier USB"
+verifier demarrage "USB : souris, port" "q35 : souris USB"
+verifier demarrage "USB : concentrateur, port" "q35 : concentrateur USB"
+verifier demarrage "USB : clavier, concentrateur" "q35 : clavier derrière le concentrateur"
+verifier demarrage "USB : stockage, port 3 \\(SuperSpeed" "q35 : clé USB 3"
+verifier demarrage "Volume CLEUSB contient : CLE.TXT" "q35 : volume FAT32 de la clé lu"
+verifier demarrage "Touche USB : 0x14 'a'" "q35 : touche USB (AZERTY : a)"
+verifier demarrage "Touche USB : 0x14 'A'" "q35 : touche USB avec Maj"
+verifier demarrage "Souris : 7 4 0 0" "q35 : mouvement de la souris USB"
+verifier demarrage "USB : stockage, concentrateur [0-9]+ port 2" "q35 : clé branchée à chaud derrière le concentrateur"
+verifier demarrage "Disque [0-9]+ retir" "q35 : clé retirée à chaud"
+verifier demarrage-pc "PCI : .* \\(ports 0xCF8\\)" "pc : configuration PCI par les ports"
+verifier demarrage-pc "PS/2 : clavier et souris" "pc : contrôleur PS/2"
+verifier demarrage-pc "Touche PS/2 : 0x14 'a'" "pc : touche PS/2 (AZERTY : a)"
+verifier demarrage-pc "Souris : 7 4 0 0" "pc : mouvement de la souris PS/2"
 verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
+for v in VOXELASM DONNEES CLEUSB; do
+    verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"
+    verifier fichiers1 "Fichiers : $v : suppression Ok\\(\\(\\)\\) Err\\(DossierNonVide\\)" "fichiers : $v : suppression"
+    verifier fichiers2 "Fichiers : $v : demarrage numero 2" "fichiers : $v : relu au démarrage suivant"
+done
+for nom in fichiers nvme cle; do
+    verifier fsck-$nom "fsck sans erreur" "fichiers : fsck_msdos sur le volume $nom"
+done
 verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
 verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"

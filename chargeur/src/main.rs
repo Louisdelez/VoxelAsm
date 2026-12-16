@@ -19,7 +19,7 @@ use core::fmt::{self, Write};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-use demarrage::{Ecran, FormatPixel, InfosDemarrage, MAGIE, NOYAU_VIRTUEL, OPTIONS_MAX};
+use demarrage::{Ecran, FormatPixel, InfosDemarrage, MAGIE, NOYAU_VIRTUEL, OPTIONS_MAX, VolumeDemarrage};
 use efi::*;
 
 const PAGE: u64 = 4096;
@@ -128,6 +128,7 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
         "volume de demarrage sans systeme de fichiers",
     )?;
     let volume = p as *mut SystemeFichiers;
+    let volume_demarrage = unsafe { chemin_volume(bs, (*image_chargee).peripherique) };
     let mut racine: *mut Fichier = null_mut();
     verifier(unsafe { ((*volume).ouvrir_volume)(volume, &mut racine) }, "volume de demarrage illisible")?;
 
@@ -224,6 +225,10 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
     infos.tables_pages = pml4;
     infos.identite_fin = fin;
     infos.tsc_hz = tsc_hz;
+    infos.volume = volume_demarrage;
+    if volume_demarrage.genre_signature != 0 {
+        ecrire!("Volume de demarrage : partition {}, secteur {}\n", volume_demarrage.numero, volume_demarrage.debut);
+    }
     if let Some(o) = options {
         let n = o.len().min(OPTIONS_MAX);
         infos.options[..n].copy_from_slice(&o[..n]);
@@ -451,4 +456,32 @@ unsafe fn sauter(pml4: u64, pile_haut: u64, entree: u64, infos: u64) -> ! {
             options(noreturn)
         )
     }
+}
+
+/// Nœud « disque dur » (type 4, sous-type 1) du chemin du périphérique d'où vient le chargeur.
+unsafe fn chemin_volume(bs: &ServicesDemarrage, peripherique: *mut c_void) -> VolumeDemarrage {
+    let mut v = VolumeDemarrage::default();
+    let mut p: *mut c_void = null_mut();
+    if unsafe { (bs.protocole)(peripherique, &GUID_CHEMIN, &mut p) } != SUCCES || p.is_null() {
+        return v;
+    }
+    let mut n = p as *const u8;
+    for _ in 0..64 {
+        let (genre, sous_genre) = unsafe { (*n, *n.add(1)) };
+        let longueur = unsafe { u16::from_le_bytes([*n.add(2), *n.add(3)]) } as usize;
+        if genre == 0x7F || longueur < 4 {
+            break;
+        }
+        if genre == 4 && sous_genre == 1 && longueur >= 42 {
+            let o = |i: usize| unsafe { *n.add(i) };
+            let u64_ = |i: usize| u64::from_le_bytes(core::array::from_fn(|k| o(i + k)));
+            v.numero = u32::from_le_bytes(core::array::from_fn(|k| o(4 + k)));
+            v.debut = u64_(8);
+            v.secteurs = u64_(16);
+            v.signature = core::array::from_fn(|k| o(24 + k));
+            v.genre_signature = o(41);
+        }
+        n = unsafe { n.add(longueur) };
+    }
+    v
 }

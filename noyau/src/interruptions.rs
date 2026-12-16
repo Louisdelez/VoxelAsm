@@ -103,10 +103,35 @@ pub fn enregistrer(vecteur: u8, g: Gestionnaire) {
     GESTIONNAIRES[vecteur as usize].store(g as usize, Ordering::Release);
 }
 
+/// Vecteurs donnés aux périphériques (MSI, MSI-X, entrées des IOAPIC).
+const PREMIER_PERIPHERIQUE: usize = 0x30;
+const DERNIER_PERIPHERIQUE: usize = 0xDF;
+
+/// Gestionnaires des périphériques : fonction et argument (le pilote y retrouve son appareil).
+static PERIPHERIQUES: [(AtomicUsize, AtomicUsize); 256] = [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 256];
+
+/// Donne un vecteur libre à un périphérique : `f(arg)` sera appelée à chaque interruption, la fin d'interruption
+/// étant signalée à l'APIC ensuite. `None` : plus de vecteur libre.
+pub fn allouer(f: fn(usize), arg: usize) -> Option<u8> {
+    static ALLOCATION: crate::verrou::Verrou<()> = crate::verrou::Verrou::new(());
+    let _g = ALLOCATION.prendre();
+    let v = (PREMIER_PERIPHERIQUE..=DERNIER_PERIPHERIQUE).find(|&v| PERIPHERIQUES[v].0.load(Ordering::Relaxed) == 0)?;
+    PERIPHERIQUES[v].1.store(arg, Ordering::Relaxed);
+    PERIPHERIQUES[v].0.store(f as usize, Ordering::Release);
+    Some(v as u8)
+}
+
 extern "sysv64" fn repartir(cadre: &mut Cadre) {
     let v = (cadre.vecteur & 0xFF) as usize;
     if v < 32 {
         crate::panne::exception(cadre);
+    }
+    let f = PERIPHERIQUES[v].0.load(Ordering::Acquire);
+    if f != 0 {
+        let f: fn(usize) = unsafe { core::mem::transmute(f) };
+        f(PERIPHERIQUES[v].1.load(Ordering::Relaxed));
+        crate::apic::fin();
+        return;
     }
     let g = GESTIONNAIRES[v].load(Ordering::Acquire);
     if g == 0 {
