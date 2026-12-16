@@ -4,14 +4,19 @@
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::cpu::{self, Cadre, NOMS_EXCEPTIONS};
-use crate::ecran::{Console, Rvb, Surface};
-use crate::serie;
+use crate::cpu;
+use crate::ecran::{self, Console, Rvb};
+use crate::interruptions::{Cadre, NOMS_EXCEPTIONS};
+use crate::{apic, coeurs, serie};
 
 static EN_PANNE: AtomicBool = AtomicBool::new(false);
 
 pub fn exception(c: &Cadre) -> ! {
     let v = c.vecteur as usize;
+    if v == 2 && EN_PANNE.load(Ordering::Relaxed) {
+        // NMI envoyée par le cœur qui affiche l'écran d'erreur : on s'arrête là.
+        cpu::arreter();
+    }
     let nom = NOMS_EXCEPTIONS.get(v).copied().unwrap_or("?");
     let cr2 = if v == 14 { cpu::cr2() } else { 0 };
     arreter(
@@ -42,9 +47,13 @@ fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
         serie::ecrire_force(format_args!("\nPANNE (pendant l'ecran d'erreur) : {titre}\n"));
         cpu::arreter();
     }
-    serie::ecrire_force(format_args!("\nPANNE : {titre}\n{details}\n"));
-    if let Some(infos) = crate::infos() {
-        let s = unsafe { Surface::depuis(&infos.ecran) };
+    // Les autres cœurs s'arrêtent (NMI) : plus rien ne bouge pendant l'affichage.
+    if coeurs::nombre() > 1 && coeurs::pret() {
+        apic::envoyer_aux_autres(apic::IPI_NMI);
+    }
+    let coeur = if coeurs::pret() { coeurs::courant().index } else { 0 };
+    serie::ecrire_force(format_args!("\nPANNE : {titre}\ncoeur {coeur}\n{details}\n"));
+    if let Some(&s) = ecran::principal() {
         s.degrade(Rvb(70, 18, 24), Rvb(20, 6, 10));
         let echelle = if s.largeur >= 1600 { 3 } else { 2 };
         let marge = 12 * echelle;
@@ -55,7 +64,7 @@ fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
         c.echelle = echelle;
         c.a_la_ligne();
         c.couleur = Rvb(255, 210, 120);
-        let _ = write!(c, "{titre}\n\n");
+        let _ = write!(c, "{titre} (cœur {coeur})\n\n");
         c.couleur = Rvb(255, 255, 255);
         let _ = write!(c, "{details}\n\n");
         c.couleur = Rvb(200, 200, 200);

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Test automatique du système dans QEMU + OVMF (vrai firmware UEFI), sans fenêtre.
-#   1. démarrage normal : le chargeur lit le noyau, quitte le firmware ; le noyau affiche ce qu'il a trouvé ;
-#   2. option test-panne : une exception du processeur affiche l'écran d'erreur ;
-#   3. option test-panique : une panique du noyau affiche l'écran d'erreur.
-# Le démarrage normal est vérifié sur q35 (disque SATA), sur l'ancienne machine pc (disque IDE) et avec 6 Gio de
-# mémoire (vue à l'identique au-delà de 4 Gio).
+#   - démarrage sur q35 (disque SATA), sur l'ancienne machine pc (disque IDE) et avec 6 Gio de mémoire : le noyau
+#     prend la mémoire, démarre tous les cœurs, répartit des tâches de calcul, dort juste ; puis le bouton
+#     d'alimentation (system_powerdown) doit éteindre la machine (QEMU s'arrête seul) ;
+#   - options : test-extinction, test-redemarrage (avec -no-reboot : QEMU s'arrête seul), et l'écran d'erreur
+#     (test-panne : exception, test-panique, test-ecriture : code du noyau protégé, test-pile : débordement).
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -42,10 +42,10 @@ capture() {
         echo "capture impossible : $1"
     fi
 }
-# attendre FICHIER TEXTE : au plus 60 s
+# attendre FICHIER TEXTE : au plus 90 s
 attendre() {
-    for i in $(seq 1 120); do
-        if LC_ALL=C grep -q "$2" "$1" 2>/dev/null; then sleep 1; return 0; fi
+    for i in $(seq 1 180); do
+        if LC_ALL=C grep -qE "$2" "$1" 2>/dev/null; then sleep 1; return 0; fi
         sleep 0.5
     done
     echo "attente dépassée : « $2 » absent de $1"
@@ -61,29 +61,54 @@ QEMU_PID=
 arreter() { [ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null && wait "$QEMU_PID" 2>/dev/null; QEMU_PID=; }
 trap arreter EXIT
 
-# essai NOM IMAGE ATTENDU [MACHINE [MÉMOIRE]] : démarre, attend le texte ATTENDU sur le port série, capture l'écran
+# fin_seule NOM : attend (au plus 20 s) que QEMU s'arrête seul ; l'écrit dans le journal NOM.
+fin_seule() {
+    for i in $(seq 1 40); do
+        if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+            wait "$QEMU_PID" 2>/dev/null || true
+            QEMU_PID=
+            echo "QEMU arrete seul" >> "$OUT/$1.log"
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "QEMU toujours en marche" >> "$OUT/$1.log"
+    arreter
+}
+
+# essai NOM IMAGE ATTENDU [MACHINE [MÉMOIRE [SUITE]]] : démarre, attend le texte ATTENDU sur le port série,
+# capture l'écran ; SUITE : « bouton » (bouton d'alimentation, puis arrêt seul attendu), « seul » (arrêt seul
+# attendu) ; sinon QEMU est arrêté par le script.
 essai() {
     rm -f "$SOCK"
-    "$QEMU" -machine "${4:-q35}" -accel "$ACCEL" -smp "$SMP" -m "${5:-256}" -net none -display none \
+    reboot=
+    [ "$1" = redemarrage ] && reboot=-no-reboot
+    "$QEMU" -machine "${4:-q35}" -accel "$ACCEL" -smp "$SMP" -m "${5:-256}" -net none -display none $reboot \
         -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
         -drive format=raw,file="$OUT/$2.img",snapshot=on \
         -serial file:"$OUT/$1.log" \
         -monitor unix:"$SOCK",server,nowait &
     QEMU_PID=$!
     attendre "$OUT/$1.log" "$3"
-    capture "$1"
-    arreter
+    case "${6:-}" in
+        bouton) capture "$1"; monitor system_powerdown; fin_seule "$1" ;;
+        seul) fin_seule "$1" ;;
+        *) capture "$1"; arreter ;;
+    esac
 }
 
 image normal
-image panne "test-panne"
-image panique "test-panique"
+for o in extinction redemarrage panne panique ecriture pile; do image "$o" "test-$o"; done
 
-essai demarrage normal "Le firmware est quitt"
-essai demarrage-pc normal "Le firmware est quitt" pc
-essai demarrage-6g normal "Le firmware est quitt" q35 6144
+essai demarrage normal "Bilan : calcul" q35 256 bouton
+essai demarrage-pc normal "Bilan : calcul" pc 256 bouton
+essai demarrage-6g normal "Bilan : calcul" q35 6144 bouton
+essai extinction extinction "Extinction" q35 256 seul
+essai redemarrage redemarrage "Redemarrage" q35 256 seul
 essai panne panne "PANNE : Exception 6"
 essai panique panique "PANNE : Panique du noyau"
+essai ecriture ecriture "PANNE : Exception 14"
+essai pile pile "PANNE : Exception 8"
 
 ok=0; echecs=0
 verifier() {  # verifier FICHIER TEXTE DESCRIPTION
@@ -95,21 +120,29 @@ verifier() {  # verifier FICHIER TEXTE DESCRIPTION
 }
 for j in demarrage demarrage-pc demarrage-6g; do
     verifier $j "VoxelAsm : chargeur UEFI \\(Rust\\)" "$j : chargeur lancé par le firmware"
-    verifier $j "Lancement du noyau" "$j : noyau lu et préparé"
     verifier $j "Noyau : demarre" "$j : noyau démarré après ExitBootServices"
-    verifier $j "Processeur : " "$j : processeur identifié"
-    verifier $j "moire vive utilisable : [1-9]" "$j : mémoire trouvée"
-    verifier $j "cran : [0-9]* . [0-9]*" "$j : écran trouvé"
-    verifier $j "ACPI : r" "$j : table ACPI trouvée"
-    verifier $j "Le firmware est quitt" "$j : noyau arrivé au bout"
+    verifier $j "Memoire : tables du noyau en place, [1-9][0-9]* Mio libres" "$j : tables des pages et cadres du noyau"
+    verifier $j "ACPI : r.+vision [0-9], .*[1-9] c.+urs, [1-9] IOAPIC" "$j : tables ACPI (MADT)"
+    verifier $j "Horloge : TSC [0-9]+\\.[0-9]+ GHz \\((minuterie ACPI|HPET)\\)" "$j : TSC étalonné"
+    verifier $j "Coeurs : $SMP en marche" "$j : $SMP cœur(s) démarré(s)"
+    verifier $j "Tas : ok" "$j : tas du noyau"
+    verifier $j "Sommeil : 500 ms demandees, (49[5-9]|5[0-2][0-9]) ms mesurees" "$j : sommeil d'une tâche (500 ms ± 25)"
+    verifier $j "Bilan : calcul sur $SMP coeur\\(s\\)" "$j : tâches de calcul réparties sur les $SMP cœur(s)"
+    verifier $j "Bilan : coeur $((SMP - 1)) \\(APIC [0-9]+\\) : [1-9][0-9]* tics" "$j : minuterie sur le dernier cœur"
+    verifier $j "Bouton d'alimentation : extinction" "$j : bouton d'alimentation reçu"
+    verifier $j "QEMU arrete seul" "$j : machine éteinte (QEMU arrêté seul)"
 done
-verifier demarrage-6g "moire vive utilisable : [5-6][0-9][0-9][0-9] Mio" "6 Gio : toute la mémoire trouvée"
-verifier demarrage-6g "identique jusqu.a ([7-9]|[1-9][0-9]+) Gio" "6 Gio : mémoire haute vue à l'identique"
+verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
+verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
+verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"
 verifier panne "RIP 0xffffffff8" "test-panne : adresse de l'exception dans le noyau"
 verifier panique "PANNE : Panique du noyau" "test-panique : écran d'erreur (panique)"
 verifier panique "essai de l" "test-panique : message de la panique"
-for c in demarrage demarrage-pc demarrage-6g panne panique; do
+verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
+verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
+verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
+for c in demarrage demarrage-pc demarrage-6g panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

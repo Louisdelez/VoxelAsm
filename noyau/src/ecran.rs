@@ -5,7 +5,8 @@ use core::fmt;
 use demarrage::{Ecran, FormatPixel};
 
 use crate::police;
-use crate::verrou::Verrou;
+use crate::verrou::{UneFois, Verrou};
+use crate::memoire;
 
 /// Couleur en rouge, vert, bleu.
 #[derive(Clone, Copy)]
@@ -30,13 +31,13 @@ pub struct Surface {
 }
 
 unsafe impl Send for Surface {}
+unsafe impl Sync for Surface {}
 
 impl Surface {
-    /// # Sûreté
-    /// `e` doit décrire un écran accessible (vu à l'identique).
-    pub unsafe fn depuis(e: &Ecran) -> Surface {
+    /// L'écran laissé par le firmware, projeté avec écritures combinées.
+    pub fn depuis(e: &Ecran) -> Surface {
         Surface {
-            base: e.base as *mut u32,
+            base: memoire::projeter_es(e.base, e.taille, memoire::Cache::Combine) as *mut u32,
             largeur: e.largeur,
             hauteur: e.hauteur,
             pas: e.pas,
@@ -78,9 +79,14 @@ impl Surface {
 
     /// Dégradé vertical sur tout l'écran.
     pub fn degrade(&self, haut: Rvb, bas: Rvb) {
-        for y in 0..self.hauteur {
-            let t = y * 255 / self.hauteur.max(1);
-            self.rectangle(0, y, self.largeur, 1, haut.vers(bas, t));
+        self.degrade_lignes(0, self.hauteur, haut, bas);
+    }
+
+    /// Le même dégradé, seulement sur les lignes `[y, y + h)` (pour redessiner une partie du fond).
+    pub fn degrade_lignes(&self, y: u32, h: u32, haut: Rvb, bas: Rvb) {
+        for yy in y..(y + h).min(self.hauteur) {
+            let t = yy * 255 / self.hauteur.max(1);
+            self.rectangle(0, yy, self.largeur, 1, haut.vers(bas, t));
         }
     }
 
@@ -154,3 +160,14 @@ impl fmt::Write for Console {
 
 /// La console de l'écran principal, une fois l'écran prêt.
 pub static CONSOLE: Verrou<Option<Console>> = Verrou::new(None);
+
+static PRINCIPAL: UneFois<Surface> = UneFois::new();
+
+/// Projette l'écran du firmware ; à faire une fois.
+pub fn init(e: &Ecran) -> &'static Surface {
+    PRINCIPAL.poser(Surface::depuis(e))
+}
+
+pub fn principal() -> Option<&'static Surface> {
+    PRINCIPAL.lire()
+}

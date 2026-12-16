@@ -13,13 +13,13 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | Phase | | État |
 |---|---|---|
 | A | Fondations Rust : chargeur UEFI, noyau en haut de la mémoire, écran d'erreur | ✅ |
-| B | Noyau : mémoire, interruptions, cœurs, ACPI | ⬜ |
+| B | Noyau : mémoire, interruptions, tous les cœurs, ordonnanceur, ACPI, extinction | ✅ |
 | C | Pilotes : PCI, PS/2, USB, disques, FAT32 (repris de la version 1) | ⬜ |
 | D | Processus et programmes | ⬜ |
 | E – H | Le monde : moteur, stockage, survie, le monde devient le bureau | ⬜ |
 | I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
 
-![Le noyau Rust, phase A](docs/images/phase-a.png)
+![Le noyau Rust, phase B : 16 cœurs, tâches réparties, mesures en direct](docs/images/phase-b.png)
 
 ## Version 1 : le jeu en assembleur
 

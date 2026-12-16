@@ -1,8 +1,6 @@
-//! Le processeur : ports d'entrée-sortie, identification, et tables à nous (GDT, IDT) pour que les exceptions
-//! affichent l'écran d'erreur au lieu de redémarrer la machine.
+//! Le processeur : ports d'entrée-sortie, registres spéciaux (MSR, CR), identification, compteur de temps.
 
-use core::arch::{asm, naked_asm};
-use core::mem::size_of;
+use core::arch::asm;
 
 pub unsafe fn sortie8(port: u16, valeur: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") valeur, options(nomem, nostack, preserves_flags)) };
@@ -14,6 +12,45 @@ pub unsafe fn entree8(port: u16) -> u8 {
     v
 }
 
+pub unsafe fn sortie16(port: u16, valeur: u16) {
+    unsafe { asm!("out dx, ax", in("dx") port, in("ax") valeur, options(nomem, nostack, preserves_flags)) };
+}
+
+pub unsafe fn entree16(port: u16) -> u16 {
+    let v: u16;
+    unsafe { asm!("in ax, dx", in("dx") port, out("ax") v, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+#[allow(dead_code)]
+pub unsafe fn sortie32(port: u16, valeur: u32) {
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") valeur, options(nomem, nostack, preserves_flags)) };
+}
+
+pub unsafe fn entree32(port: u16) -> u32 {
+    let v: u32;
+    unsafe { asm!("in eax, dx", in("dx") port, out("eax") v, options(nomem, nostack, preserves_flags)) };
+    v
+}
+
+pub unsafe fn lire_msr(msr: u32) -> u64 {
+    let (bas, haut): (u32, u32);
+    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") bas, out("edx") haut, options(nomem, nostack)) };
+    (u64::from(haut) << 32) | u64::from(bas)
+}
+
+pub unsafe fn ecrire_msr(msr: u32, valeur: u64) {
+    unsafe {
+        asm!("wrmsr", in("ecx") msr, in("eax") valeur as u32, in("edx") (valeur >> 32) as u32, options(nostack))
+    };
+}
+
+pub const MSR_APIC_BASE: u32 = 0x1B;
+pub const MSR_PAT: u32 = 0x277;
+pub const MSR_EFER: u32 = 0xC000_0080;
+pub const MSR_GS_BASE: u32 = 0xC000_0101;
+
+/// Arrête le cœur pour de bon (interruptions coupées).
 pub fn arreter() -> ! {
     loop {
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
@@ -26,14 +63,77 @@ pub fn cr2() -> u64 {
     v
 }
 
+#[allow(dead_code)]
+pub fn cr3() -> u64 {
+    let v: u64;
+    unsafe { asm!("mov {}, cr3", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+pub fn cr0() -> u64 {
+    let v: u64;
+    unsafe { asm!("mov {}, cr0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+pub unsafe fn ecrire_cr0(v: u64) {
+    unsafe { asm!("mov cr0, {}", in(reg) v, options(nostack)) };
+}
+
+pub fn cr4() -> u64 {
+    let v: u64;
+    unsafe { asm!("mov {}, cr4", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+pub unsafe fn ecrire_cr4(v: u64) {
+    unsafe { asm!("mov cr4, {}", in(reg) v, options(nostack)) };
+}
+
+pub fn invalider_page(adresse: u64) {
+    unsafe { asm!("invlpg [{}]", in(reg) adresse, options(nostack, preserves_flags)) };
+}
+
+pub fn tsc() -> u64 {
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Vrai si les interruptions sont permises (drapeau IF).
+pub fn interruptions_permises() -> bool {
+    let rflags: u64;
+    unsafe { asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags)) };
+    rflags & (1 << 9) != 0
+}
+
+pub fn couper_interruptions() {
+    unsafe { asm!("cli", options(nomem, nostack)) };
+}
+
+pub fn permettre_interruptions() {
+    unsafe { asm!("sti", options(nomem, nostack)) };
+}
+
 pub fn cpuid(feuille: u32) -> [u32; 4] {
     let r = core::arch::x86_64::__cpuid(feuille);
     [r.eax, r.ebx, r.ecx, r.edx]
 }
 
+/// Le processeur connaît-il la feuille étendue `feuille` (0x8000_00xx) ?
+pub fn cpuid_etendu(feuille: u32) -> Option<[u32; 4]> {
+    (cpuid(0x8000_0000)[0] >= feuille).then(|| cpuid(feuille))
+}
+
+pub fn pages_1g() -> bool {
+    cpuid_etendu(0x8000_0001).is_some_and(|r| r[3] & (1 << 26) != 0)
+}
+
+pub fn x2apic() -> bool {
+    cpuid(1)[2] & (1 << 21) != 0
+}
+
 /// Nom du processeur (« marque »), espaces de tête retirés.
 pub fn nom(tampon: &mut [u8; 48]) -> &str {
-    if cpuid(0x8000_0000)[0] < 0x8000_0004 {
+    if cpuid_etendu(0x8000_0004).is_none() {
         return "inconnu";
     }
     for (i, feuille) in (0x8000_0002..=0x8000_0004).enumerate() {
@@ -45,188 +145,15 @@ pub fn nom(tampon: &mut [u8; 48]) -> &str {
     core::str::from_utf8(&tampon[..n]).unwrap_or("?").trim()
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// GDT : un segment de code 64 bits (0x08) et un de données (0x10).
-
-const CODE: u16 = 0x08;
-
-#[repr(C, packed)]
-struct Descripteur {
-    limite: u16,
-    base: u64,
-}
-
-static GDT: [u64; 3] = [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
-
-// ---------------------------------------------------------------------------------------------------------------
-// IDT : les 32 exceptions du processeur.
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Porte {
-    adresse_bas: u16,
-    segment: u16,
-    ist: u8,
-    attributs: u8,
-    adresse_milieu: u16,
-    adresse_haut: u32,
-    zero: u32,
-}
-
-impl Porte {
-    const VIDE: Porte =
-        Porte { adresse_bas: 0, segment: 0, ist: 0, attributs: 0, adresse_milieu: 0, adresse_haut: 0, zero: 0 };
-
-    fn vers(f: unsafe extern "C" fn()) -> Porte {
-        let a = f as usize as u64;
-        Porte {
-            adresse_bas: a as u16,
-            segment: CODE,
-            ist: 0,
-            attributs: 0x8E, // présente, porte d'interruption
-            adresse_milieu: (a >> 16) as u16,
-            adresse_haut: (a >> 32) as u32,
-            zero: 0,
-        }
-    }
-}
-
-static mut IDT: [Porte; 32] = [Porte::VIDE; 32];
-
-/// Ce que l'entrée commune des exceptions laisse sur la pile.
-#[repr(C)]
-#[derive(Debug)]
-pub struct Cadre {
-    pub r15: u64,
-    pub r14: u64,
-    pub r13: u64,
-    pub r12: u64,
-    pub r11: u64,
-    pub r10: u64,
-    pub r9: u64,
-    pub r8: u64,
-    pub rbp: u64,
-    pub rdi: u64,
-    pub rsi: u64,
-    pub rdx: u64,
-    pub rcx: u64,
-    pub rbx: u64,
-    pub rax: u64,
-    pub vecteur: u64,
-    pub code: u64,
-    pub rip: u64,
-    pub cs: u64,
-    pub rflags: u64,
-    pub rsp: u64,
-    pub ss: u64,
-}
-
-/// Entrée commune : sauvegarde les registres et appelle `exception` (qui ne revient pas).
-#[unsafe(naked)]
-unsafe extern "C" fn entree_commune() {
-    naked_asm!(
-        "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
-        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
-        "mov rdi, rsp",
-        "and rsp, -16",
-        "call {gestion}",
-        "ud2",
-        gestion = sym exception,
-    );
-}
-
-extern "sysv64" fn exception(cadre: &Cadre) -> ! {
-    crate::panne::exception(cadre)
-}
-
-/// Une entrée par vecteur : pousse un code d'erreur nul si le processeur n'en donne pas, puis le vecteur.
-macro_rules! entrees {
-    ($($nom:ident $vecteur:literal $code:ident),* $(,)?) => {
-        $(
-            #[unsafe(naked)]
-            unsafe extern "C" fn $nom() {
-                entrees!(@corps $vecteur $code);
-            }
-        )*
-        const ENTREES: [unsafe extern "C" fn(); 32] = [$($nom),*];
-    };
-    (@corps $vecteur:literal sans) => {
-        naked_asm!("push 0", "push {v}", "jmp {c}", v = const $vecteur, c = sym entree_commune)
-    };
-    (@corps $vecteur:literal avec) => {
-        naked_asm!("push {v}", "jmp {c}", v = const $vecteur, c = sym entree_commune)
-    };
-}
-
-entrees! {
-    e0 0 sans, e1 1 sans, e2 2 sans, e3 3 sans, e4 4 sans, e5 5 sans, e6 6 sans, e7 7 sans,
-    e8 8 avec, e9 9 sans, e10 10 avec, e11 11 avec, e12 12 avec, e13 13 avec, e14 14 avec, e15 15 sans,
-    e16 16 sans, e17 17 avec, e18 18 sans, e19 19 sans, e20 20 sans, e21 21 avec, e22 22 sans, e23 23 sans,
-    e24 24 sans, e25 25 sans, e26 26 sans, e27 27 sans, e28 28 sans, e29 29 avec, e30 30 avec, e31 31 sans,
-}
-
-pub const NOMS_EXCEPTIONS: [&str; 32] = [
-    "division par zéro",
-    "débogage",
-    "interruption non masquable",
-    "point d'arrêt",
-    "dépassement",
-    "hors limites",
-    "instruction invalide",
-    "coprocesseur absent",
-    "double faute",
-    "?",
-    "TSS invalide",
-    "segment absent",
-    "faute de pile",
-    "protection générale",
-    "défaut de page",
-    "?",
-    "erreur du calcul flottant x87",
-    "accès mal aligné",
-    "erreur matérielle (machine check)",
-    "erreur du calcul flottant SIMD",
-    "virtualisation",
-    "protection du contrôle de flux",
-    "?",
-    "?",
-    "?",
-    "?",
-    "?",
-    "?",
-    "injection de l'hyperviseur",
-    "communication VMM",
-    "sécurité",
-    "?",
-];
-
-/// Installe la GDT et l'IDT du noyau.
-pub fn init() {
+/// Réglages communs à tous les cœurs, une fois nos tables des pages en place : pages non exécutables (NXE),
+/// pages globales, protection en écriture même pour le noyau (WP), PAT (entrée 1 = combinaison d'écritures),
+/// SSE permis (pour le code du monde, plus tard).
+pub unsafe fn regler_coeur() {
     unsafe {
-        let gdt = Descripteur { limite: (size_of::<[u64; 3]>() - 1) as u16, base: GDT.as_ptr() as u64 };
-        asm!(
-            "lgdt [{gdt}]",
-            "push {code}",
-            "lea {t}, [rip + 2f]",
-            "push {t}",
-            "retfq",
-            "2:",
-            "mov {d:e}, 0x10",
-            "mov ds, {d:e}",
-            "mov es, {d:e}",
-            "mov ss, {d:e}",
-            "mov fs, {d:e}",
-            "mov gs, {d:e}",
-            gdt = in(reg) &gdt,
-            code = const CODE,
-            t = out(reg) _,
-            d = out(reg) _,
-        );
-        let idt = &raw mut IDT;
-        for (i, e) in ENTREES.iter().enumerate() {
-            (*idt)[i] = Porte::vers(*e);
-        }
-        let d = Descripteur { limite: (size_of::<[Porte; 32]>() - 1) as u16, base: idt as u64 };
-        asm!("lidt [{}]", in(reg) &d, options(nostack));
+        ecrire_msr(MSR_EFER, lire_msr(MSR_EFER) | (1 << 11));
+        // PAT : WB, WC, UC-, UC, puis la même chose (au lieu de WB, WT, UC-, UC par défaut).
+        ecrire_msr(MSR_PAT, 0x0007_0106_0007_0106);
+        ecrire_cr0((cr0() | (1 << 16) | (1 << 5) | (1 << 1)) & !((1 << 30) | (1 << 29) | (1 << 2) | (1 << 3)));
+        ecrire_cr4(cr4() | (1 << 7) | (1 << 9) | (1 << 10));
     }
 }

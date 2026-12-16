@@ -156,11 +156,22 @@ dans QEMU, et un essai sur au moins une vraie machine.
   chaque interruption) ; le moteur du monde, qui a besoin de SIMD, sera compilé à part pour une cible qui le
   permet et chargé par le noyau avec les mêmes droits, l'état SIMD sauvé à chaque changement de tâche.
 
-#### Phase B — Noyau ⬜
-- Mémoire : cadres physiques, mémoire virtuelle, tas, pages sans cache et en *write-combining*.
-- Interruptions : IDT, APIC, IOAPIC, MSI/MSI-X ; minuteries (APIC, HPET), TSC.
-- Cœurs : démarrage, ordonnanceur préemptif, tâches et `async`, verrous.
-- ACPI : tables, interpréteur AML, extinction et redémarrage propres, bouton d'alimentation.
+#### Phase B — Noyau ✅
+- Mémoire : cadres physiques (table de bits, mémoire basse gardée pour ce qui en a besoin), tables des pages du
+  noyau (toute la mémoire vue en haut, code en lecture et exécution seules, données non exécutables, piles avec
+  page de garde, périphériques sans cache, écran en *write-combining* grâce au PAT), tas du noyau (`alloc`).
+- Interruptions : IDT à 256 entrées, piles de secours (double faute, NMI, erreur de la machine), APIC local
+  (x2APIC si présent), IOAPIC, ancien PIC coupé ; TSC étalonné sur la minuterie ACPI (ou l'HPET), minuterie de
+  l'APIC à 1000 Hz sur chaque cœur.
+- Cœurs : tous démarrés (trampoline 16 → 32 → 64 bits), GDT, TSS et données propres à chaque cœur ;
+  ordonnanceur préemptif (une file partagée, tranches de 4 ms, sommeil, tâche d'attente par cœur), verrous qui
+  coupent les interruptions.
+- ACPI : RSDT/XSDT, MADT, FADT, HPET, `\_S5` ; extinction (S5), redémarrage (registre de la FADT, 0xCF9, clavier,
+  firmware), bouton d'alimentation (SCI) ; l'écran d'erreur arrête les autres cœurs (NMI).
+- `make qemu-test` : 53/53 avec hvf, TCG et un seul cœur (q35, pc, 6 Gio ; extinction, redémarrage, bouton ;
+  exception, panique, écriture dans le code, débordement de pile). Essayé aussi sur 16 cœurs. Vraie machine : à faire.
+- Reporté : interpréteur AML complet (avec les pilotes qui en ont besoin, phase C ou plus tard), MSI/MSI-X
+  (phase C, avec PCI Express), `async` (quand les pilotes en auront l'usage).
 
 #### Phase C — Pilotes de base (reprise de la v1, avec interruptions) ⬜
 - PCI Express, PS/2, xHCI (concentrateurs USB 2 et 3, branchements à chaud partout), HID, *mass storage*, AHCI,

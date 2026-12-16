@@ -1,0 +1,232 @@
+//! L'ordonnanceur : des tâches du noyau, chacune avec sa pile, réparties sur tous les cœurs et reprises de
+//! force à chaque tranche de temps (préemption par la minuterie de l'APIC, `FREQUENCE` fois par seconde).
+//!
+//! Une seule file des tâches prêtes, partagée par les cœurs. Chaque cœur a une tâche d'attente (qui arrête le
+//! cœur jusqu'à la prochaine interruption) quand il n'y a rien à faire. Une tâche quittée n'est remise dans la
+//! file qu'une fois le changement de pile terminé ([`terminer_changement`]) : un autre cœur ne peut donc pas la
+//! reprendre pendant qu'elle tourne encore ici.
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use core::arch::naked_asm;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use crate::coeurs::{self, Coeur};
+use crate::interruptions::Cadre;
+use crate::verrou::Verrou;
+use crate::{apic, cpu, horloge, memoire};
+
+/// Tics de la minuterie par seconde, et tics par tranche de temps.
+pub const FREQUENCE: u64 = 1000;
+const TRANCHE: u32 = 4;
+const PAGES_PILE: u64 = 16;
+
+const PRETE: u8 = 0;
+const EN_COURS: u8 = 1;
+const FINIE: u8 = 2;
+
+#[repr(C)]
+pub struct Tache {
+    rsp: u64,
+    pub id: u64,
+    pub nom: &'static str,
+    etat: AtomicU8,
+    reveil: AtomicU64,
+    pub coeur: AtomicU32,
+    pile: Option<(u64, u64)>,
+    entree: Option<(fn(usize), usize)>,
+}
+
+struct P(*mut Tache);
+unsafe impl Send for P {}
+
+static FILE: Verrou<VecDeque<P>> = Verrou::new(VecDeque::new());
+static PROCHAIN_ID: AtomicU64 = AtomicU64::new(1);
+static VIVANTES: AtomicU64 = AtomicU64::new(0);
+
+fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usize), usize)>) -> *mut Tache {
+    VIVANTES.fetch_add(1, Ordering::Relaxed);
+    Box::into_raw(Box::new(Tache {
+        rsp: 0,
+        id: PROCHAIN_ID.fetch_add(1, Ordering::Relaxed),
+        nom,
+        etat: AtomicU8::new(PRETE),
+        reveil: AtomicU64::new(0),
+        coeur: AtomicU32::new(0),
+        pile,
+        entree,
+    }))
+}
+
+/// Pile neuve préparée pour que le premier passage par [`changer`] « revienne » dans [`debut_tache`].
+fn pile_neuve(t: *mut Tache) -> (u64, u64) {
+    let (bas, haut) = memoire::nouvelle_pile(PAGES_PILE).expect("plus de mémoire pour une pile");
+    let sommet = haut - 8; // aligné comme après un `call`
+    let rsp = sommet - 7 * 8;
+    unsafe {
+        let p = rsp as *mut u64;
+        for i in 0..6 {
+            *p.add(i) = 0; // r15, r14, r13, r12, rbx, rbp
+        }
+        *p.add(6) = (debut_tache as extern "sysv64" fn() -> !) as usize as u64;
+        (*t).rsp = rsp;
+    }
+    (bas, PAGES_PILE)
+}
+
+/// Fait du fil qui tourne sur le cœur `c` une tâche : sa tâche d'attente (`attente`), ou une tâche ordinaire,
+/// auquel cas le cœur reçoit en plus une tâche d'attente neuve.
+pub fn adopter(c: &Coeur, nom: &'static str, attente: bool) {
+    let t = nouvelle(nom, None, None);
+    unsafe {
+        (*t).etat.store(EN_COURS, Ordering::Relaxed);
+        (*t).coeur.store(c.index, Ordering::Relaxed);
+    }
+    c.tache.store(t, Ordering::Release);
+    if attente {
+        c.attente.store(t, Ordering::Release);
+    } else {
+        let a = nouvelle("attente", None, Some((|_| attendre(), 0)));
+        let pile = pile_neuve(a);
+        unsafe { (*a).pile = Some(pile) };
+        c.attente.store(a, Ordering::Release);
+    }
+}
+
+/// Lance une tâche ; rend son numéro.
+pub fn lancer(nom: &'static str, f: fn(usize), arg: usize) -> u64 {
+    let t = nouvelle(nom, None, Some((f, arg)));
+    let pile = pile_neuve(t);
+    unsafe { (*t).pile = Some(pile) };
+    let id = unsafe { (*t).id };
+    FILE.prendre().push_back(P(t));
+    id
+}
+
+/// Nombre de tâches existantes (tâches d'attente comprises).
+pub fn nombre() -> u64 {
+    VIVANTES.load(Ordering::Relaxed)
+}
+
+/// La tâche en cours sur ce cœur.
+pub fn courante() -> &'static Tache {
+    unsafe { &*coeurs::courant().tache.load(Ordering::Acquire) }
+}
+
+/// Laisse la place à une autre tâche prête, s'il y en a.
+pub fn ceder() {
+    let interruptions = cpu::interruptions_permises();
+    cpu::couper_interruptions();
+    planifier();
+    if interruptions {
+        cpu::permettre_interruptions();
+    }
+}
+
+/// Dort au moins `ms` millisecondes.
+pub fn dormir_ms(ms: u64) {
+    courante().reveil.store(horloge::ns() + ms * 1_000_000, Ordering::Relaxed);
+    ceder();
+}
+
+/// Tâche d'attente : arrête le cœur jusqu'à la prochaine interruption.
+pub fn attendre() -> ! {
+    loop {
+        unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
+    }
+}
+
+/// Interruption de la minuterie de l'APIC (enregistrée sur `VECTEUR_HORLOGE`).
+pub fn tic(_cadre: &mut Cadre) {
+    apic::fin();
+    let c = coeurs::courant();
+    c.tics.fetch_add(1, Ordering::Relaxed);
+    let tranche = c.tranche.fetch_add(1, Ordering::Relaxed) + 1;
+    if tranche >= TRANCHE || c.tache.load(Ordering::Relaxed) == c.attente.load(Ordering::Relaxed) {
+        planifier();
+    }
+}
+
+/// Choisit la tâche suivante sur ce cœur et y passe (interruptions coupées).
+fn planifier() {
+    let c = coeurs::courant();
+    let ancienne = c.tache.load(Ordering::Relaxed);
+    let attente = c.attente.load(Ordering::Relaxed);
+    let maintenant = horloge::ns();
+    let suivante = {
+        let mut f = FILE.prendre();
+        f.iter()
+            .position(|t| unsafe { (*t.0).reveil.load(Ordering::Relaxed) } <= maintenant)
+            .and_then(|i| f.remove(i))
+            .map(|t| t.0)
+    };
+    let a = unsafe { &*ancienne };
+    let suivante = match suivante {
+        Some(t) => t,
+        None => {
+            let peut_continuer = a.etat.load(Ordering::Relaxed) == EN_COURS && a.reveil.load(Ordering::Relaxed) <= maintenant;
+            if ancienne == attente || peut_continuer {
+                c.tranche.store(0, Ordering::Relaxed);
+                return;
+            }
+            attente
+        }
+    };
+    if ancienne != attente {
+        let _ = a.etat.compare_exchange(EN_COURS, PRETE, Ordering::Relaxed, Ordering::Relaxed);
+        c.quittee.store(ancienne, Ordering::Relaxed);
+    }
+    unsafe {
+        (*suivante).etat.store(EN_COURS, Ordering::Relaxed);
+        (*suivante).coeur.store(c.index, Ordering::Relaxed);
+    }
+    c.tache.store(suivante, Ordering::Release);
+    c.changements.fetch_add(1, Ordering::Relaxed);
+    c.tranche.store(0, Ordering::Relaxed);
+    unsafe { changer(&raw mut (*ancienne).rsp, (*suivante).rsp) };
+    terminer_changement();
+}
+
+/// Après un changement : remet en file la tâche quittée, ou la détruit si elle est finie.
+fn terminer_changement() {
+    let c = coeurs::courant();
+    let q = c.quittee.swap(null_mut(), Ordering::Relaxed);
+    if q.is_null() {
+        return;
+    }
+    if unsafe { (*q).etat.load(Ordering::Relaxed) } == FINIE {
+        let t = unsafe { Box::from_raw(q) };
+        if let Some((bas, pages)) = t.pile {
+            memoire::liberer_pile(bas, pages);
+        }
+        VIVANTES.fetch_sub(1, Ordering::Relaxed);
+    } else {
+        FILE.prendre().push_back(P(q));
+    }
+}
+
+extern "sysv64" fn debut_tache() -> ! {
+    terminer_changement();
+    cpu::permettre_interruptions();
+    let (f, arg) = courante().entree.expect("tâche sans point d'entrée");
+    f(arg);
+    cpu::couper_interruptions();
+    courante().etat.store(FINIE, Ordering::Relaxed);
+    planifier();
+    unreachable!("tâche finie reprise");
+}
+
+/// Sauve les registres préservés et la pile de la tâche qui part (`*ancien`), reprend ceux de la suivante.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn changer(ancien: *mut u64, nouveau: u64) {
+    naked_asm!(
+        "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+        "mov [rdi], rsp",
+        "mov rsp, rsi",
+        "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp",
+        "ret",
+    );
+}

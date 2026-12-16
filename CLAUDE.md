@@ -65,8 +65,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 ## Émulation avec un vrai firmware UEFI
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
-fenêtre : démarrage normal (q35, ancienne machine pc, 6 Gio de mémoire) et écran d'erreur (options `test-panne` et
-`test-panique` dans `OPTIONS.TXT`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
+fenêtre : démarrage (q35, ancienne machine pc, 6 Gio de mémoire : cœurs, tâches, sommeil, puis bouton
+d'alimentation qui éteint la machine), extinction, redémarrage et écran d'erreur (options `test-…` dans
+`OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal.
 Le processeur est virtualisé par macOS (`-accel hvf`) quand le Mac le permet ; `ACCEL=tcg` force l'émulation
 (utile pour vérifier que rien ne dépend de la machine). La machine virtuelle a 4 cœurs (`SMP=1` pour un seul).
