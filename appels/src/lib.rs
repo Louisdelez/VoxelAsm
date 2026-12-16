@@ -1,0 +1,248 @@
+//! Le contrat entre le noyau et les programmes (mode utilisateur) : numéros des appels système, codes d'erreur,
+//! droits et signaux. Partagé par le noyau et par la bibliothèque des programmes (`programmes/voxel`) ; la
+//! bibliothèque C (`programmes/libc`) en reprend les valeurs dans `voxel.h`.
+//!
+//! Un appel système : instruction `syscall`, numéro dans `rax`, arguments dans `rdi`, `rsi`, `rdx`, `r10`,
+//! `r8`, `r9` ; le résultat revient dans `rax` (négatif : une erreur `-E…`). `rcx` et `r11` sont perdus.
+//!
+//! Démarrage d'un programme (fil principal) : `rdi` = adresse des arguments (texte UTF-8), `rsi` = leur longueur,
+//! `rdx` = nombre d'objets transmis par le parent (numéros 3, 4…) ; la pile est alignée comme après un `call`.
+//! Objets ouverts au départ : 0 entrée (vide pour l'instant), 1 sortie et 2 erreurs (le journal du système).
+
+#![no_std]
+
+/// Change à chaque modification de ce contrat.
+pub const VERSION: u32 = 1;
+
+// --- Appels système ---------------------------------------------------------------------------------------------
+
+/// `quitter(code)` : fin du processus (tous ses fils).
+pub const QUITTER: u64 = 0;
+/// `ecrire(objet, adresse, longueur)` → octets écrits.
+pub const ECRIRE: u64 = 1;
+/// `lire(objet, adresse, longueur)` → octets lus (0 : fin).
+pub const LIRE: u64 = 2;
+/// `ouvrir(chemin, longueur, mode)` → objet. Modes : [`LECTURE`], [`ECRITURE`] (crée ou vide), [`AJOUT`].
+pub const OUVRIR: u64 = 3;
+/// `fermer(objet)`.
+pub const FERMER: u64 = 4;
+/// `ceder()` : laisse passer les autres.
+pub const CEDER: u64 = 5;
+/// `dormir(millisecondes)`.
+pub const DORMIR: u64 = 6;
+/// `temps()` → nanosecondes depuis le démarrage.
+pub const TEMPS: u64 = 7;
+/// `projeter(pages)` → adresse de `pages` pages neuves (remises à zéro), lisibles et inscriptibles.
+pub const PROJETER: u64 = 8;
+/// `retirer(adresse, pages)`.
+pub const RETIRER: u64 = 9;
+/// `lancer(chemin, longueur, arguments, longueur, droits, objets)` → numéro du processus. `objets` : adresse
+/// d'une liste de numéros d'objets (u32) terminée par `u32::MAX`, transmis dans l'ordre (3, 4…), ou 0.
+pub const LANCER: u64 = 10;
+/// `attendre(processus)` → son code de fin (`FIN_PAR_SIGNAL + n` s'il a été arrêté par le signal `n`).
+pub const ATTENDRE: u64 = 11;
+/// `numero()` → numéro du processus.
+pub const NUMERO: u64 = 12;
+/// `fil(entree, pile, argument)` → numéro du fil ; le fil commence dans `entree(argument)` sur `pile`.
+pub const FIL: u64 = 13;
+/// `fin_fil()` : fin du fil qui appelle (le processus finit avec son dernier fil, code 0).
+pub const FIN_FIL: u64 = 14;
+/// `gerer_signal(signal, gestionnaire)` : 0 = action par défaut, 1 = ignorer, sinon l'adresse d'une fonction
+/// `gestionnaire(signal, contexte)` qui finit par [`RETOUR_SIGNAL`]`(contexte)`.
+pub const GERER_SIGNAL: u64 = 15;
+/// `envoyer_signal(processus, signal)`.
+pub const ENVOYER_SIGNAL: u64 = 16;
+/// `retour_signal(contexte)` : reprend là où le signal a interrompu le fil.
+pub const RETOUR_SIGNAL: u64 = 17;
+/// `canal()` → deux objets reliés (bas et haut du résultat) : ce qu'on envoie dans l'un se reçoit dans l'autre.
+pub const CANAL: u64 = 18;
+/// `envoyer(objet, adresse, longueur)` : un message (au plus [`MESSAGE_MAX`] octets) ; attend s'il y a déjà
+/// [`MESSAGES_MAX`] messages en attente.
+pub const ENVOYER: u64 = 19;
+/// `recevoir(objet, adresse, longueur, delai_ms)` → longueur du message (attend au plus `delai_ms`,
+/// `u64::MAX` : sans limite) ; [`EVIDE`] si rien n'est arrivé, [`EFERME`] si l'autre bout est fermé.
+pub const RECEVOIR: u64 = 20;
+/// `partage(pages)` → objet : une mémoire partageable entre processus.
+pub const PARTAGE: u64 = 21;
+/// `projeter_partage(objet)` → adresse où la mémoire partagée est vue.
+pub const PROJETER_PARTAGE: u64 = 22;
+/// `regler_fs(adresse)` : base du segment FS du fil (données propres à chaque fil).
+pub const REGLER_FS: u64 = 23;
+/// `attendre_adresse(adresse, valeur, delai_ms)` : dort tant que le mot de 32 bits à `adresse` vaut `valeur`
+/// (au plus `delai_ms`) ; de quoi faire verrous et attentes entre fils.
+pub const ATTENDRE_ADRESSE: u64 = 24;
+/// `reveiller_adresse(adresse)` : réveille les fils qui attendent sur `adresse`.
+pub const REVEILLER_ADRESSE: u64 = 25;
+/// `dossier(chemin, longueur, tampon, longueur)` → octets écrits : les noms, un par ligne (`/` à la fin des
+/// dossiers).
+pub const DOSSIER: u64 = 26;
+/// `fil_numero()` → numéro du fil.
+pub const FIL_NUMERO: u64 = 27;
+/// `supprimer(chemin, longueur)`.
+pub const SUPPRIMER: u64 = 28;
+/// `creer_dossier(chemin, longueur)`.
+pub const CREER_DOSSIER: u64 = 29;
+/// `taille(objet)` → taille d'un fichier ouvert.
+pub const TAILLE: u64 = 30;
+/// `positionner(objet, position)` → nouvelle position dans un fichier ouvert (`u64::MAX` : la position
+/// actuelle, sans la changer).
+pub const POSITIONNER: u64 = 31;
+/// `date()` → secondes depuis le 1er janvier 1970 (heure de l'horloge de la machine).
+pub const DATE: u64 = 32;
+
+// Modes d'ouverture.
+pub const LECTURE: u64 = 0;
+pub const ECRITURE: u64 = 1;
+pub const AJOUT: u64 = 2;
+
+pub const MESSAGE_MAX: usize = 65536;
+pub const MESSAGES_MAX: usize = 64;
+
+// --- Erreurs (rendues en négatif) -------------------------------------------------------------------------------
+
+/// Appel inconnu.
+pub const EINCONNU: i64 = 1;
+/// Argument invalide (adresse hors du programme, longueur…).
+pub const EINVALIDE: i64 = 2;
+/// Droit manquant.
+pub const EDROIT: i64 = 3;
+/// Fichier ou dossier introuvable.
+pub const EINTROUVABLE: i64 = 4;
+/// Plus de mémoire.
+pub const EMEMOIRE: i64 = 5;
+/// Objet inconnu, ou pas du bon genre.
+pub const EOBJET: i64 = 6;
+/// Programme invalide (pas un ELF 64 bits x86-64 exécutable).
+pub const EPROGRAMME: i64 = 7;
+/// Rien à recevoir dans le délai.
+pub const EVIDE: i64 = 8;
+/// L'autre bout du canal est fermé.
+pub const EFERME: i64 = 9;
+/// Erreur du disque ou du système de fichiers.
+pub const EDISQUE: i64 = 10;
+/// Processus inconnu.
+pub const EPROCESSUS: i64 = 11;
+/// Existe déjà.
+pub const EEXISTE: i64 = 12;
+/// Trop grand.
+pub const ETROP: i64 = 13;
+/// Dossier non vide.
+pub const ENONVIDE: i64 = 14;
+
+pub fn nom_erreur(e: i64) -> &'static str {
+    match e.unsigned_abs() as i64 {
+        EINCONNU => "appel inconnu",
+        EINVALIDE => "argument invalide",
+        EDROIT => "droit manquant",
+        EINTROUVABLE => "introuvable",
+        EMEMOIRE => "plus de mémoire",
+        EOBJET => "objet inconnu",
+        EPROGRAMME => "programme invalide",
+        EVIDE => "rien reçu",
+        EFERME => "canal fermé",
+        EDISQUE => "erreur du disque",
+        EPROCESSUS => "processus inconnu",
+        EEXISTE => "existe déjà",
+        ETROP => "trop grand",
+        ENONVIDE => "dossier non vide",
+        _ => "erreur inconnue",
+    }
+}
+
+// --- Droits -----------------------------------------------------------------------------------------------------
+
+/// Lire fichiers et dossiers.
+pub const DROIT_LIRE: u32 = 1;
+/// Écrire, créer, supprimer.
+pub const DROIT_ECRIRE: u32 = 2;
+/// Lancer d'autres programmes.
+pub const DROIT_LANCER: u32 = 4;
+/// Envoyer des signaux à d'autres processus que ses enfants.
+pub const DROIT_SIGNAUX: u32 = 8;
+pub const DROITS_TOUS: u32 = 0xF;
+
+// --- Signaux ----------------------------------------------------------------------------------------------------
+
+/// Arrêt demandé (peut être géré).
+pub const SIGNAL_ARRET: u32 = 1;
+/// Arrêt immédiat (ne peut être ni géré ni ignoré).
+pub const SIGNAL_TUER: u32 = 2;
+/// Accès mémoire interdit (défaut de page, protection générale).
+pub const SIGNAL_MEMOIRE: u32 = 3;
+/// Instruction invalide.
+pub const SIGNAL_INSTRUCTION: u32 = 4;
+/// Erreur de calcul (division par zéro, calcul flottant).
+pub const SIGNAL_CALCUL: u32 = 5;
+/// Signaux libres pour les programmes.
+pub const SIGNAL_UTILISATEUR_1: u32 = 6;
+pub const SIGNAL_UTILISATEUR_2: u32 = 7;
+pub const SIGNAUX: u32 = 32;
+
+/// Code de fin d'un processus arrêté par le signal `n` : `FIN_PAR_SIGNAL + n`.
+pub const FIN_PAR_SIGNAL: i64 = 128;
+
+pub fn nom_signal(s: u32) -> &'static str {
+    match s {
+        SIGNAL_ARRET => "arrêt",
+        SIGNAL_TUER => "tuer",
+        SIGNAL_MEMOIRE => "accès mémoire interdit",
+        SIGNAL_INSTRUCTION => "instruction invalide",
+        SIGNAL_CALCUL => "erreur de calcul",
+        SIGNAL_UTILISATEUR_1 => "utilisateur 1",
+        SIGNAL_UTILISATEUR_2 => "utilisateur 2",
+        _ => "?",
+    }
+}
+
+/// Registres de calcul flottant x87 et SSE (format de `fxsave`).
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Flottants(pub [u8; 512]);
+
+impl Default for Flottants {
+    fn default() -> Self {
+        Flottants([0; 512])
+    }
+}
+
+impl core::fmt::Debug for Flottants {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Flottants")
+    }
+}
+
+/// Ce que le noyau pose sur la pile du fil quand il lui donne un signal (et reprend à [`RETOUR_SIGNAL`]) : les
+/// registres du fil interrompu, y compris ceux du calcul flottant (le gestionnaire peut s'en servir).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Contexte {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    /// Signal donné, et adresse fautive (défaut de page) s'il y en a une.
+    pub signal: u64,
+    pub adresse: u64,
+    pub flottants: Flottants,
+}
+
+// --- Plan de la mémoire d'un programme --------------------------------------------------------------------------
+
+/// Les programmes sont placés à partir d'ici (`programmes/programme.ld`).
+pub const DEBUT_PROGRAMME: u64 = 0x40_0000;
+/// Fin (exclue) de la moitié de l'espace d'adressage réservée au programme.
+pub const FIN_UTILISATEUR: u64 = 0x0000_8000_0000_0000;

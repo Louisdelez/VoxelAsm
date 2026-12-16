@@ -1,0 +1,18 @@
+# Programmes pour le système, et leur bibliothèque (voxel). Espace de travail à part : ils sont construits pour
+# la même cible que le noyau (x86_64-unknown-none) mais avec d'autres réglages (programme.ld, placés en bas de
+# l'espace d'adressage), donnés par le Makefile.
+[workspace]
+resolver = "3"
+members = ["voxel", "bonjour", "fils", "plante", "messager", "echo", "gardien"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3

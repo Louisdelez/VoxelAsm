@@ -18,7 +18,7 @@ NOYAU     := $(CARGO_TARGET_DIR)/x86_64-unknown-none/release/noyau
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme image clean rust-deps deps qemu-deps qemu qemu-test v1 v1-%
+.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test v1 v1-%
 
 all: systeme
 
@@ -33,8 +33,9 @@ deps:
 qemu-deps:
 	./tools/fetch-qemu.sh
 
-# Chargeur UEFI et noyau (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
+# Chargeur UEFI, noyau et programmes (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
 #   EFI/BOOT/BOOTX64.EFI  le chargeur        VOXELASM/NOYAU.ELF  le noyau
+#   VOXELASM/PROGRAMMES/*.ELF  les programmes (Rust et C)
 systeme: | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
@@ -42,6 +43,36 @@ systeme: | $(BUILD)
 	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM
 	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
 	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
+	$(MAKE) --no-print-directory programmes
+
+# Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
+# programmes/libc, compilée par le clang de Xcode et liée par le rust-lld de tools/rust). Placés à 4 Mio
+# (programmes/programme.ld), sans code relogeable.
+LLD        := tools/rust/lib/rustlib/x86_64-apple-darwin/bin/rust-lld
+PROG_CARGO := $(CURDIR)/$(BUILD)/cargo-programmes
+PROG_RUST  := bonjour fils plante messager echo gardien
+PROG_C     := $(basename $(notdir $(wildcard programmes/c/*.c)))
+PROG_ESP   := $(ESP)/VOXELASM/PROGRAMMES
+CFLAGS_PROG := -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlibinc \
+	-O2 -std=c11 -Wall -Wextra -Iprogrammes/libc/include
+LIBC_OBJ   := $(patsubst programmes/libc/src/%.c,$(BUILD)/programmes-c/libc/%.o,$(wildcard programmes/libc/src/*.c))
+LIBC_H     := $(wildcard programmes/libc/include/*.h programmes/libc/include/sys/*.h programmes/libc/src/*.h)
+
+programmes: $(LIBC_OBJ) $(PROG_C:%=$(BUILD)/programmes-c/%.o)
+	RUSTFLAGS="-C relocation-model=static -C link-arg=-T$(CURDIR)/programmes/programme.ld" CARGO_TARGET_DIR=$(PROG_CARGO) \
+		$(CARGO) build $(CARGO_FLAGS) --manifest-path programmes/Cargo.toml --target x86_64-unknown-none
+	mkdir -p $(PROG_ESP)
+	for p in $(PROG_RUST); do cp $(PROG_CARGO)/x86_64-unknown-none/release/$$p $(PROG_ESP)/$$(echo $$p | tr a-z A-Z).ELF; done
+	for p in $(PROG_C); do $(LLD) -flavor gnu -T programmes/programme.ld -static -nostdlib -e _start \
+		-o $(PROG_ESP)/$$(echo $$p | tr a-z A-Z).ELF $(BUILD)/programmes-c/$$p.o $(LIBC_OBJ) || exit 1; done
+
+$(BUILD)/programmes-c/libc/%.o: programmes/libc/src/%.c $(LIBC_H)
+	@mkdir -p $(dir $@)
+	clang $(CFLAGS_PROG) -c $< -o $@
+
+$(BUILD)/programmes-c/%.o: programmes/c/%.c $(LIBC_H)
+	@mkdir -p $(dir $@)
+	clang $(CFLAGS_PROG) -c $< -o $@
 
 # Image disque brute (MBR + partition FAT32), prête à copier sur une clé USB.
 image: systeme

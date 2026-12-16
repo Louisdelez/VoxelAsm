@@ -3,6 +3,8 @@
 #   - démarrage sur q35 avec un disque NVMe (GPT), un contrôleur USB 3 (clavier, souris, clé, concentrateur avec
 #     un second clavier), touches et souris envoyées, clé branchée puis retirée derrière le concentrateur, puis
 #     bouton d'alimentation : la machine doit s'éteindre (QEMU s'arrête seul) ;
+#     Pendant ce temps, les programmes d'essai (\VOXELASM\PROGRAMMES, en Rust et en C) tournent isolés : calcul
+#     dans plusieurs fils, fautes (seul le fautif s'arrête), fichiers, canaux, mémoire partagée, signaux, droits ;
 #   - démarrage sur l'ancienne machine pc (clavier et souris PS/2) et avec 6 Gio de mémoire ;
 #   - fichiers : deux démarrages de suite écrivent sur le disque SATA, le disque NVMe et une clé USB ; les
 #     volumes sont ensuite vérifiés par fsck_msdos (macOS) ;
@@ -131,6 +133,7 @@ USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mou
 lancer demarrage normal q35 256 $NVME $USB
 attendre "$OUT/demarrage.log" "Bilan : calcul"
 attendre "$OUT/demarrage.log" "USB : clavier, concentrateur"
+attendre "$OUT/demarrage.log" "Programmes : [0-9]+ lances"
 monitor "sendkey q"
 monitor "sendkey shift-q"
 monitor "mouse_move 7 4"
@@ -156,6 +159,7 @@ fin_seule demarrage-pc
 # 3. 6 Gio.
 lancer demarrage-6g normal q35 6144
 attendre "$OUT/demarrage-6g.log" "Bilan : calcul"
+attendre "$OUT/demarrage-6g.log" "Programmes : [0-9]+ lances"
 capture demarrage-6g
 monitor system_powerdown
 fin_seule demarrage-6g
@@ -240,6 +244,37 @@ verifier demarrage-pc "PS/2 : clavier et souris" "pc : contrôleur PS/2"
 verifier demarrage-pc "Touche PS/2 : 0x14 'a'" "pc : touche PS/2 (AZERTY : a)"
 verifier demarrage-pc "Souris : 7 4 0 0" "pc : mouvement de la souris PS/2"
 verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
+# Programmes (phase D), au démarrage q35 et avec 6 Gio.
+P=demarrage
+verifier $P "Processus [0-9]+ : fils lanc.+, droits 0xf, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
+verifier $P "\\[fils\\] 4 fils : 148933 nombres premiers sous 2000000" "programmes : 4 fils d'exécution sur les cœurs, résultat juste"
+verifier $P "plante : exception 14 \\(d.+faut de page\\) .* adresse 0xffffffff80000000" "programmes : lecture du noyau refusée (défaut de page)"
+verifier $P "plante : exception 13 \\(protection g.+n.+rale\\)" "programmes : instruction privilégiée refusée"
+verifier $P "plante : exception 14 .* adresse 0x7fff" "programmes : débordement de la pile du programme"
+verifier $P "\\[plante\\] attempt to divide by zero" "programmes : panique Rust du programme"
+verifier $P "Programme PLANTE \\(processus [0-9]+\\) : code 101" "programmes : code de sortie d'une panique"
+verifier $P "plante arr.+t.+ par le signal 3 \\(acc.+s m.+moire interdit\\)" "programmes : le fautif est arrêté par un signal"
+verifier $P "\\[bonjour\\] Bonjour ! Processus [0-9]+, arguments .+un deux trois" "programmes : arguments"
+verifier $P "\\[bonjour\\] /VOXELASM contient : PROGRAMMES/" "programmes : lecture d'un dossier"
+verifier $P "\\[bonjour\\] fichier .+crit et relu : 27 octets" "programmes : fichier écrit puis relu"
+verifier $P "\\[messager\\] envoy.+ .+trois.+, re.+u .+TROIS" "programmes : canal entre deux processus"
+verifier $P "\\[echo\\] lu dans la m.+moire partag.+e : .+Bonjour par la memoire partagee" "programmes : mémoire partagée lue par l'autre"
+verifier $P "\\[messager\\] m.+moire partag.+e : .+Reponse d'echo" "programmes : mémoire partagée écrite par l'autre"
+verifier $P "\\[messager\\] echo fini, code 7" "programmes : attente d'un processus enfant et son code"
+verifier $P "\\[gardien\\] signaux re.+us : 3" "programmes : signaux reçus par un gestionnaire"
+verifier $P "\\[gardien\\] .+criture refus.+e : droit manquant" "programmes : droit d'écrire refusé"
+verifier $P "\\[gardien\\] lancement refus.+ : droit manquant" "programmes : droit de lancer refusé"
+verifier $P "\\[gardien\\] faute rattrap.+e : signal 3" "programmes : faute rattrapée par le programme"
+verifier $P "Programme GARDIEN \\(processus [0-9]+\\) : code 42" "programmes : gardien fini normalement après sa faute"
+verifier $P "\\[bonjourc\\] Bonjour depuis C ! Processus [0-9]+, 2 argument" "programmes C : bibliothèque C, arguments"
+verifier $P "\\[bonjourc\\] printf : \\[   42\\] \\[42   \\] \\[003.1\\] \\[ff\\] \\[010\\] \\[Z\\] \\[tex\\] \\[%\\] \\[1.234568e\\+04\\] \\[0.0001\\] \\[1e\\+20\\]" "programmes C : printf"
+verifier $P "\\[bonjourc\\] somme des 1/n.+ \\(identiques\\)" "programmes C : deux pthreads, calcul flottant identique"
+verifier $P "\\[bonjourc\\] signaux re.+us : 2, registres flottants intacts" "programmes C : signaux sans perte des registres flottants"
+verifier $P "\\[bonjourc\\] fichier : 2 lignes relues" "programmes C : fichiers (stdio)"
+verifier $P "Programme BONJOURC \\(processus [0-9]+\\) : code 3" "programmes C : code de sortie"
+for j in demarrage demarrage-6g; do
+    verifier $j "Programmes : 10 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"
     verifier fichiers1 "Fichiers : $v : suppression Ok\\(\\(\\)\\) Err\\(DossierNonVide\\)" "fichiers : $v : suppression"

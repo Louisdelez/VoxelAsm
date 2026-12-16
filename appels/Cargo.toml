@@ -1,0 +1,10 @@
+[package]
+name = "appels"
+description = "Le contrat entre le noyau et les programmes : appels système, erreurs, droits, signaux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false

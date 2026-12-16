@@ -15,11 +15,11 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | A | Fondations Rust : chargeur UEFI, noyau en haut de la mémoire, écran d'erreur | ✅ |
 | B | Noyau : mémoire, interruptions, tous les cœurs, ordonnanceur, ACPI, extinction | ✅ |
 | C | Pilotes : PCI Express, clavier et souris (PS/2, USB), disques (SATA, NVMe, USB), FAT32 | ✅ |
-| D | Processus et programmes | ⬜ |
+| D | Processus et programmes : mode utilisateur, fils, signaux, canaux, droits ; bibliothèques Rust et C | ✅ |
 | E – H | Le monde : moteur, stockage, survie, le monde devient le bureau | ⬜ |
 | I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
 
-![Le noyau Rust, phase C : disques, volumes, clavier et souris](docs/images/phase-c.png)
+![Le noyau Rust, phase D : des programmes en Rust et en C tournent isolés ; trois plantent, le système continue](docs/images/phase-d.png)
 
 ## Version 1 : le jeu en assembleur
 
@@ -103,7 +103,9 @@ ancien, pas de Mac Apple Silicon.
 |---|---|
 | `demarrage/` | le contrat entre le chargeur et le noyau |
 | `chargeur/` | chargeur UEFI (`BOOTX64.EFI`) : lit le noyau, prépare la mémoire, quitte le firmware |
-| `noyau/` | le noyau (`NOYAU.ELF`) : processeur, écran, port série, écran d'erreur |
+| `noyau/` | le noyau (`NOYAU.ELF`) : mémoire, cœurs, ordonnanceur, pilotes, FAT32, processus |
+| `appels/` | le contrat entre le noyau et les programmes (numéros des appels système, erreurs, signaux) |
+| `programmes/` | bibliothèque Rust (`voxel`), bibliothèque C (`libc`) et programmes d'essai |
 | `v1/` | la version 1 en assembleur : le jeu, son mode système, son banc d'essai macOS, ses tests |
 | `tools/` | scripts : Rust, QEMU et NASM installés dans le projet, test QEMU |
 | `docs/` | feuille de route, démarrage, installation, captures |

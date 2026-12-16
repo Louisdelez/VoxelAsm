@@ -1,0 +1,931 @@
+//! Les processus : des programmes (ELF 64 bits, x86-64) lancés en mode utilisateur (anneau 3), chacun dans son
+//! espace mémoire ([`Espace`]), avec ses fils, ses objets (fichiers, canaux, mémoires partagées, sortie), ses
+//! droits et ses signaux. Un programme qui fait une faute n'arrête que lui-même.
+//!
+//! Le contrat avec les programmes (numéros des appels, erreurs, droits, signaux) est dans la caisse `appels`.
+//!
+//! Fin d'un processus : `quitter`, un signal non géré, ou la fin de son dernier fil. Les autres fils le voient en
+//! revenant vers le programme ([`avant_retour`], au plus tard au tic suivant de la minuterie) ou au bout de leur
+//! attente (les attentes du noyau se font par tranches de 100 ms). Le dernier fil ferme les objets ; l'espace
+//! mémoire est rendu quand la dernière tâche qui le tenait est détruite (son cœur a déjà changé de tables).
+
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+use appels::*;
+
+use crate::espace::{Espace, Partage};
+use crate::fat::{self, Volume};
+use crate::interruptions::{Cadre, NOMS_EXCEPTIONS};
+use crate::memoire::PAGE;
+use crate::taches::{self, Exclusif, Signal};
+use crate::verrou::Verrou;
+use crate::{cpu, horloge, memoire, rtc, stockage};
+
+/// Pile du fil principal : 256 Kio sous cette adresse.
+const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
+const PILE_PAGES: u64 = 64;
+/// Parent d'un processus dont le parent est parti : personne ne l'attendra.
+const ORPHELIN: u64 = u64::MAX;
+const OBJETS_MAX: usize = 256;
+
+type R = Result<i64, i64>;
+
+// --- Objets -----------------------------------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Objet {
+    /// Entrée (rien pour l'instant), sortie et erreurs : le journal du système.
+    Entree,
+    Sortie,
+    Fichier(Arc<Exclusif<Fichier>>),
+    Canal(Arc<Bout>),
+    Partage(Arc<Partage>),
+}
+
+struct Fichier {
+    volume: Arc<Volume>,
+    chemin: String,
+    donnees: Vec<u8>,
+    position: usize,
+    ecriture: bool,
+    modifie: bool,
+}
+
+impl Drop for Fichier {
+    fn drop(&mut self) {
+        // Le contenu est écrit à la fermeture (dernière copie de l'objet).
+        if self.modifie
+            && let Err(e) = self.volume.ecrire(&self.chemin, &self.donnees)
+        {
+            journal!("Fichier {} : non écrit ({:?})\n", self.chemin, e);
+        }
+    }
+}
+
+/// Un canal : deux files de messages, une par sens.
+struct Canal {
+    files: [Verrou<VecDeque<Vec<u8>>>; 2],
+    ouverts: [AtomicBool; 2],
+    signal: Signal,
+}
+
+/// Un bout d'un canal ; le bout se ferme quand plus personne ne le tient.
+struct Bout {
+    canal: Arc<Canal>,
+    cote: usize,
+}
+
+impl Drop for Bout {
+    fn drop(&mut self) {
+        self.canal.ouverts[self.cote].store(false, Ordering::Release);
+        self.canal.signal.signaler();
+    }
+}
+
+// --- Processus --------------------------------------------------------------------------------------------------
+
+pub struct Processus {
+    pub pid: u64,
+    pub nom: String,
+    parent: AtomicU64,
+    pub droits: u32,
+    espace: Verrou<Option<Arc<Espace>>>,
+    objets: Verrou<Vec<Option<Objet>>>,
+    pub fils: AtomicU32,
+    mourant: AtomicBool,
+    pub fini: AtomicBool,
+    code: AtomicI64,
+    signaux: AtomicU32,
+    gestionnaires: [AtomicU64; SIGNAUX as usize],
+    fin: Signal,
+    ligne: Verrou<String>,
+    pub pages: AtomicU64,
+}
+
+impl Processus {
+    pub fn mourant(&self) -> bool {
+        self.mourant.load(Ordering::Acquire)
+    }
+
+    /// Le processus doit finir avec ce code (le premier donné compte).
+    fn mourir(&self, code: i64) {
+        if !self.mourant.swap(true, Ordering::AcqRel) {
+            self.code.store(code, Ordering::Release);
+        }
+    }
+
+    fn objet(&self, n: u64) -> Result<Objet, i64> {
+        self.objets.prendre().get(n as usize).and_then(|o| o.clone()).ok_or(-EOBJET)
+    }
+
+    fn ajouter(&self, o: Objet) -> R {
+        let mut t = self.objets.prendre();
+        if let Some(i) = t.iter().position(|x| x.is_none()) {
+            t[i] = Some(o);
+            return Ok(i as i64);
+        }
+        if t.len() >= OBJETS_MAX {
+            return Err(-ETROP);
+        }
+        t.push(Some(o));
+        Ok(t.len() as i64 - 1)
+    }
+
+}
+
+static PROCESSUS: Verrou<BTreeMap<u64, Arc<Processus>>> = Verrou::new(BTreeMap::new());
+static PROCHAIN_PID: AtomicU64 = AtomicU64::new(1);
+/// Dernières lignes écrites par les programmes (pour l'écran).
+static RECENTES: Verrou<VecDeque<String>> = Verrou::new(VecDeque::new());
+static LANCES: AtomicU64 = AtomicU64::new(0);
+static ARRETES: AtomicU64 = AtomicU64::new(0);
+
+fn chercher(pid: u64) -> Option<Arc<Processus>> {
+    PROCESSUS.prendre().get(&pid).cloned()
+}
+
+/// (processus en vie, lancés depuis le démarrage, arrêtés par une faute ou un signal)
+pub fn bilan() -> (usize, u64, u64) {
+    let vivants = PROCESSUS.prendre().values().filter(|p| !p.fini.load(Ordering::Relaxed)).count();
+    (vivants, LANCES.load(Ordering::Relaxed), ARRETES.load(Ordering::Relaxed))
+}
+
+/// Les processus en vie : (numéro, nom, fils, pages).
+pub fn liste() -> Vec<(u64, String, u32, u64)> {
+    PROCESSUS
+        .prendre()
+        .values()
+        .filter(|p| !p.fini.load(Ordering::Relaxed))
+        .map(|p| (p.pid, p.nom.clone(), p.fils.load(Ordering::Relaxed), p.pages.load(Ordering::Relaxed)))
+        .collect()
+}
+
+pub fn recentes() -> Vec<String> {
+    RECENTES.prendre().iter().cloned().collect()
+}
+
+fn processus_courant() -> Arc<Processus> {
+    taches::courante().processus.clone().expect("appel système hors d'un programme")
+}
+
+// --- Lancement --------------------------------------------------------------------------------------------------
+
+/// Volume et chemin : `NOM:/chemin` (volume nommé) ou `/chemin` (volume de démarrage).
+fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
+    if let Some((nom, reste)) = chemin.split_once(':')
+        && !nom.contains('/')
+    {
+        let v = stockage::volume(nom).ok_or(-EINTROUVABLE)?;
+        return Ok((v, String::from(reste)));
+    }
+    Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, String::from(chemin)))
+}
+
+fn erreur_fat(e: fat::Erreur) -> i64 {
+    -match e {
+        fat::Erreur::Introuvable => EINTROUVABLE,
+        fat::Erreur::Existe => EEXISTE,
+        fat::Erreur::DossierNonVide => ENONVIDE,
+        fat::Erreur::PasUnDossier | fat::Erreur::EstUnDossier | fat::Erreur::NomInvalide => EINVALIDE,
+        fat::Erreur::Plein | fat::Erreur::Abime | fat::Erreur::Disque(_) => EDISQUE,
+    }
+}
+
+fn u16_(d: &[u8], i: usize) -> u64 {
+    u64::from(u16::from_le_bytes([d[i], d[i + 1]]))
+}
+fn u32_(d: &[u8], i: usize) -> u64 {
+    u64::from(u32::from_le_bytes(d[i..i + 4].try_into().unwrap()))
+}
+fn u64_(d: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(d[i..i + 8].try_into().unwrap())
+}
+
+/// Charge les segments d'un ELF dans `espace` ; rend l'adresse d'entrée.
+fn charger_elf(espace: &Espace, d: &[u8]) -> Result<u64, i64> {
+    let invalide = -EPROGRAMME;
+    if d.len() < 64 || &d[0..4] != b"\x7FELF" || d[4] != 2 || d[5] != 1 || u16_(d, 16) != 2 || u16_(d, 18) != 0x3E {
+        return Err(invalide);
+    }
+    let entree = u64_(d, 24);
+    let (phoff, phentsize, phnum) = (u64_(d, 32) as usize, u16_(d, 54) as usize, u16_(d, 56) as usize);
+    if phentsize < 56 || phoff.checked_add(phentsize * phnum).is_none_or(|f| f > d.len()) {
+        return Err(invalide);
+    }
+    let mut charge = false;
+    for i in 0..phnum {
+        let h = &d[phoff + i * phentsize..];
+        if u32_(h, 0) != 1 {
+            continue; // seulement PT_LOAD
+        }
+        let drapeaux = u32_(h, 4);
+        let (offset, vaddr, filesz, memsz) = (u64_(h, 8), u64_(h, 16), u64_(h, 32), u64_(h, 40));
+        if memsz == 0 {
+            continue;
+        }
+        if filesz > memsz
+            || offset.checked_add(filesz).is_none_or(|f| f > d.len() as u64)
+            || vaddr < DEBUT_PROGRAMME
+            || vaddr.checked_add(memsz).is_none_or(|f| f > 0x1000_0000_0000)
+        {
+            return Err(invalide);
+        }
+        let debut = vaddr & !(PAGE - 1);
+        let pages = (vaddr + memsz - debut).div_ceil(PAGE);
+        espace.projeter_fixe(debut, pages, drapeaux & 2 != 0, drapeaux & 1 != 0).ok_or(-EMEMOIRE)?;
+        if !espace.ecrire_charge(vaddr, &d[offset as usize..(offset + filesz) as usize]) {
+            return Err(invalide);
+        }
+        charge = true;
+    }
+    if !charge || entree < DEBUT_PROGRAMME {
+        return Err(invalide);
+    }
+    Ok(entree)
+}
+
+/// Lance le programme `chemin` (ELF) avec ces arguments et ces droits ; `objets` sont transmis (numéros 3, 4…).
+fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<Objet>) -> R {
+    let (volume, fichier) = resoudre(chemin)?;
+    let donnees = volume.lire(&fichier).map_err(erreur_fat)?;
+    let espace = Espace::new().ok_or(-EMEMOIRE)?;
+    let entree = charger_elf(&espace, &donnees)?;
+    drop(donnees);
+
+    // Pile du fil principal, avec les arguments en haut.
+    espace.projeter_fixe(PILE_HAUT - PILE_PAGES * PAGE, PILE_PAGES, true, false).ok_or(-EMEMOIRE)?;
+    let args = arguments.as_bytes();
+    if args.len() > 16384 {
+        return Err(-ETROP);
+    }
+    let adresse_args = (PILE_HAUT - args.len() as u64 - 1) & !15;
+    espace.ecrire(adresse_args, args);
+    let pile = adresse_args - 16 - 8; // comme après un `call` (adresse de retour nulle)
+
+    let nom = fichier.rsplit('/').next().unwrap_or(&fichier);
+    let nom = String::from(nom.strip_suffix(".ELF").or_else(|| nom.strip_suffix(".elf")).unwrap_or(nom)).to_lowercase();
+    let pid = PROCHAIN_PID.fetch_add(1, Ordering::Relaxed);
+    let mut table = vec![Some(Objet::Entree), Some(Objet::Sortie), Some(Objet::Sortie)];
+    let transmis = objets.len() as u64;
+    table.extend(objets.into_iter().map(Some));
+    let p = Arc::new(Processus {
+        pid,
+        nom,
+        parent: AtomicU64::new(parent),
+        droits,
+        espace: Verrou::new(Some(espace.clone())),
+        objets: Verrou::new(table),
+        fils: AtomicU32::new(1),
+        mourant: AtomicBool::new(false),
+        fini: AtomicBool::new(false),
+        code: AtomicI64::new(0),
+        signaux: AtomicU32::new(0),
+        gestionnaires: [const { AtomicU64::new(0) }; SIGNAUX as usize],
+        fin: Signal::new(),
+        ligne: Verrou::new(String::new()),
+        pages: AtomicU64::new(0),
+    });
+    p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+    PROCESSUS.prendre().insert(pid, p.clone());
+    LANCES.fetch_add(1, Ordering::Relaxed);
+    journal!(
+        "Processus {} : {} lancé, {} Kio, droits {:#x}, entrée {:#x}\n",
+        pid,
+        p.nom,
+        espace.pages.load(Ordering::Relaxed) * 4,
+        droits,
+        entree
+    );
+    taches::lancer_fil(p, espace, entree, pile, [adresse_args, args.len() as u64, transmis]);
+    Ok(pid as i64)
+}
+
+/// Lancé par le noyau (parent 0).
+pub fn lancer_programme(chemin: &str, arguments: &str, droits: u32) -> Result<u64, i64> {
+    lancer(chemin, arguments, droits, 0, Vec::new()).map(|p| p as u64)
+}
+
+/// Attend la fin d'un processus lancé par le noyau ; rend son code.
+pub fn attendre(pid: u64) -> Option<i64> {
+    let p = chercher(pid)?;
+    while !p.fini.load(Ordering::Acquire) {
+        p.fin.attendre_que(1000, || p.fini.load(Ordering::Acquire));
+    }
+    PROCESSUS.prendre().remove(&pid);
+    Some(p.code.load(Ordering::Acquire))
+}
+
+// --- Fins -------------------------------------------------------------------------------------------------------
+
+/// Fin du fil qui appelle ; le dernier fil termine le processus.
+fn terminer_fil(p: &Arc<Processus>) -> ! {
+    cpu::permettre_interruptions();
+    if p.fils.fetch_sub(1, Ordering::AcqRel) == 1 {
+        finir_processus(p);
+    }
+    taches::finir()
+}
+
+fn finir_processus(p: &Arc<Processus>) {
+    vider_ligne(p);
+    // Les objets sont fermés ici, dans une tâche (les fichiers sont écrits).
+    let objets = core::mem::take(&mut *p.objets.prendre());
+    drop(objets);
+    if let Some(e) = p.espace.prendre().as_ref() {
+        p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    *p.espace.prendre() = None;
+    let code = p.code.load(Ordering::Acquire);
+    if code >= FIN_PAR_SIGNAL && code < FIN_PAR_SIGNAL + i64::from(SIGNAUX) {
+        let s = (code - FIN_PAR_SIGNAL) as u32;
+        journal!("Processus {} : {} arrêté par le signal {} ({})\n", p.pid, p.nom, s, nom_signal(s));
+    } else {
+        journal!("Processus {} : {} fini, code {}\n", p.pid, p.nom, code);
+    }
+    let mut t = PROCESSUS.prendre();
+    // Ses enfants finis sont oubliés ; les autres le seront à leur fin.
+    let enfants: Vec<u64> = t.values().filter(|e| e.parent.load(Ordering::Relaxed) == p.pid).map(|e| e.pid).collect();
+    for pid in enfants {
+        if t[&pid].fini.load(Ordering::Acquire) {
+            t.remove(&pid);
+        } else {
+            t[&pid].parent.store(ORPHELIN, Ordering::Relaxed);
+        }
+    }
+    let parent = p.parent.load(Ordering::Relaxed);
+    let attendu = parent == 0 || t.get(&parent).is_some_and(|x| !x.fini.load(Ordering::Acquire));
+    if !attendu {
+        t.remove(&p.pid);
+    }
+    p.fini.store(true, Ordering::Release);
+    drop(t);
+    p.fin.signaler();
+}
+
+// --- Sortie -----------------------------------------------------------------------------------------------------
+
+fn sortie_ligne(p: &Processus, ligne: &str) {
+    journal!("[{}] {}\n", p.nom, ligne);
+    let mut r = RECENTES.prendre();
+    if r.len() >= 6 {
+        r.pop_front();
+    }
+    r.push_back(alloc::format!("{} : {}", p.nom, ligne));
+}
+
+fn sortie(p: &Processus, octets: &[u8]) {
+    let texte = String::from_utf8_lossy(octets);
+    let mut l = p.ligne.prendre();
+    for c in texte.chars() {
+        if c == '\n' || l.len() >= 200 {
+            let ligne = core::mem::take(&mut *l);
+            drop(l);
+            sortie_ligne(p, &ligne);
+            l = p.ligne.prendre();
+            if c == '\n' {
+                continue;
+            }
+        }
+        l.push(c);
+    }
+}
+
+fn vider_ligne(p: &Processus) {
+    let ligne = core::mem::take(&mut *p.ligne.prendre());
+    if !ligne.is_empty() {
+        sortie_ligne(p, &ligne);
+    }
+}
+
+// --- Signaux et fautes ------------------------------------------------------------------------------------------
+
+/// Juste avant de revenir dans un programme : fin demandée, signal en attente.
+pub fn avant_retour(cadre: &mut Cadre) {
+    let t = taches::courante();
+    let Some(p) = t.processus.clone() else { return };
+    if p.mourant() {
+        terminer_fil(&p);
+    }
+    let en_attente = p.signaux.load(Ordering::Acquire) & !t.masque.load(Ordering::Relaxed);
+    if en_attente != 0 {
+        let s = en_attente.trailing_zeros();
+        if p.signaux.fetch_and(!(1 << s), Ordering::AcqRel) & (1 << s) != 0 {
+            donner_signal(&p, cadre, s, 0, false);
+        }
+    }
+}
+
+/// Donne le signal `s` au fil qui tourne (`faute` : venu d'une exception, qu'on ne peut pas ignorer).
+fn donner_signal(p: &Arc<Processus>, cadre: &mut Cadre, s: u32, adresse: u64, faute: bool) {
+    let t = taches::courante();
+    let g = p.gestionnaires[s as usize].load(Ordering::Acquire);
+    if g == 1 && !faute {
+        return;
+    }
+    let deja = t.masque.load(Ordering::Relaxed) & (1 << s) != 0;
+    if g <= 1 || deja {
+        ARRETES.fetch_add(1, Ordering::Relaxed);
+        p.mourir(FIN_PAR_SIGNAL + i64::from(s));
+        terminer_fil(p);
+    }
+    // Le contexte sur la pile du fil (sous la zone rouge de 128 octets), puis le gestionnaire.
+    let ctx = Contexte {
+        r15: cadre.r15,
+        r14: cadre.r14,
+        r13: cadre.r13,
+        r12: cadre.r12,
+        r11: cadre.r11,
+        r10: cadre.r10,
+        r9: cadre.r9,
+        r8: cadre.r8,
+        rbp: cadre.rbp,
+        rdi: cadre.rdi,
+        rsi: cadre.rsi,
+        rdx: cadre.rdx,
+        rcx: cadre.rcx,
+        rbx: cadre.rbx,
+        rax: cadre.rax,
+        rip: cadre.rip,
+        rflags: cadre.rflags,
+        rsp: cadre.rsp,
+        signal: u64::from(s),
+        adresse,
+        flottants: Flottants::default(),
+    };
+    let mut ctx = ctx;
+    // Les registres flottants du fil sont ceux du processeur (le noyau n'y touche pas).
+    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) &raw mut ctx.flottants, options(nostack)) };
+    let taille = core::mem::size_of::<Contexte>() as u64;
+    let place = (cadre.rsp.wrapping_sub(128 + taille)) & !15;
+    let octets = unsafe { core::slice::from_raw_parts((&raw const ctx).cast::<u8>(), taille as usize) };
+    let espace = t.espace.clone().unwrap();
+    if !espace.ecrire(place, octets) || !espace.ecrire(place - 8, &0u64.to_le_bytes()) {
+        ARRETES.fetch_add(1, Ordering::Relaxed);
+        p.mourir(FIN_PAR_SIGNAL + i64::from(s));
+        terminer_fil(p);
+    }
+    t.masque.fetch_or(1 << s, Ordering::Relaxed);
+    cadre.rip = g;
+    cadre.rdi = u64::from(s);
+    cadre.rsi = place;
+    cadre.rsp = place - 8;
+    cadre.rflags = 0x202;
+}
+
+/// Exception venue d'un programme : un signal pour lui (arrêt s'il ne le gère pas).
+pub fn faute(cadre: &mut Cadre) {
+    let v = cadre.vecteur as usize;
+    let p = processus_courant();
+    let s = match v {
+        0 | 4 | 5 | 16 | 19 => SIGNAL_CALCUL,
+        1 | 3 | 6 | 7 => SIGNAL_INSTRUCTION,
+        _ => SIGNAL_MEMOIRE,
+    };
+    let adresse = if v == 14 { cpu::cr2() } else { 0 };
+    journal!(
+        "Processus {} : {} : exception {} ({}) à {:#x}, adresse {:#x}, code {:#x}\n",
+        p.pid,
+        p.nom,
+        v,
+        NOMS_EXCEPTIONS[v],
+        cadre.rip,
+        adresse,
+        cadre.code
+    );
+    donner_signal(&p, cadre, s, adresse, true);
+}
+
+fn envoyer_signal(cible: &Processus, s: u32) {
+    if s == SIGNAL_TUER {
+        ARRETES.fetch_add(1, Ordering::Relaxed);
+        cible.mourir(FIN_PAR_SIGNAL + i64::from(s));
+    } else {
+        cible.signaux.fetch_or(1 << s, Ordering::AcqRel);
+    }
+}
+
+// --- Attentes ---------------------------------------------------------------------------------------------------
+
+/// Attend `condition` sur `signal` au plus `delai_ms`, par tranches de 100 ms pour voir si le processus doit
+/// finir. `Ok(true)` : condition vraie ; `Ok(false)` : délai écoulé.
+fn attendre_sur(p: &Processus, signal: &Signal, delai_ms: u64, mut condition: impl FnMut() -> bool) -> Result<bool, i64> {
+    let fin = horloge::ns().saturating_add(delai_ms.saturating_mul(1_000_000));
+    loop {
+        if p.mourant() {
+            return Err(-EPROCESSUS);
+        }
+        let reste = fin.saturating_sub(horloge::ns()) / 1_000_000;
+        if signal.attendre_que(reste.min(100), &mut condition) {
+            return Ok(true);
+        }
+        if horloge::ns() >= fin {
+            return Ok(false);
+        }
+    }
+}
+
+/// Attentes sur une adresse : un signal par seau.
+static SEAUX: [Signal; 64] = [const { Signal::new() }; 64];
+
+fn seau(phys: u64) -> &'static Signal {
+    &SEAUX[((phys >> 2) as usize).wrapping_mul(0x9E37_79B9) >> 26 & 63]
+}
+
+// --- Appels système ---------------------------------------------------------------------------------------------
+
+fn texte(e: &Espace, adresse: u64, n: u64) -> Result<String, i64> {
+    if n > 4096 {
+        return Err(-ETROP);
+    }
+    let mut b = vec![0; n as usize];
+    if !e.lire(adresse, &mut b) {
+        return Err(-EINVALIDE);
+    }
+    String::from_utf8(b).map_err(|_| -EINVALIDE)
+}
+
+fn exiger(p: &Processus, droit: u32) -> Result<(), i64> {
+    if p.droits & droit == droit { Ok(()) } else { Err(-EDROIT) }
+}
+
+/// Appel système (`cadre.rax` : numéro ; résultat rendu dans `cadre.rax`). Les interruptions sont permises
+/// pendant l'appel.
+pub fn appel(cadre: &mut Cadre) {
+    cpu::permettre_interruptions();
+    let n = cadre.rax;
+    let r = match n {
+        RETOUR_SIGNAL => {
+            retour_signal(cadre);
+            return;
+        }
+        _ => executer(n, [cadre.rdi, cadre.rsi, cadre.rdx, cadre.r10, cadre.r8, cadre.r9]),
+    };
+    cadre.rax = match r {
+        Ok(v) => v as u64,
+        Err(e) => e as u64,
+    };
+}
+
+fn retour_signal(cadre: &mut Cadre) {
+    let t = taches::courante();
+    let p = processus_courant();
+    let mut ctx = Contexte::default();
+    let octets = unsafe { core::slice::from_raw_parts_mut((&raw mut ctx).cast::<u8>(), core::mem::size_of::<Contexte>()) };
+    if !t.espace.as_ref().unwrap().lire(cadre.rdi, octets) || ctx.rip >= FIN_UTILISATEUR || ctx.signal >= u64::from(SIGNAUX) {
+        ARRETES.fetch_add(1, Ordering::Relaxed);
+        p.mourir(FIN_PAR_SIGNAL + i64::from(SIGNAL_MEMOIRE));
+        terminer_fil(&p);
+    }
+    t.masque.fetch_and(!(1 << ctx.signal), Ordering::Relaxed);
+    // MXCSR sans les bits réservés (sinon `fxrstor` ferait une faute dans le noyau).
+    let mxcsr = u32::from_le_bytes(ctx.flottants.0[24..28].try_into().unwrap()) & masque_mxcsr();
+    ctx.flottants.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+    unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) &raw const ctx.flottants, options(nostack, readonly)) };
+    cadre.r15 = ctx.r15;
+    cadre.r14 = ctx.r14;
+    cadre.r13 = ctx.r13;
+    cadre.r12 = ctx.r12;
+    cadre.r11 = ctx.r11;
+    cadre.r10 = ctx.r10;
+    cadre.r9 = ctx.r9;
+    cadre.r8 = ctx.r8;
+    cadre.rbp = ctx.rbp;
+    cadre.rdi = ctx.rdi;
+    cadre.rsi = ctx.rsi;
+    cadre.rdx = ctx.rdx;
+    cadre.rcx = ctx.rcx;
+    cadre.rbx = ctx.rbx;
+    cadre.rax = ctx.rax;
+    cadre.rip = ctx.rip;
+    cadre.rsp = ctx.rsp;
+    // Drapeaux du calcul et direction seulement ; interruptions toujours permises.
+    cadre.rflags = (ctx.rflags & 0xCD5) | 0x202;
+}
+
+/// Bits de MXCSR que ce processeur accepte.
+fn masque_mxcsr() -> u32 {
+    static MASQUE: AtomicU32 = AtomicU32::new(0);
+    let m = MASQUE.load(Ordering::Relaxed);
+    if m != 0 {
+        return m;
+    }
+    let mut f = Flottants::default();
+    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) &raw mut f, options(nostack)) };
+    let m = match u32::from_le_bytes(f.0[28..32].try_into().unwrap()) {
+        0 => 0xFFBF,
+        m => m,
+    };
+    MASQUE.store(m, Ordering::Relaxed);
+    m
+}
+
+fn executer(n: u64, a: [u64; 6]) -> R {
+    let t = taches::courante();
+    let p = processus_courant();
+    let e = t.espace.clone().unwrap();
+    match n {
+        QUITTER => {
+            p.mourir(a[0] as i64);
+            terminer_fil(&p);
+        }
+        ECRIRE => {
+            let n = a[2].min(1 << 20) as usize;
+            let mut b = vec![0; n];
+            if !e.lire(a[1], &mut b) {
+                return Err(-EINVALIDE);
+            }
+            match p.objet(a[0])? {
+                Objet::Sortie => {
+                    sortie(&p, &b);
+                    Ok(n as i64)
+                }
+                Objet::Fichier(f) => {
+                    let mut f = f.prendre();
+                    if !f.ecriture {
+                        return Err(-EDROIT);
+                    }
+                    let pos = f.position;
+                    if f.donnees.len() < pos + n {
+                        f.donnees.resize(pos + n, 0);
+                    }
+                    f.donnees[pos..pos + n].copy_from_slice(&b);
+                    f.position += n;
+                    f.modifie = true;
+                    Ok(n as i64)
+                }
+                Objet::Canal(b2) => envoyer(&p, &b2, b).map(|_| n as i64),
+                _ => Err(-EOBJET),
+            }
+        }
+        LIRE => {
+            let n = a[2].min(1 << 20) as usize;
+            match p.objet(a[0])? {
+                Objet::Entree => Ok(0),
+                Objet::Fichier(f) => {
+                    let mut f = f.prendre();
+                    let pos = f.position.min(f.donnees.len());
+                    let k = n.min(f.donnees.len() - pos);
+                    if !e.ecrire(a[1], &f.donnees[pos..pos + k]) {
+                        return Err(-EINVALIDE);
+                    }
+                    f.position = pos + k;
+                    Ok(k as i64)
+                }
+                Objet::Canal(b) => recevoir(&p, &e, &b, a[1], n, u64::MAX),
+                _ => Err(-EOBJET),
+            }
+        }
+        OUVRIR => {
+            let chemin = texte(&e, a[0], a[1])?;
+            let mode = a[2];
+            exiger(&p, if mode == LECTURE { DROIT_LIRE } else { DROIT_ECRIRE })?;
+            let (volume, chemin) = resoudre(&chemin)?;
+            let donnees = match mode {
+                LECTURE => volume.lire(&chemin).map_err(erreur_fat)?,
+                ECRITURE => Vec::new(),
+                AJOUT => match volume.lire(&chemin) {
+                    Ok(d) => d,
+                    Err(fat::Erreur::Introuvable) => Vec::new(),
+                    Err(x) => return Err(erreur_fat(x)),
+                },
+                _ => return Err(-EINVALIDE),
+            };
+            let position = if mode == AJOUT { donnees.len() } else { 0 };
+            let f = Fichier { volume, chemin, donnees, position, ecriture: mode != LECTURE, modifie: mode == ECRITURE };
+            p.ajouter(Objet::Fichier(Arc::new(Exclusif::new(f))))
+        }
+        FERMER => {
+            let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());
+            match o {
+                Some(o) => {
+                    drop(o);
+                    Ok(0)
+                }
+                None => Err(-EOBJET),
+            }
+        }
+        CEDER => {
+            taches::ceder();
+            Ok(0)
+        }
+        DORMIR => {
+            let fin = horloge::ns().saturating_add(a[0].saturating_mul(1_000_000));
+            while horloge::ns() < fin && !p.mourant() {
+                taches::dormir_ms(((fin - horloge::ns()) / 1_000_000).clamp(1, 100));
+            }
+            Ok(0)
+        }
+        TEMPS => Ok(horloge::ns() as i64),
+        DATE => {
+            let d = rtc::maintenant().ok_or(-EINCONNU)?;
+            Ok(secondes_unix(d.annee, d.mois, d.jour) + i64::from(d.heure * 3600 + d.minute * 60 + d.seconde))
+        }
+        PROJETER => {
+            let v = e.reserver(a[0], None).ok_or(-EMEMOIRE)?;
+            p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+            Ok(v as i64)
+        }
+        RETIRER => {
+            if e.retirer(a[0], a[1]) {
+                p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+                Ok(0)
+            } else {
+                Err(-EINVALIDE)
+            }
+        }
+        LANCER => {
+            exiger(&p, DROIT_LANCER)?;
+            let chemin = texte(&e, a[0], a[1])?;
+            let arguments = texte(&e, a[2], a[3])?;
+            let mut objets = Vec::new();
+            if a[5] != 0 {
+                for i in 0..17 {
+                    let o = e.lire_u32(a[5] + 4 * i).ok_or(-EINVALIDE)?;
+                    if o == u32::MAX {
+                        break;
+                    }
+                    if i == 16 {
+                        return Err(-ETROP);
+                    }
+                    objets.push(p.objet(u64::from(o))?);
+                }
+            }
+            lancer(&chemin, &arguments, a[4] as u32 & p.droits, p.pid, objets)
+        }
+        ATTENDRE => {
+            let c = chercher(a[0]).filter(|c| c.parent.load(Ordering::Relaxed) == p.pid).ok_or(-EPROCESSUS)?;
+            attendre_sur(&p, &c.fin, u64::MAX, || c.fini.load(Ordering::Acquire))?;
+            PROCESSUS.prendre().remove(&c.pid);
+            Ok(c.code.load(Ordering::Acquire))
+        }
+        NUMERO => Ok(p.pid as i64),
+        FIL_NUMERO => Ok(t.id as i64),
+        FIL => {
+            if a[0] < DEBUT_PROGRAMME || a[0] >= FIN_UTILISATEUR || a[1] >= FIN_UTILISATEUR {
+                return Err(-EINVALIDE);
+            }
+            p.fils.fetch_add(1, Ordering::AcqRel);
+            Ok(taches::lancer_fil(p.clone(), e, a[0], a[1], [a[2], 0, 0]) as i64)
+        }
+        FIN_FIL => terminer_fil(&p),
+        GERER_SIGNAL => {
+            let s = a[0] as u32;
+            if s == 0 || s >= SIGNAUX || s == SIGNAL_TUER || (a[1] > 1 && a[1] >= FIN_UTILISATEUR) {
+                return Err(-EINVALIDE);
+            }
+            Ok(p.gestionnaires[s as usize].swap(a[1], Ordering::AcqRel) as i64)
+        }
+        ENVOYER_SIGNAL => {
+            let s = a[1] as u32;
+            if s == 0 || s >= SIGNAUX {
+                return Err(-EINVALIDE);
+            }
+            let c = chercher(a[0]).filter(|c| !c.fini.load(Ordering::Acquire)).ok_or(-EPROCESSUS)?;
+            if c.pid != p.pid && c.parent.load(Ordering::Relaxed) != p.pid {
+                exiger(&p, DROIT_SIGNAUX)?;
+            }
+            envoyer_signal(&c, s);
+            Ok(0)
+        }
+        CANAL => {
+            let canal = Arc::new(Canal {
+                files: [Verrou::new(VecDeque::new()), Verrou::new(VecDeque::new())],
+                ouverts: [AtomicBool::new(true), AtomicBool::new(true)],
+                signal: Signal::new(),
+            });
+            let a0 = p.ajouter(Objet::Canal(Arc::new(Bout { canal: canal.clone(), cote: 0 })))?;
+            let a1 = p.ajouter(Objet::Canal(Arc::new(Bout { canal, cote: 1 })))?;
+            Ok(a0 | (a1 << 32))
+        }
+        ENVOYER => {
+            let Objet::Canal(b) = p.objet(a[0])? else { return Err(-EOBJET) };
+            if a[2] as usize > MESSAGE_MAX {
+                return Err(-ETROP);
+            }
+            let mut m = vec![0; a[2] as usize];
+            if !e.lire(a[1], &mut m) {
+                return Err(-EINVALIDE);
+            }
+            envoyer(&p, &b, m).map(|_| 0)
+        }
+        RECEVOIR => {
+            let Objet::Canal(b) = p.objet(a[0])? else { return Err(-EOBJET) };
+            recevoir(&p, &e, &b, a[1], a[2] as usize, a[3])
+        }
+        PARTAGE => {
+            if a[0] == 0 || a[0] > 65536 {
+                return Err(-EINVALIDE);
+            }
+            p.ajouter(Objet::Partage(Partage::new(a[0]).ok_or(-EMEMOIRE)?))
+        }
+        PROJETER_PARTAGE => {
+            let Objet::Partage(m) = p.objet(a[0])? else { return Err(-EOBJET) };
+            let pages = m.cadres.len() as u64;
+            Ok(e.reserver(pages, Some(m)).ok_or(-EMEMOIRE)? as i64)
+        }
+        REGLER_FS => {
+            if a[0] >= FIN_UTILISATEUR {
+                return Err(-EINVALIDE);
+            }
+            t.fs.store(a[0], Ordering::Relaxed);
+            unsafe { cpu::ecrire_msr(cpu::MSR_FS_BASE, a[0]) };
+            Ok(0)
+        }
+        ATTENDRE_ADRESSE => {
+            let phys = e.mot(a[0]).ok_or(-EINVALIDE)?;
+            let valeur = a[1] as u32;
+            let mot = unsafe { &*memoire::ptr::<AtomicU32>(phys) };
+            if attendre_sur(&p, seau(phys), a[2], || mot.load(Ordering::Acquire) != valeur)? { Ok(0) } else { Err(-EVIDE) }
+        }
+        REVEILLER_ADRESSE => {
+            let phys = e.mot(a[0]).ok_or(-EINVALIDE)?;
+            seau(phys).signaler();
+            Ok(0)
+        }
+        DOSSIER => {
+            exiger(&p, DROIT_LIRE)?;
+            let chemin = texte(&e, a[0], a[1])?;
+            let (volume, chemin) = resoudre(&chemin)?;
+            let mut s = String::new();
+            for x in volume.lister(&chemin).map_err(erreur_fat)?.iter().filter(|x| !x.cache()) {
+                s.push_str(&x.nom);
+                if x.dossier {
+                    s.push('/');
+                }
+                s.push('\n');
+            }
+            let k = s.len().min(a[3] as usize);
+            if !e.ecrire(a[2], &s.as_bytes()[..k]) {
+                return Err(-EINVALIDE);
+            }
+            Ok(k as i64)
+        }
+        SUPPRIMER | CREER_DOSSIER => {
+            exiger(&p, DROIT_ECRIRE)?;
+            let chemin = texte(&e, a[0], a[1])?;
+            let (volume, chemin) = resoudre(&chemin)?;
+            let r = if n == SUPPRIMER { volume.supprimer(&chemin) } else { volume.creer_dossier(&chemin) };
+            r.map(|_| 0).map_err(erreur_fat)
+        }
+        TAILLE => match p.objet(a[0])? {
+            Objet::Fichier(f) => Ok(f.prendre().donnees.len() as i64),
+            Objet::Partage(m) => Ok((m.cadres.len() as u64 * PAGE) as i64),
+            _ => Err(-EOBJET),
+        },
+        POSITIONNER => match p.objet(a[0])? {
+            Objet::Fichier(f) => {
+                let mut f = f.prendre();
+                if a[1] != u64::MAX {
+                    f.position = a[1].min(1 << 32) as usize;
+                }
+                Ok(f.position as i64)
+            }
+            _ => Err(-EOBJET),
+        },
+        _ => Err(-EINCONNU),
+    }
+}
+
+fn envoyer(p: &Processus, b: &Bout, m: Vec<u8>) -> Result<(), i64> {
+    let c = &b.canal;
+    let autre = 1 - b.cote;
+    let place = || !c.ouverts[autre].load(Ordering::Acquire) || c.files[autre].prendre().len() < MESSAGES_MAX;
+    attendre_sur(p, &c.signal, u64::MAX, place)?;
+    if !c.ouverts[autre].load(Ordering::Acquire) {
+        return Err(-EFERME);
+    }
+    c.files[autre].prendre().push_back(m);
+    c.signal.signaler();
+    Ok(())
+}
+
+fn recevoir(p: &Processus, e: &Espace, b: &Bout, adresse: u64, n: usize, delai_ms: u64) -> R {
+    let c = &b.canal;
+    let pret = || !c.files[b.cote].prendre().is_empty() || !c.ouverts[1 - b.cote].load(Ordering::Acquire);
+    if !attendre_sur(p, &c.signal, delai_ms, pret)? {
+        return Err(-EVIDE);
+    }
+    let Some(m) = c.files[b.cote].prendre().pop_front() else { return Err(-EFERME) };
+    c.signal.signaler();
+    if !e.ecrire(adresse, &m[..m.len().min(n)]) {
+        return Err(-EINVALIDE);
+    }
+    Ok(m.len() as i64)
+}
+
+/// Jours depuis le 1er janvier 1970 (calendrier grégorien), en secondes.
+fn secondes_unix(annee: u32, mois: u32, jour: u32) -> i64 {
+    let (a, m) = if mois <= 2 { (i64::from(annee) - 1, i64::from(mois) + 9) } else { (i64::from(annee), i64::from(mois) - 3) };
+    let ere = a.div_euclid(400);
+    let ade = a - ere * 400;
+    let jda = (153 * m + 2) / 5 + i64::from(jour) - 1;
+    let jde = ade * 365 + ade / 4 - ade / 100 + jda;
+    (ere * 146_097 + jde - 719_468) * 86400
+}

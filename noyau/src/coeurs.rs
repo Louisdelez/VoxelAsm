@@ -32,10 +32,14 @@ struct Tss {
     iomap: u16,
 }
 
-/// Données propres à un cœur ; `GS:0` pointe dessus.
+/// Données propres à un cœur ; `GS:0` pointe dessus. `pile_noyau` et `pile_programme` (à des places fixes, lues
+/// par l'entrée des appels système) : haut de la pile du noyau de la tâche en cours, et pile du programme le
+/// temps de passer sur celle-ci.
 #[repr(C)]
 pub struct Coeur {
     soi: *const Coeur,
+    pub pile_noyau: AtomicU64,
+    pub pile_programme: AtomicU64,
     pub index: u32,
     pub apic: u32,
     /// Tâche en cours, tâche d'attente de ce cœur, tâche quittée au dernier changement (à remettre en file).
@@ -45,8 +49,29 @@ pub struct Coeur {
     pub tics: AtomicU64,
     pub changements: AtomicU64,
     pub tranche: AtomicU32,
-    tss: Tss,
-    gdt: [u64; 5],
+    tss: core::cell::UnsafeCell<Tss>,
+    gdt: [u64; 7],
+}
+
+unsafe impl Sync for Coeur {}
+
+/// Places de `pile_noyau` et `pile_programme` (pour l'assembleur).
+pub const PLACE_PILE_NOYAU: usize = core::mem::offset_of!(Coeur, pile_noyau);
+pub const PLACE_TACHE: usize = core::mem::offset_of!(Coeur, tache);
+pub const PLACE_PILE_PROGRAMME: usize = core::mem::offset_of!(Coeur, pile_programme);
+
+/// GDT de chaque cœur : code et données du noyau, données et code des programmes (dans cet ordre, imposé par
+/// `syscall`/`sysret`), puis la TSS (deux entrées).
+pub const SELECTEUR_TSS: u16 = 0x28;
+const GDT: [u64; 7] = [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0x00CF_F200_0000_FFFF, 0x00AF_FA00_0000_FFFF, 0, 0];
+
+impl Coeur {
+    /// Pile du noyau de la tâche qui prend le cœur : interruptions venues d'un programme (TSS) et appels
+    /// système.
+    pub fn regler_pile_noyau(&self, haut: u64) {
+        self.pile_noyau.store(haut, Ordering::Relaxed);
+        unsafe { (&raw mut (*self.tss.get()).rsp).cast::<u64>().write_unaligned(haut) };
+    }
 }
 
 static COEURS: [AtomicPtr<Coeur>; MAX_COEURS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_COEURS];
@@ -67,6 +92,13 @@ pub fn courant() -> &'static Coeur {
     unsafe { &*p }
 }
 
+/// La tâche qui tourne sur ce cœur, lue en une instruction (rien ne peut la déplacer pendant la lecture).
+pub fn tache_courante() -> *mut Tache {
+    let t: *mut Tache;
+    unsafe { asm!("mov {}, gs:[{}]", out(reg) t, const PLACE_TACHE, options(nostack, readonly, preserves_flags)) };
+    t
+}
+
 /// Vrai une fois que le cœur qui appelle a ses données (GS) : avant, `courant()` n'a pas de sens.
 pub fn pret() -> bool {
     unsafe { cpu::lire_msr(cpu::MSR_GS_BASE) != 0 }
@@ -76,6 +108,8 @@ pub fn pret() -> bool {
 fn creer(index: u32, apic: u32) -> &'static mut Coeur {
     let mut c = Box::new(Coeur {
         soi: core::ptr::null(),
+        pile_noyau: AtomicU64::new(0),
+        pile_programme: AtomicU64::new(0),
         index,
         apic,
         tache: AtomicPtr::new(core::ptr::null_mut()),
@@ -84,21 +118,21 @@ fn creer(index: u32, apic: u32) -> &'static mut Coeur {
         tics: AtomicU64::new(0),
         changements: AtomicU64::new(0),
         tranche: AtomicU32::new(0),
-        tss: Tss::default(),
-        gdt: [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF, 0, 0],
+        tss: core::cell::UnsafeCell::new(Tss::default()),
+        gdt: GDT,
     });
     let mut ist = [0u64; 7];
     for n in [IST_DOUBLE_FAUTE, IST_NMI, IST_MACHINE] {
         ist[n as usize - 1] = memoire::nouvelle_pile(PAGES_PILE_SECOURS).expect("piles de secours").1;
     }
-    c.tss.ist = ist;
-    c.tss.iomap = size_of::<Tss>() as u16;
+    c.tss.get_mut().ist = ist;
+    c.tss.get_mut().iomap = size_of::<Tss>() as u16;
     let c = Box::leak(c);
     c.soi = c as *const Coeur;
-    let tss = &raw const c.tss as u64;
+    let tss = c.tss.get() as u64;
     let limite = (size_of::<Tss>() - 1) as u64;
-    c.gdt[3] = (limite & 0xFFFF) | ((tss & 0xFF_FFFF) << 16) | (0x89 << 40) | (((limite >> 16) & 0xF) << 48) | (((tss >> 24) & 0xFF) << 56);
-    c.gdt[4] = tss >> 32;
+    c.gdt[5] = (limite & 0xFFFF) | ((tss & 0xFF_FFFF) << 16) | (0x89 << 40) | (((limite >> 16) & 0xF) << 48) | (((tss >> 24) & 0xFF) << 56);
+    c.gdt[6] = tss >> 32;
     COEURS[index as usize].store(c, Ordering::Release);
     c
 }
@@ -106,11 +140,13 @@ fn creer(index: u32, apic: u32) -> &'static mut Coeur {
 /// Charge les tables du cœur qui appelle (GDT avec TSS, IDT) et pointe GS sur ses données.
 fn installer(c: &'static Coeur) {
     unsafe {
-        interruptions::charger_gdt(c.gdt.as_ptr() as u64, (size_of::<[u64; 5]>() - 1) as u16);
-        asm!("ltr {:x}", in(reg) 0x18u16, options(nostack));
+        interruptions::charger_gdt(c.gdt.as_ptr() as u64, (size_of::<[u64; 7]>() - 1) as u16);
+        asm!("ltr {:x}", in(reg) SELECTEUR_TSS, options(nostack));
         cpu::ecrire_msr(cpu::MSR_GS_BASE, c as *const Coeur as u64);
+        cpu::ecrire_msr(cpu::MSR_GS_NOYAU, 0);
     }
     interruptions::charger();
+    interruptions::preparer_appels();
 }
 
 /// Le premier cœur : ses données, sa tâche d'attente (le fil de démarrage), son APIC.

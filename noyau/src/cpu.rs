@@ -49,6 +49,12 @@ pub const MSR_APIC_BASE: u32 = 0x1B;
 pub const MSR_PAT: u32 = 0x277;
 pub const MSR_EFER: u32 = 0xC000_0080;
 pub const MSR_GS_BASE: u32 = 0xC000_0101;
+/// Base de GS échangée par `swapgs` (celle du programme quand le noyau tourne, et inversement).
+pub const MSR_GS_NOYAU: u32 = 0xC000_0102;
+pub const MSR_FS_BASE: u32 = 0xC000_0100;
+pub const MSR_STAR: u32 = 0xC000_0081;
+pub const MSR_LSTAR: u32 = 0xC000_0082;
+pub const MSR_SFMASK: u32 = 0xC000_0084;
 
 /// Arrête le cœur pour de bon (interruptions coupées).
 pub fn arreter() -> ! {

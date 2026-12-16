@@ -45,7 +45,15 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     `\VOXELASM\OPTIONS.TXT`, prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
-    (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`).
+    (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
+  - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
+    signaux, contexte donné aux gestionnaires de signaux.
+- Programmes (`programmes/`, espace de travail Cargo à part, sorties dans `build/cargo-programmes`) : exécutables
+  ELF statiques à `0x400000` (`programmes/programme.ld`), cible `x86_64-unknown-none` ; bibliothèque Rust
+  `programmes/voxel`, bibliothèque C `programmes/libc` (compilée par le `clang` de Xcode,
+  `-target x86_64-unknown-none-elf`, et liée par le `rust-lld` fourni avec Rust). `make` les copie dans
+  `VOXELASM/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
+  au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
 - Assembleur : dans Rust (`asm!`, `naked_asm!`, `global_asm!`), seulement là où c'est obligatoire (entrées des
   exceptions et interruptions, registres de contrôle, ports, changement de pile).
 - Conventions d'appel : le chargeur suit celle de l'UEFI (`extern "efiapi"`) ; le noyau est appelé en
@@ -66,7 +74,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
 fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrateur, branchement à chaud ;
-ancienne machine pc avec PS/2 ; 6 Gio de mémoire), bouton d'alimentation qui éteint la machine, fichiers écrits
+ancienne machine pc avec PS/2 ; 6 Gio de mémoire), programmes d'essai (Rust et C : fils, fautes isolées, fichiers,
+canaux, mémoire partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton
+d'alimentation qui éteint la machine, fichiers écrits
 sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran d'erreur (options `test-…`
 dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal.
@@ -77,7 +87,8 @@ machine reste nécessaire à chaque étape importante.
 
 ## Arborescence
 
-- `demarrage/`, `chargeur/`, `noyau/` — le système (voir plus haut) ; `Cargo.toml`, `Cargo.lock`, `.cargo/`
+- `demarrage/`, `chargeur/`, `noyau/`, `appels/` — le système (voir plus haut) ; `Cargo.toml`, `Cargo.lock`, `.cargo/`
+- `programmes/` — bibliothèques Rust et C pour les programmes, programmes d'essai
 - `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
   propres (PE32+ écrit à la main, code indépendant de la position, convention Microsoft x64, contexte par cœur
   dans `rbp`…) sont décrites dans l'historique de ce fichier (étiquette `v1-assembleur`)
@@ -89,7 +100,7 @@ machine reste nécessaire à chaque étape importante.
 ## Commandes
 
 - `make rust-deps` — installe Rust dans `tools/rust/` (une seule fois)
-- `make` — construit le chargeur et le noyau, et `build/esp/`
+- `make` — construit le chargeur, le noyau et les programmes, et `build/esp/`
 - `make image` — crée `build/voxelasm.img`, image disque FAT32 prête à copier sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre

@@ -3,8 +3,13 @@
 //!
 //! Chaque entrée (16 octets, écrites en assembleur avec `.rept`) pousse un code d'erreur nul quand le processeur
 //! n'en donne pas, puis le numéro du vecteur, et rejoint l'entrée commune qui sauve les registres et appelle
-//! [`repartir`]. Les exceptions (0 à 31) arrêtent le système sur l'écran d'erreur ; les autres vecteurs vont au
-//! gestionnaire enregistré par [`enregistrer`].
+//! [`repartir`]. Les exceptions (0 à 31) du noyau arrêtent le système sur l'écran d'erreur, celles d'un programme
+//! ne touchent que lui (`processus::faute`) ; les autres vecteurs vont au gestionnaire enregistré par
+//! [`enregistrer`] ou [`allouer`].
+//!
+//! Venant d'un programme (anneau 3), l'entrée échange la base de GS (`swapgs`) pour retrouver les données du
+//! cœur, et la sortie la rend. Les appels système (`syscall`, [`entree_appel`]) posent sur la pile du noyau le
+//! même [`Cadre`] qu'une interruption et sortent par le même chemin (`iretq`).
 
 use core::arch::{asm, global_asm, naked_asm};
 use core::mem::size_of;
@@ -13,6 +18,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub const VECTEUR_HORLOGE: u8 = 0x20;
 pub const VECTEUR_ACPI: u8 = 0x21;
 pub const VECTEUR_ARRET: u8 = 0xF0;
+pub const VECTEUR_INVALIDER: u8 = 0xF1;
+/// Numéro de « vecteur » posé dans le cadre d'un appel système.
+pub const APPEL_SYSTEME: u64 = 0x100;
 pub const VECTEUR_ERREUR_APIC: u8 = 0xFE;
 pub const VECTEUR_PARASITE: u8 = 0xFF;
 
@@ -79,18 +87,111 @@ unsafe extern "C" {
 #[unsafe(naked)]
 unsafe extern "C" fn entree_commune() {
     naked_asm!(
+        // Venue d'un programme (CS du cadre, après vecteur et code) : base de GS du noyau.
+        "test byte ptr [rsp + 24], 3",
+        "jz 2f",
+        "swapgs",
+        "2:",
         "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
         "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
         // La pile est alignée sur 16 ici (le processeur l'aligne avant de pousser son cadre).
         "mov rdi, rsp",
         "cld",
         "call {repartir}",
+        "jmp {sortie}",
+        repartir = sym repartir,
+        sortie = sym sortie_commune,
+    );
+}
+
+/// Reprend les registres d'un [`Cadre`] (au sommet de la pile) et y retourne, interruptions coupées.
+#[unsafe(naked)]
+unsafe extern "C" fn sortie_commune() -> ! {
+    naked_asm!(
         "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
         "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
         "add rsp, 16",
+        "test byte ptr [rsp + 8], 3",
+        "jz 2f",
+        "swapgs",
+        "2:",
         "iretq",
-        repartir = sym repartir,
     );
+}
+
+pub const SEGMENT_PROGRAMME_DONNEES: u64 = 0x18 | 3;
+pub const SEGMENT_PROGRAMME_CODE: u64 = 0x20 | 3;
+
+/// Entrée des appels système (`syscall` : `rcx` = retour, `r11` = drapeaux, interruptions coupées par SFMASK).
+/// Passe sur la pile du noyau de la tâche et y pose un [`Cadre`] comme celui d'une interruption.
+#[unsafe(naked)]
+unsafe extern "C" fn entree_appel() {
+    naked_asm!(
+        "swapgs",
+        "mov gs:[{programme}], rsp",
+        "mov rsp, gs:[{noyau}]",
+        "push {ss}",
+        "push qword ptr gs:[{programme}]",
+        "push r11",
+        "push {cs}",
+        "push rcx",
+        "push 0",
+        "push {appel}",
+        "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+        "push r8", "push r9", "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+        "mov rdi, rsp",
+        "cld",
+        "call {appel_systeme}",
+        "jmp {sortie}",
+        programme = const crate::coeurs::PLACE_PILE_PROGRAMME,
+        noyau = const crate::coeurs::PLACE_PILE_NOYAU,
+        ss = const SEGMENT_PROGRAMME_DONNEES,
+        cs = const SEGMENT_PROGRAMME_CODE,
+        appel = const APPEL_SYSTEME,
+        appel_systeme = sym appel_systeme,
+        sortie = sym sortie_commune,
+    );
+}
+
+extern "sysv64" fn appel_systeme(cadre: &mut Cadre) {
+    crate::processus::appel(cadre);
+    crate::processus::avant_retour(cadre);
+    crate::cpu::couper_interruptions();
+}
+
+/// Premier passage d'un fil en mode programme : `entree(a, b, c)` sur la pile `pile`, interruptions permises.
+#[unsafe(naked)]
+pub unsafe extern "sysv64" fn entrer_programme(entree: u64, pile: u64, a: u64, b: u64, c: u64) -> ! {
+    naked_asm!(
+        "cli",
+        "push {ss}",
+        "push rsi",
+        "push 0x202",
+        "push {cs}",
+        "push rdi",
+        "push 0",
+        "push 0",
+        // rax, rbx, rcx, rdx (= c), rsi (= b), rdi (= a), rbp, r8 à r15
+        "push 0", "push 0", "push 0", "push r8", "push rcx", "push rdx", "push 0",
+        "push 0", "push 0", "push 0", "push 0", "push 0", "push 0", "push 0", "push 0",
+        "jmp {sortie}",
+        ss = const SEGMENT_PROGRAMME_DONNEES,
+        cs = const SEGMENT_PROGRAMME_CODE,
+        sortie = sym sortie_commune,
+    );
+}
+
+/// Règle `syscall` sur le cœur qui appelle.
+pub fn preparer_appels() {
+    use crate::cpu::{self, MSR_EFER, MSR_LSTAR, MSR_SFMASK, MSR_STAR};
+    unsafe {
+        cpu::ecrire_msr(MSR_EFER, cpu::lire_msr(MSR_EFER) | 1);
+        // Noyau : CS 0x08, SS 0x10 ; retour (sysret) : SS 0x18, CS 0x20.
+        cpu::ecrire_msr(MSR_STAR, (0x10u64 << 48) | (u64::from(SEGMENT_CODE) << 32));
+        cpu::ecrire_msr(MSR_LSTAR, entree_appel as *const () as u64);
+        // Coupés à l'entrée : interruptions, direction, pas à pas, contrôle d'alignement.
+        cpu::ecrire_msr(MSR_SFMASK, 0x4_0700);
+    }
 }
 
 pub type Gestionnaire = fn(&mut Cadre);
@@ -123,9 +224,22 @@ pub fn allouer(f: fn(usize), arg: usize) -> Option<u8> {
 
 extern "sysv64" fn repartir(cadre: &mut Cadre) {
     let v = (cadre.vecteur & 0xFF) as usize;
+    let programme = cadre.cs & 3 == 3;
     if v < 32 {
-        crate::panne::exception(cadre);
+        // NMI, double faute et erreur matérielle concernent la machine, pas le programme.
+        if !programme || matches!(v, 2 | 8 | 18) {
+            crate::panne::exception(cadre);
+        }
+        crate::processus::faute(cadre);
+    } else {
+        repartir_interruption(v, cadre);
     }
+    if programme {
+        crate::processus::avant_retour(cadre);
+    }
+}
+
+fn repartir_interruption(v: usize, cadre: &mut Cadre) {
     let f = PERIPHERIQUES[v].0.load(Ordering::Acquire);
     if f != 0 {
         let f: fn(usize) = unsafe { core::mem::transmute(f) };

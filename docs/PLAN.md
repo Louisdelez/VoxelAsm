@@ -192,12 +192,31 @@ dans QEMU, et un essai sur au moins une vraie machine.
 - Reporté : concentrateurs USB 3 (leur moitié USB 2 sert), répétition des touches USB (avec l'interface),
   exFAT, disques IDE (anciennes machines en mode IDE), partitions étendues du MBR, touches mortes.
 
-#### Phase D — Processus et programmes ⬜
-- Mode utilisateur (anneau 3), espace mémoire par processus, appels système, signaux, fils d'exécution.
-- Chargeur de programmes ELF, bibliothèque système Rust et bibliothèque C (POSIX en grande partie).
-- Communication entre processus (canaux, mémoire partagée), droits par processus.
-- Fin de phase : des programmes en Rust et en C, compilés pour notre système, tournent isolés ; l'un plante,
-  les autres continuent.
+#### Phase D — Processus et programmes ✅
+- Mode utilisateur (anneau 3) : GDT et TSS par cœur, entrée par `syscall`, sortie par `iretq` ; un espace mémoire
+  par processus (la moitié basse est à lui, la moitié haute est le noyau, commune à tous) ; quand une zone est
+  retirée, les autres cœurs oublient ses traductions (interruption entre cœurs).
+- Appels système (contrat dans `appels/`, 33 appels) ; fils d'exécution répartis sur tous les cœurs (registres
+  flottants sauvés à chaque changement de tâche) ; attente sur une adresse (verrous et conditions des
+  programmes) ; signaux : gestionnaires, masque pendant le gestionnaire, fautes rattrapables, registres
+  flottants rendus intacts ; une faute non rattrapée arrête le processus (code 128 + signal), les autres
+  continuent.
+- Chargeur ELF (exécutables statiques à 0x400000), arguments, objets hérités (entrée, sortie, erreurs, canaux…).
+- Bibliothèque Rust `programmes/voxel` (allocation, `print!`, fils et verrous, canaux, mémoire partagée,
+  signaux, fichiers) et bibliothèque C `programmes/libc` (stdio avec `printf` complet, stdlib, string, ctype,
+  pthread, signal, unistd, fcntl, time), compilée par le clang de Xcode et liée par le `rust-lld` de Rust.
+- Canaux (messages de 64 Kio au plus), mémoire partagée, droits par processus (lire, écrire, lancer, signaux) :
+  un enfant n'a jamais plus de droits que son parent.
+- Les programmes d'essai (`\VOXELASM\PROGRAMMES`) tournent au démarrage : calcul en quatre fils, fautes de toutes
+  sortes, fichiers, canaux, mémoire partagée, signaux et droits, programme en C avec pthreads et signaux.
+- Corrigé en chemin (ordonnanceur) : la tâche courante est lue en une seule instruction relative à GS ; lue en
+  deux temps, une tâche déplacée entre les deux lectures prenait celle de son ancien cœur (rare, surtout quand
+  la machine hôte est chargée).
+- `make qemu-test` : 116/116 avec hvf, TCG et un seul cœur (28 vérifications nouvelles sur les programmes, au
+  démarrage q35 et avec 6 Gio). Vraie machine : à faire.
+- Reporté : bibliothèques partagées et `fork`/`exec` (on lance un programme neuf), entrée clavier des programmes
+  (avec l'interface), pages à la demande et code partagé entre processus, flottants matériels pour les programmes
+  Rust (la cible `x86_64-unknown-none` calcule les flottants en logiciel ; les programmes C utilisent SSE).
 
 ### Le monde
 

@@ -5,11 +5,16 @@
 //! cœur jusqu'à la prochaine interruption) quand il n'y a rien à faire. Une tâche quittée n'est remise dans la
 //! file qu'une fois le changement de pile terminé ([`terminer_changement`]) : un autre cœur ne peut donc pas la
 //! reprendre pendant qu'elle tourne encore ici.
+//!
+//! Les fils des programmes sont des tâches comme les autres, rattachées à leur processus : en passant à l'une
+//! d'elles, le cœur charge l'espace mémoire du processus (CR3), sa pile du noyau (TSS), ses registres de calcul
+//! flottant (`fxsave`/`fxrstor` : le noyau, lui, n'en utilise pas) et sa base FS.
 
 extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use core::arch::naked_asm;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -17,6 +22,8 @@ use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use crate::coeurs::{self, Coeur};
 use crate::interruptions::Cadre;
 use crate::verrou::Verrou;
+use crate::espace::Espace;
+use crate::processus::Processus;
 use crate::{apic, cpu, horloge, memoire};
 
 /// Tics de la minuterie par seconde, et tics par tranche de temps.
@@ -41,6 +48,41 @@ pub struct Tache {
     pub coeur: AtomicU32,
     pile: Option<(u64, u64)>,
     entree: Option<(fn(usize), usize)>,
+    /// Fil d'un programme : son processus, son espace mémoire, ses registres flottants, sa base FS, les signaux
+    /// en cours de traitement.
+    pub processus: Option<Arc<Processus>>,
+    pub espace: Option<Arc<Espace>>,
+    fpu: *mut Fpu,
+    pub fs: AtomicU64,
+    pub masque: AtomicU32,
+}
+
+/// Registres x87 et SSE (`fxsave`), à leur état de départ.
+#[repr(C, align(16))]
+struct Fpu([u8; 512]);
+
+impl Fpu {
+    fn neuf() -> Box<Fpu> {
+        let mut f = Box::new(Fpu([0; 512]));
+        f.0[0..2].copy_from_slice(&0x037Fu16.to_le_bytes()); // x87 : toutes exceptions masquées, double précision étendue
+        f.0[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // MXCSR : toutes exceptions masquées
+        f
+    }
+}
+
+impl Tache {
+    /// Nom à montrer : celui du programme pour ses fils.
+    pub fn nom_affiche(&self) -> &str {
+        self.processus.as_ref().map_or(self.nom, |p| p.nom.as_str())
+    }
+}
+
+impl Drop for Tache {
+    fn drop(&mut self) {
+        if !self.fpu.is_null() {
+            drop(unsafe { Box::from_raw(self.fpu) });
+        }
+    }
 }
 
 struct P(*mut Tache);
@@ -65,6 +107,11 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         coeur: AtomicU32::new(0),
         pile,
         entree,
+        processus: None,
+        espace: None,
+        fpu: null_mut(),
+        fs: AtomicU64::new(0),
+        masque: AtomicU32::new(0),
     }))
 }
 
@@ -113,6 +160,36 @@ pub fn lancer(nom: &'static str, f: fn(usize), arg: usize) -> u64 {
     id
 }
 
+/// Lance un fil du processus `p` : il entrera dans le programme en `entree(a, b, c)` avec la pile `pile`. Rend
+/// son numéro.
+pub fn lancer_fil(p: Arc<Processus>, espace: Arc<Espace>, entree: u64, pile: u64, args: [u64; 3]) -> u64 {
+    let depart = Box::into_raw(Box::new((entree, pile, args)));
+    let t = nouvelle("programme", None, Some((debut_fil, depart as usize)));
+    let pile_noyau = pile_neuve(t);
+    unsafe {
+        (*t).pile = Some(pile_noyau);
+        (*t).processus = Some(p);
+        (*t).espace = Some(espace);
+        (*t).fpu = Box::into_raw(Fpu::neuf());
+    }
+    let id = unsafe { (*t).id };
+    FILE.prendre().push_back(P(t));
+    id
+}
+
+fn debut_fil(depart: usize) {
+    let (entree, pile, [a, b, c]) = *unsafe { Box::from_raw(depart as *mut (u64, u64, [u64; 3])) };
+    unsafe { crate::interruptions::entrer_programme(entree, pile, a, b, c) }
+}
+
+/// Fin de la tâche qui appelle (depuis n'importe où : appel système, interruption).
+pub fn finir() -> ! {
+    cpu::couper_interruptions();
+    courante().etat.store(FINIE, Ordering::Relaxed);
+    planifier();
+    unreachable!("tâche finie reprise");
+}
+
 /// Nombre de tâches existantes (tâches d'attente comprises).
 pub fn nombre() -> u64 {
     VIVANTES.load(Ordering::Relaxed)
@@ -120,7 +197,9 @@ pub fn nombre() -> u64 {
 
 /// La tâche en cours sur ce cœur.
 pub fn courante() -> &'static Tache {
-    unsafe { &*coeurs::courant().tache.load(Ordering::Acquire) }
+    // Une seule lecture relative à GS : une interruption qui déplacerait la tâche sur un autre cœur entre la
+    // lecture du cœur et celle de sa tâche rendrait la tâche de l'ancien cœur.
+    unsafe { &*coeurs::tache_courante() }
 }
 
 /// Laisse la place à une autre tâche prête, s'il y en a.
@@ -213,6 +292,11 @@ pub struct GardeExclusive<'a, T> {
 impl<T> Exclusif<T> {
     pub const fn new(v: T) -> Self {
         Exclusif { pris: core::sync::atomic::AtomicBool::new(false), signal: Signal::new(), valeur: core::cell::UnsafeCell::new(v) }
+    }
+
+    /// Accès direct quand on tient seul la valeur (destruction).
+    pub fn get_mut(&mut self) -> &mut T {
+        self.valeur.get_mut()
     }
 
     pub fn prendre(&self) -> GardeExclusive<'_, T> {
@@ -316,8 +400,32 @@ fn planifier() {
     c.tache.store(suivante, Ordering::Release);
     c.changements.fetch_add(1, Ordering::Relaxed);
     c.tranche.store(0, Ordering::Relaxed);
+    unsafe { charger_contexte(c, &*ancienne, &*suivante) };
     unsafe { changer(&raw mut (*ancienne).rsp, (*suivante).rsp) };
     terminer_changement();
+}
+
+/// Ce qui change avec la tâche en plus de sa pile : registres flottants, espace mémoire, pile du noyau pour les
+/// entrées depuis le programme, base FS.
+unsafe fn charger_contexte(c: &Coeur, a: &Tache, s: &Tache) {
+    unsafe {
+        if !a.fpu.is_null() && a.etat.load(Ordering::Relaxed) != FINIE {
+            core::arch::asm!("fxsave64 [{}]", in(reg) a.fpu, options(nostack));
+        }
+        if !s.fpu.is_null() {
+            core::arch::asm!("fxrstor64 [{}]", in(reg) s.fpu, options(nostack, readonly));
+        }
+    }
+    let cr3 = s.espace.as_ref().map_or_else(memoire::tables, |e| e.racine);
+    if cpu::cr3() & !0xFFF != cr3 {
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack)) };
+    }
+    if let Some((bas, pages)) = s.pile {
+        c.regler_pile_noyau(bas + pages * memoire::PAGE);
+    }
+    if !s.fpu.is_null() {
+        unsafe { cpu::ecrire_msr(cpu::MSR_FS_BASE, s.fs.load(Ordering::Relaxed)) };
+    }
 }
 
 /// Après un changement : remet en file la tâche quittée, ou la détruit si elle est finie.

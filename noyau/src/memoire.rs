@@ -34,7 +34,7 @@ const PCD: u64 = 1 << 4;
 const GRANDE: u64 = 1 << 7;
 pub const GLOBALE: u64 = 1 << 8;
 pub const NX: u64 = 1 << 63;
-const ADRESSE: u64 = 0x000F_FFFF_FFFF_F000;
+pub const ADRESSE: u64 = 0x000F_FFFF_FFFF_F000;
 const MO2: u64 = 2 << 20;
 const GIO: u64 = 1 << 30;
 
@@ -412,6 +412,12 @@ pub unsafe fn basculer(infos: &InfosDemarrage, suite: extern "sysv64" fn(u64) ->
         if z.attributs & (1 << 63) != 0 {
             projeter(z.physique, z.physique, z.pages * PAGE, ECRITURE);
         }
+    }
+
+    // Les 256 entrées hautes de la PML4 existent toutes : les espaces des programmes les recopient, et ce que le
+    // noyau projette ensuite y paraît aussi.
+    for i in 256..512 {
+        suivante(pml4, i, true);
     }
 
     let (_, haut) = nouvelle_pile(16).expect("pas de mémoire pour la pile");

@@ -43,6 +43,7 @@ mod coeurs;
 mod cpu;
 mod disques;
 mod entrees;
+mod espace;
 mod fat;
 mod ecran;
 mod horloge;
@@ -53,6 +54,7 @@ mod nvme;
 mod panne;
 mod partitions;
 mod pci;
+mod processus;
 mod police;
 mod ps2;
 mod rtc;
@@ -102,7 +104,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase C)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase D)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -144,6 +146,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
         if apic::x2() { "x2APIC" } else { "xAPIC" }
     );
     interruptions::enregistrer(interruptions::VECTEUR_HORLOGE, taches::tic);
+    interruptions::enregistrer(interruptions::VECTEUR_INVALIDER, espace::invalider);
     interruptions::enregistrer(interruptions::VECTEUR_ERREUR_APIC, |_| {
         journal!("APIC : erreur\n");
         apic::fin();
@@ -216,7 +219,11 @@ extern "sysv64" fn suite(infos: u64) -> ! {
         );
         afficher!("{}\n", ligne);
     }
-    volumes(infos);
+    let demarrage = volumes(infos);
+    if demarrage.is_some() && !infos.option("sans-programmes") {
+        taches::lancer("programmes", lancer_programmes, 0);
+
+    }
     if infos.option("test-fichiers") {
         // Après l'arrivée des clés USB (énumérées en arrière-plan).
         taches::lancer("essai-fichiers", |_| {
@@ -350,6 +357,39 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
     demarrage
 }
 
+/// Programmes d'essai (dans `\\VOXELASM\\PROGRAMMES`), lancés en même temps : calcul dans plusieurs fils,
+/// fautes de toutes sortes (seul le fautif s'arrête), fichiers, canaux et mémoire partagée, signaux et droits,
+/// programme en C.
+fn lancer_programmes(_: usize) {
+    use appels::{DROIT_LANCER, DROIT_LIRE, DROITS_TOUS};
+    let liste: [(&str, &str, u32); 9] = [
+        ("FILS", "", DROITS_TOUS),
+        ("PLANTE", "noyau", 0),
+        ("PLANTE", "privilege", 0),
+        ("PLANTE", "pile", 0),
+        ("PLANTE", "division", 0),
+        ("BONJOUR", "un deux trois", DROITS_TOUS),
+        ("MESSAGER", "", DROIT_LIRE | DROIT_LANCER),
+        ("GARDIEN", "", DROIT_LIRE),
+        ("BONJOURC", "alpha beta", DROITS_TOUS),
+    ];
+    let mut lances = Vec::new();
+    for (nom, arguments, droits) in liste {
+        let chemin = alloc::format!("/VOXELASM/PROGRAMMES/{}.ELF", nom);
+        match processus::lancer_programme(&chemin, arguments, droits) {
+            Ok(pid) => lances.push((pid, nom)),
+            Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),
+        }
+    }
+    for (pid, nom) in lances {
+        let code = processus::attendre(pid).unwrap_or(-1);
+        journal!("Programme {} (processus {}) : code {}\n", nom, pid, code);
+    }
+    let (_, lances, arretes) = processus::bilan();
+    journal!("Programmes : {} lances, {} arretes par une faute ou un signal, le systeme continue\n", lances, arretes);
+
+}
+
 /// Essai des fichiers sur le volume de démarrage : compteur de démarrages, dossier et nom long, suppression.
 fn essai_fichiers(v: &fat::Volume) {
     let _ = v.creer_dossier("/VOXELASM");
@@ -464,7 +504,8 @@ fn bilan(calculs: usize) {
 /// L'état des cœurs et des tâches, redessiné en place.
 fn etat(s: &ecran::Surface, marge: u32, y: u32, echelle: u32, calculs: usize) {
     let n = coeurs::nombre();
-    let lignes = n as u32 + 6;
+    let recentes = processus::recentes();
+    let lignes = n as u32 + 8 + recentes.len() as u32;
     s.degrade_lignes(y, lignes * 10 * echelle, CIEL_HAUT, CIEL_BAS);
     let mut c = Console::new(*s, marge, y, echelle);
     c.ombre = Some(Rvb(30, 50, 90));
@@ -482,7 +523,7 @@ fn etat(s: &ecran::Surface, marge: u32, y: u32, echelle: u32, calculs: usize) {
     );
     for i in 0..n {
         if let Some(k) = coeurs::coeur(i) {
-            let tache = unsafe { k.tache.load(Ordering::Relaxed).as_ref() }.map_or("?", |t| t.nom);
+            let tache = unsafe { k.tache.load(Ordering::Relaxed).as_ref() }.map_or("?", |t| t.nom_affiche());
             let _ = writeln!(
                 c,
                 "Cœur {:2} (APIC {:2}) : {:7} tics, {:6} changements, tâche : {}",
@@ -500,6 +541,19 @@ fn etat(s: &ecran::Surface, marge: u32, y: u32, echelle: u32, calculs: usize) {
     }
     let volumes: Vec<_> = stockage::volumes().into_iter().map(|(v, _)| v.nom.clone()).collect();
     let _ = writeln!(c, "Volumes : {}", if volumes.is_empty() { alloc::string::String::from("aucun") } else { volumes.join(", ") });
+    let (vivants, lances, arretes) = processus::bilan();
+    let noms: Vec<_> = processus::liste().into_iter().map(|(pid, nom, fils, pages)| alloc::format!("{} {} ({} fils, {} Kio)", pid, nom, fils, pages * 4)).collect();
+    let _ = writeln!(
+        c,
+        "Programmes : {} lancés, {} arrêtés par une faute ; en marche : {}",
+        lances,
+        arretes,
+        if vivants == 0 { alloc::string::String::from("aucun") } else { noms.join(", ") }
+    );
+    for l in &recentes {
+        let l: alloc::string::String = l.chars().take(90).collect();
+        let _ = writeln!(c, "  {}", l);
+    }
     let _ = writeln!(
         c,
         "Clavier {} : « {} »",

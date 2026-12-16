@@ -1,0 +1,13 @@
+[package]
+name = "bonjour"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bonjour"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }

@@ -69,6 +69,16 @@ pub fn chercher_demarrage(vd: &VolumeDemarrage) -> Option<Arc<Volume>> {
     Some(DEMARRAGE.poser(x.volume.clone()).clone())
 }
 
+/// Le volume de démarrage, s'il a été retrouvé.
+pub fn demarrage() -> Option<Arc<Volume>> {
+    DEMARRAGE.lire().cloned()
+}
+
+/// Volume d'après son nom (sans tenir compte des majuscules).
+pub fn volume(nom: &str) -> Option<Arc<Volume>> {
+    MONTES.prendre().iter().find(|x| x.volume.nom.eq_ignore_ascii_case(nom)).map(|x| x.volume.clone())
+}
+
 /// Volumes montés : (volume, disque entier).
 pub fn volumes() -> Vec<(Arc<Volume>, u32)> {
     MONTES.prendre().iter().map(|x| (x.volume.clone(), x.partition.disque.partition.map_or(x.partition.disque.numero, |p| p.0))).collect()

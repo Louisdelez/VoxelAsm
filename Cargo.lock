@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "appels"
+version = "0.1.0"
+
+[[package]]
 name = "chargeur"
 version = "0.1.0"
 dependencies = [
@@ -17,5 +21,6 @@ version = "0.1.0"
 name = "noyau"
 version = "0.1.0"
 dependencies = [
+ "appels",
  "demarrage",
 ]
