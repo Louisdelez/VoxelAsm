@@ -7,6 +7,8 @@
 extern crate alloc;
 
 mod antenne;
+mod habitants;
+mod surete;
 mod audio;
 mod bureau;
 mod courant;

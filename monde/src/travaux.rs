@@ -115,8 +115,8 @@ fn faire(t: Travail) -> Fini {
             Fini::Rien
         }
         Travail::Ecrire { pid, req, coffre, doc, contenu } => {
-            let ancien = (s().magasin_lire)(documents::cle_doc(doc.id).as_ptr(), documents::cle_doc(doc.id).len(), core::ptr::null_mut(), 0);
-            let r = ecrire_document(&doc, &contenu, ancien >= 0);
+            let existait = matches!(crate::surete::lire_brut(documents::cle_doc(doc.id).as_bytes()), Ok(Some(_)));
+            let r = ecrire_document(&doc, &contenu, existait);
             let texte = (doc.genre == Genre::Carnet && contenu.len() <= documents::CARNET_MAX)
                 .then(|| String::from_utf8(contenu).ok())
                 .flatten();
@@ -130,12 +130,12 @@ fn lire_morceau(doc: &Doc, decalage: u64, longueur: u32) -> Result<Vec<u8>, Stri
     let fin = (decalage + u64::from(longueur)).min(doc.taille);
     let mut r = Vec::new();
     let mut p = decalage;
-    let mut m = vec![0u8; documents::MORCEAU];
     while p < fin {
         let k = (p / documents::MORCEAU as u64) as u32;
         let cle = documents::cle_morceau(doc.id, k);
-        let n = (s().magasin_lire)(cle.as_ptr(), cle.len(), m.as_mut_ptr(), m.len());
-        if n < 0 || n as usize > m.len() {
+        let Ok(Some(m)) = crate::surete::lire(cle.as_bytes()) else { return Err(String::from("morceau illisible")) };
+        let n = m.len();
+        if n > documents::MORCEAU {
             return Err(String::from("morceau illisible"));
         }
         let debut = (p % documents::MORCEAU as u64) as usize;
@@ -197,7 +197,7 @@ pub fn lire_fichier(chemin: &str, max: u64) -> Result<Vec<u8>, String> {
 }
 
 fn ecrire_transaction(t: &Transaction) -> Result<(), String> {
-    let r = (s().magasin_ecrire)(t.octets.as_ptr(), t.octets.len());
+    let r = crate::surete::ecrire(&t.octets);
     match r {
         r if r >= 0 => Ok(()),
         services::PLEIN => Err(String::from("magasin plein")),
@@ -226,12 +226,11 @@ pub fn contenu(doc: &Doc) -> Result<Vec<u8>, String> {
     let mut d = Vec::with_capacity(doc.taille as usize);
     for k in 0..doc.morceaux() {
         let cle = documents::cle_morceau(doc.id, k);
-        let mut m = vec![0u8; documents::MORCEAU];
-        let n = (s().magasin_lire)(cle.as_ptr(), cle.len(), m.as_mut_ptr(), m.len());
-        if n < 0 || n as usize > m.len() {
+        let Ok(Some(m)) = crate::surete::lire(cle.as_bytes()) else { return Err(String::from("morceau illisible")) };
+        if m.len() > documents::MORCEAU {
             return Err(String::from("morceau illisible"));
         }
-        d.extend_from_slice(&m[..n as usize]);
+        d.extend_from_slice(&m);
     }
     Ok(d)
 }

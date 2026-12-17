@@ -113,7 +113,9 @@ fn dispo(e: &Etat, l: usize, h: usize) -> Dispo {
 fn lignes(e: &Etat) -> Vec<Ligne> {
     match e.ecran {
         Ecran::Index => (0..e.b.trouves.len()).map(Ligne::Trouve).collect(),
-        Ecran::Incinerateur => core::iter::once(Ligne::Bruler).chain((0..e.b.corbeille.len()).map(Ligne::Jete)).collect(),
+        Ecran::Incinerateur => {
+            core::iter::once(Ligne::Bruler).chain((0..e.b.corbeille.len()).filter(|&k| e.b.corbeille[k].a(&e.h.nom)).map(Ligne::Jete)).collect()
+        }
         Ecran::Quai if e.b.quai.volume.is_none() => Vec::new(),
         Ecran::Quai => {
             let haut = (e.b.quai.dossier != "/").then_some(Ligne::Remonter);
@@ -456,6 +458,10 @@ pub fn dessiner(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f
         Ecran::Carnet(i) => bureau::dessiner_carnet(e, i, im),
         Ecran::Machine(p) => bureau::dessiner_machine(e, p, im),
         Ecran::Media => crate::lecture::dessiner(im),
+        Ecran::Habitants => crate::habitants::dessiner_habitants(e, im),
+        Ecran::Formulaire => crate::habitants::dessiner_formulaire_monde(e, im),
+        Ecran::Journal => crate::habitants::dessiner_journal(e, im),
+        Ecran::Reglages(p) => crate::habitants::dessiner_reglages(e, p, im),
         Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_) => sac(e, im),
     }
 }
@@ -513,6 +519,7 @@ fn pause(e: &Etat, im: &mut Image, t: i32) {
         "Clic droit sur un carnet en main : l'écrire ; ficelle sur un coffre : le ranger",
         &mode,
         "V : voler (création)   T : une heure de plus",
+        "G : à qui est ce coffre, cette machine   H : habitants et sécurité",
         "+ et - : distance   F5 F6 : résolution   F3 : infos",
         "",
         if crate::antenne::en_visite(e) { "R : rentrer chez soi   Échap : reprendre" } else { "Échap : reprendre" },

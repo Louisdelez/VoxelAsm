@@ -728,7 +728,7 @@ impl<S: Support> Magasin<S> {
             return Err(Erreur::TropGros);
         }
         if genre == TR_ECRITURE && self.fin + n - self.debut > self.l * 3 / 4 {
-            self.nettoyer(n, date)?;
+            self.nettoyer(n, date, None)?;
         }
         // Les écritures ordinaires laissent un huitième du journal : les nettoyages et la liste des instantanés.
         let limite = if genre == TR_ECRITURE && !reserve { self.l - self.l / 8 } else { self.l };
@@ -748,18 +748,23 @@ impl<S: Support> Magasin<S> {
         Ok(numero)
     }
 
-    /// Libère le début du journal pour qu'une transaction de `n` blocs tienne, au mieux jusqu'à la moitié.
+    /// Libère le début du journal pour qu'une transaction de `n` blocs tienne, au mieux jusqu'à la moitié (ou,
+    /// avec `jusqua`, toutes les transactions placées avant cette position, autant que la place le permet).
     ///
     /// Ce qui est vivant dans chaque transaction nettoyée est recopié en une transaction, jamais plus grande que
     /// l'originale : un nettoyage n'occupe jamais plus de place qu'il n'en libère.
-    fn nettoyer(&mut self, n: u64, date: u64) -> Resultat<()> {
+    fn nettoyer(&mut self, n: u64, date: u64, jusqua: Option<u64>) -> Resultat<()> {
         let objectif = self.l / 2;
         // Les recopies vont au bout du journal, dans la place que l'entête donne déjà pour libre.
         let place = self.l - (self.fin - self.debut);
         let mut recopies: Vec<Vec<Recopie>> = Vec::new();
         let mut taille_recopies = 0u64;
         while let Some(&tr) = self.journal.front() {
-            if self.fin - tr.v + taille_recopies + n <= objectif {
+            let assez = match jusqua {
+                Some(j) => tr.v >= j,
+                None => self.fin - tr.v + taille_recopies + n <= objectif,
+            };
+            if assez {
                 break;
             }
             let Some((genre, t)) = self.lire_tr(tr.v, tr.numero)? else { return Err(Erreur::Corrompu) };
@@ -837,6 +842,36 @@ impl<S: Support> Magasin<S> {
         }
         self.nettoyages += 1;
         Ok(())
+    }
+
+    /// Efface le passé : les instantanés sont retirés, ce qui est vivant est recopié au bout du journal et tout le
+    /// reste de la partition est mis à zéro. Ensuite, une valeur remplacée ou supprimée ne reste nulle part sur le
+    /// support (le chiffrement d'un monde qui ne l'était pas ne laisse pas de copie en clair). Rend le nombre de
+    /// blocs effacés. Sûr à toute coupure : ce n'est qu'une suite de nettoyages, puis l'effacement de la place
+    /// libre (que l'entête ne désigne pas).
+    pub fn effacer_passe(&mut self, date: u64) -> Resultat<u64> {
+        if !self.instantanes.is_empty() {
+            self.ecrire_liste_instantanes(Vec::new(), date, true)?;
+        }
+        let jusqua = self.fin;
+        while self.journal.front().is_some_and(|t| t.v < jusqua) {
+            let avant = self.debut;
+            self.nettoyer(0, date, Some(jusqua))?;
+            if self.debut == avant {
+                return Err(Erreur::Plein);
+            }
+        }
+        let zero = vec![0u8; BLOC * 64];
+        let (mut v, fin) = (self.fin, self.debut + self.l);
+        while v < fin {
+            let n = (fin - v).min(64);
+            self.ecrire_v(v, &zero[..n as usize * BLOC])?;
+            v += n;
+        }
+        if !self.s.vider() {
+            return Err(Erreur::Support);
+        }
+        Ok(fin - self.fin)
     }
 
     fn ecrire_entete(&mut self) -> Resultat<()> {

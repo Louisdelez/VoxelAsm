@@ -85,10 +85,8 @@ pub fn noter(e: &mut Etat, p: Position, avant: u8, apres: u8) {
 pub fn charger(e: &mut Etat) {
     let liste: Vec<Position> = e.carte.blocs_changes().filter(|x| blocs::circuit(x.1)).map(|x| x.0).collect();
     e.k.composants.extend(liste);
-    let mut t = alloc::vec![0u8; 64 * 1024];
-    let n = (s().magasin_lire)(CLE.as_ptr(), CLE.len(), t.as_mut_ptr(), t.len());
-    if n > 0 && (n as usize) <= t.len() {
-        for x in t[..n as usize].chunks_exact(13) {
+    if let Ok(Some(t)) = crate::surete::lire(CLE) {
+        for x in t.chunks_exact(13) {
             let v = |k: usize| i32::from_le_bytes([x[k], x[k + 1], x[k + 2], x[k + 3]]);
             e.k.reglages.insert((v(0), v(4), v(8)), x[12]);
         }

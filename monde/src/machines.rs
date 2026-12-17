@@ -128,6 +128,11 @@ fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
         repondre(pid, id, Err(EINTROUVABLE));
         return;
     };
+    // Le coffre doit être ouvert à tous ceux qui se servent de la machine.
+    if !crate::habitants::coffre_permis(e, p, c) {
+        repondre(pid, id, Err(EDROIT));
+        return;
+    }
     match d[0] {
         m::DOC_LISTE => {
             let docs = documents(e, c);
@@ -242,7 +247,8 @@ pub fn ecrit(e: &mut Etat, pid: u64, req: u64, coffre: Position, doc: Doc, texte
         if reste.is_none() {
             e.coffre_change(coffre);
         } else if let Some(reste) = reste.and_then(|p| e.sac.ajouter_pile(p)) {
-            e.b.corbeille.push(Jete { pile: reste, date: bureau::date() });
+            let qui = e.h.acces.get(&coffre).map_or(String::new(), |a| a.proprietaire.clone());
+            e.b.corbeille.push(Jete::new(reste, bureau::date(), &qui));
             e.b.corbeille_changee = true;
         }
     }

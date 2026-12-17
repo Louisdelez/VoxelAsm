@@ -452,3 +452,73 @@ fn mises_a_jour_signees() {
         assert_eq!(lire(t.as_bytes(), &s, &pub9).is_ok(), ok, "{}", c);
     }
 }
+
+#[test]
+fn pbkdf2_et_aes_materiel() {
+    // PBKDF2-HMAC-SHA-256 : valeurs de hashlib.pbkdf2_hmac (les deux dernières : RFC 7914, 11).
+    for (mdp, sel, n, attendu) in [
+        (&b"password"[..], &b"salt"[..], 1, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"),
+        (b"password", b"salt", 2, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"),
+        (b"password", b"salt", 4096, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"),
+        (
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+            "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9",
+        ),
+        (
+            b"passwd",
+            b"salt",
+            1,
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783",
+        ),
+    ] {
+        let mut s = std::vec![0u8; attendu.len() / 2];
+        pbkdf2_sha256(mdp, sel, n, &mut s);
+        assert_eq!(hex(&s), attendu);
+    }
+
+    // AES-NI et PCLMULQDQ contre le code écrit à la main (le Mac d'essai les a).
+    use crate::aead::*;
+    assert!(materiel::present(), "le processeur du Mac devrait avoir AES-NI et PCLMULQDQ");
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut hasard = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for _ in 0..2000 {
+        let a = (u128::from(hasard()) << 64) | u128::from(hasard());
+        let b = (u128::from(hasard()) << 64) | u128::from(hasard());
+        assert_eq!(materiel::produit(a, b), gf_mul_logiciel(a, b));
+    }
+    for taille in [16usize, 32] {
+        for _ in 0..200 {
+            let cle: Vec<u8> = (0..taille).map(|_| hasard() as u8).collect();
+            let aes = Aes::new(&cle);
+            let mut b: [u8; 16] = core::array::from_fn(|_| hasard() as u8);
+            let mut c = b;
+            aes.chiffrer(&mut b);
+            aes.chiffrer_logiciel(&mut c);
+            assert_eq!(b, c);
+        }
+    }
+    for n in [0usize, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 1000, 70_000] {
+        let cle: Vec<u8> = (0..32).map(|_| hasard() as u8).collect();
+        let nonce: [u8; 12] = core::array::from_fn(|_| hasard() as u8);
+        let aad: Vec<u8> = (0..n % 37).map(|_| hasard() as u8).collect();
+        let clair: Vec<u8> = (0..n).map(|_| hasard() as u8).collect();
+        let g = AesGcm::new(&cle);
+        let mut d1 = clair.clone();
+        g.sceller(&nonce, &aad, &mut d1);
+        materiel::forcer_logiciel(true);
+        let g = AesGcm::new(&cle);
+        let mut d2 = clair.clone();
+        g.sceller(&nonce, &aad, &mut d2);
+        materiel::forcer_logiciel(false);
+        assert_eq!(hex(&d1), hex(&d2), "AES-GCM de {n} octets");
+        let mut e = d1.clone();
+        assert!(AesGcm::new(&cle).ouvrir(&nonce, &aad, &mut e) && e == clair);
+    }
+}

@@ -56,7 +56,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
     options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
     réponses ; son du monde ; code machine des circuits, installé en pages exécutables en lecture seule ;
-    réseau : prises TCP et UDP pour les visites), marque `MAGIE` (`VOXMOND7`) à changer quand elle change ;
+    réseau : prises TCP et UDP pour les visites ; effacer le passé du magasin, droits refusés aux programmes),
+    marque `MAGIE` (`VOXMOND8`) à changer quand elle change ;
   - `reseau/` — la pile TCP/IP (bibliothèque `no_std` sans entrées-sorties, utilisée par le noyau, testée sur le
     Mac par `make reseau-test`) : Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, NTP ; les pilotes de cartes
     (virtio-net, Intel e1000/e1000e, Realtek RTL8111/8168) sont dans `noyau/src/reseau.rs` ;
@@ -69,7 +70,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     4096 octets avec sommes de contrôle (CRC-32C), deux entêtes alternés, instantanés, nettoyage qui recopie le
     vivant. Sur sa propre partition : type MBR `0x7F`, ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970` ; le noyau
     ne prépare qu'une partition dont les deux premiers blocs sont vides. C'est le seul stockage du monde (FAT32 :
-    clés et disques d'échange) ;
+    clés et disques d'échange). `effacer_passe` oublie les instantanés, recopie le vivant et met la place libre
+    à zéro (après le chiffrement d'un ancien monde) ;
   - `medias/` — lecture des médias (bibliothèque `no_std`, utilisée par le moteur du monde, testée sur le Mac
     par `make medias-test`) : images PNG, JPEG (séquentiel et progressif) et PPM, sons WAV et FLAC, vidéo AVI
     (MJPEG ou RVB brut, son PCM), rééchantillonnage ; un fichier abîmé donne une erreur, jamais une panique.
@@ -92,8 +94,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `VOXELASM/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
   au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
   Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,
-  `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`, `antenne`) avec les droits
-  `DROIT_DOCUMENTS` et `DROIT_RESEAU` ; l'écran lance celui qu'on choisit. Guide pour en écrire : `docs/KIT.md`. La police de la bibliothèque C
+  `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`, `antenne`) avec les droits que leur
+  propriétaire leur donne (fichiers, `DROIT_DOCUMENTS`, `DROIT_RESEAU`, `DROIT_SON` ; par défaut selon la machine) ;
+  l'écran lance celui qu'on choisit. Guide pour en écrire : `docs/KIT.md`. La police de la bibliothèque C
   (`programmes/libc/src/police.h`) est produite par `tools/police-c.py` depuis `noyau/src/police.rs`.
 - Assembleur : dans Rust (`asm!`, `naked_asm!`, `global_asm!`), seulement là où c'est obligatoire (entrées des
   exceptions et interruptions, registres de contrôle, ports, changement de pile).
@@ -112,6 +115,21 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 - Pas de GPU : le rendu est **logiciel** (le processeur calcule chaque pixel, en bandes réparties sur tous les
   cœurs) dans l'écran laissé par l'UEFI (GOP).
 
+## Habitants et sécurité (phase M)
+
+- `monde/src/comptes.rs` (bibliothèque, testée sur le Mac) : comptes (clé du monde chiffrée en AES-256-GCM sous
+  PBKDF2-HMAC-SHA256, 150 000 tours), `Sceau` (toute valeur du magasin : `VXS1` + nonce + chiffré + étiquette,
+  la clé du magasin en données associées), accès (propriétaire, privé/partagé/public, invités, droits des
+  machines), journal de sécurité. `monde/src/surete.rs` : toute lecture et écriture du magasin par le moteur
+  passe par lui (`surete::lire`, `ecrire`, `cles`) ; jamais d'accès direct au magasin ailleurs. Restent en clair :
+  `comptes/*`, `securite/attente`, `securite/migration`. `monde/src/habitants.rs` : accueil, session, écrans
+  (H habitants, G réglages), accès vérifiés (ouvrir, casser, programmes), refus du noyau.
+- AES-NI et PCLMULQDQ seulement là où SSE2 est compilé (moteur, tests sur le Mac), détectés par `cpuid` ; le
+  noyau et les programmes gardent l'AES logiciel.
+- Options d'essai : `test-compte=NOM:MDP` (entre sans clavier, ou crée le premier habitant ; `qemu-test` le met
+  partout sauf aux essais de l'accueil), `test-comptes` (deux habitants, accès, droits, refus),
+  `test-ancien-monde` (pas d'habitant, monde en clair, pour l'essai du chiffrement d'un ancien monde).
+
 ## Émulation avec un vrai firmware UEFI
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
@@ -127,7 +145,8 @@ programme ; option `test-son`), réseau (cartes virtio-net, e1000 et e1000e cont
 `openssl s_server` sur le Mac : DHCP, DNS, NTP, TCP, UDP, écho, TLS 1.3 ; options `test-reseau=ip:port`,
 `dns=`, `ntp=`, `ip=a.b.c.d/masque[/passerelle]`), l'antenne (mise à jour signée et téléchargement, option
 `test-antenne=…` ; deux machines reliées par un câble : lettres chiffrées, document envoyé, visite du monde de
-l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
+l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), habitants (écran d'accueil au clavier, mauvais
+mot de passe, essai des comptes, rien de lisible dans le magasin, ancien monde chiffré), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
 la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.

@@ -321,3 +321,26 @@ pub fn hkdf_etendre<H: Hachage>(prk: &[u8], info: &[u8], sortie: &mut [u8]) {
 pub fn egaux(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |r, (x, y)| r | (x ^ y)) == 0
 }
+
+/// PBKDF2 avec HMAC-SHA-256 (RFC 8018) : la clé tirée d'un mot de passe, `iterations` fois plus lente à
+/// essayer qu'une simple empreinte.
+pub fn pbkdf2_sha256(mdp: &[u8], sel: &[u8], iterations: u32, sortie: &mut [u8]) {
+    let base = Hmac::<Sha256>::new(mdp);
+    for (i, morceau) in sortie.chunks_mut(32).enumerate() {
+        let mut m = base.clone();
+        m.ajouter(sel);
+        m.ajouter(&(i as u32 + 1).to_be_bytes());
+        let mut u = m.finir();
+        let mut t = [0u8; 32];
+        t.copy_from_slice(&u[..32]);
+        for _ in 1..iterations.max(1) {
+            let mut m = base.clone();
+            m.ajouter(&u[..32]);
+            u = m.finir();
+            for (x, y) in t.iter_mut().zip(&u[..32]) {
+                *x ^= y;
+            }
+        }
+        morceau.copy_from_slice(&t[..morceau.len()]);
+    }
+}

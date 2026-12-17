@@ -180,6 +180,74 @@ fn bases() {
     assert_eq!(m.instantanes()[0].nom, "avant");
 }
 
+/// Le motif `m` est quelque part sur le disque (ce qui est sûr).
+fn sur_le_disque(d: &Disque, m: &[u8]) -> bool {
+    d.sur.iter().any(|b| b.windows(m.len()).any(|w| w == m))
+}
+
+#[test]
+fn effacer_le_passe() {
+    let secret = |i: u32| std::format!("SECRET-EN-CLAIR-{i:04}").into_bytes();
+    for tours in [0u32, 300] {
+        let mut m = Magasin::formater(Disque::new(160), [5; 16], 0).unwrap();
+        // Un journal qui a peut-être fait le tour, des valeurs en clair, un instantané qui les garde.
+        for i in 0..tours {
+            m.ecrire(&[Op::Poser(std::format!("bruit/{}", i % 7).as_bytes(), &[i as u8; 700])], 0).unwrap();
+        }
+        for i in 0..40 {
+            m.ecrire(&[Op::Poser(std::format!("cle/{i}").as_bytes(), &secret(i))], 0).unwrap();
+        }
+        m.instantane("vieux", 1).unwrap();
+        for i in 0..40 {
+            let v = if i % 5 == 0 { None } else { Some(std::format!("scelle-{i}").into_bytes()) };
+            match v {
+                Some(v) => m.ecrire(&[Op::Poser(std::format!("cle/{i}").as_bytes(), &v)], 2).unwrap(),
+                None => m.ecrire(&[Op::Supprimer(std::format!("cle/{i}").as_bytes())], 2).unwrap(),
+            };
+        }
+        m.ecrire(&[Op::Poser(b"gros", &[0x5A; 20_000])], 3).unwrap();
+        let d = m.fermer();
+        assert!(sur_le_disque(&d, &secret(1)));
+        let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+        let n = m.effacer_passe(4).unwrap();
+        assert!(n > 0);
+        assert!(m.instantanes().is_empty());
+        let d = m.fermer();
+        for i in 0..40 {
+            assert!(!sur_le_disque(&d, &secret(i)), "valeur {i} encore en clair ({tours} tours)");
+        }
+        let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+        for i in 0..40 {
+            let attendu = (i % 5 != 0).then(|| std::format!("scelle-{i}").into_bytes());
+            assert_eq!(m.lire(std::format!("cle/{i}").as_bytes()).unwrap(), attendu);
+        }
+        assert_eq!(m.lire(b"gros").unwrap().as_deref(), Some(&[0x5A; 20_000][..]));
+        // Et le magasin sert encore.
+        for i in 0..200u32 {
+            m.ecrire(&[Op::Poser(b"apres", &i.to_le_bytes())], 5).unwrap();
+        }
+        assert_eq!(m.lire(b"apres").unwrap().as_deref(), Some(&199u32.to_le_bytes()[..]));
+    }
+    // Une coupure pendant l'effacement ne perd rien de vivant.
+    let mut h = Hasard(77);
+    for _ in 0..40 {
+        let mut m = Magasin::formater(Disque::new(160), [6; 16], 0).unwrap();
+        for i in 0..60u32 {
+            m.ecrire(&[Op::Poser(std::format!("k/{}", i % 13).as_bytes(), &[i as u8; 900])], 0).unwrap();
+        }
+        let mut d = m.fermer();
+        d.reste = Some(h.sous(200));
+        let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+        let _ = m.effacer_passe(1);
+        let d = m.fermer().couper(&mut h);
+        let mut m = Magasin::ouvrir(d).unwrap();
+        for k in 0..13u32 {
+            let dernier = (0..60u32).filter(|i| i % 13 == k).max().unwrap();
+            assert_eq!(m.lire(std::format!("k/{k}").as_bytes()).unwrap().as_deref(), Some(&[dernier as u8; 900][..]));
+        }
+    }
+}
+
 #[test]
 fn pas_un_magasin_ni_abime() {
     let mut d = Disque::new(128);

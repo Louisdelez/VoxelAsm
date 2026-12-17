@@ -224,6 +224,8 @@ pub struct Processus {
     pub nom: String,
     parent: AtomicU64,
     pub droits: u32,
+    /// Les droits déjà refusés une fois (notés au journal de sécurité).
+    refus: AtomicU32,
     espace: Verrou<Option<Arc<Espace>>>,
     objets: Verrou<Vec<Option<Objet>>>,
     pub fils: AtomicU32,
@@ -422,6 +424,7 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         nom,
         parent: AtomicU64::new(parent),
         droits,
+        refus: AtomicU32::new(0),
         espace: Verrou::new(Some(espace.clone())),
         objets: Verrou::new(table),
         fils: AtomicU32::new(1),
@@ -798,8 +801,16 @@ fn texte(e: &Espace, adresse: u64, n: u64) -> Result<String, i64> {
     String::from_utf8(b).map_err(|_| -EINVALIDE)
 }
 
+/// Le droit `droit`, ou `EDROIT` (le premier refus de chaque droit est noté pour le journal de sécurité).
 fn exiger(p: &Processus, droit: u32) -> Result<(), i64> {
-    if p.droits & droit == droit { Ok(()) } else { Err(-EDROIT) }
+    if p.droits & droit == droit {
+        return Ok(());
+    }
+    if p.refus.fetch_or(droit, Ordering::Relaxed) & droit == 0 {
+        journal!("Securite : processus {} ({}) : droit {:#x} refuse\n", p.pid, p.nom, droit);
+        crate::monde::noter_refus(p.pid, &p.nom, droit);
+    }
+    Err(-EDROIT)
 }
 
 /// Appel système (`cadre.rax` : numéro ; résultat rendu dans `cadre.rax`). Les interruptions sont permises
@@ -1176,6 +1187,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             Ok(1)
         }
         SON => {
+            exiger(&p, DROIT_SON)?;
             let n = a[1].min(SON_TRAMES_MAX) as usize;
             if n == 0 {
                 return Ok(0);
@@ -1197,9 +1209,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             Ok(n as i64)
         }
         MONDE => {
-            if p.droits & DROIT_DOCUMENTS == 0 {
-                return Err(-EDROIT);
-            }
+            exiger(&p, DROIT_DOCUMENTS)?;
             if a[1] == 0 || a[1] > MONDE_REQUETE_MAX {
                 return Err(-EINVALIDE);
             }

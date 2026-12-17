@@ -36,6 +36,8 @@ use crate::{enregistreur, equipe, interface};
 /// Hauteurs possibles de l'image calculée (sa largeur suit la forme de l'écran) ; 0 = celle de l'écran.
 pub const HAUTEURS: [usize; 7] = [240, 300, 360, 450, 540, 720, 0];
 const HAUTEUR_DEPART: usize = 2;
+/// La hauteur de l'image de l'écran d'accueil.
+pub const HAUTEUR_ACCUEIL: usize = 2;
 const DISTANCE_DEPART: i32 = 6;
 /// La barre de la création : chaque case vide de la barre en reçoit un bloc, en passant en création.
 const BARRE_CREATION: [u8; 9] = [
@@ -66,6 +68,8 @@ const T_VOL: u32 = 0x19;
 const T_HEURE: u32 = 0x17;
 /// R, en pause pendant une visite : rentrer chez soi.
 const T_RENTRER: u32 = 0x15;
+const T_HABITANTS: u32 = 0x0B;
+const T_REGLAGES: u32 = 0x0A;
 const T_ESPACE: u32 = 0x2C;
 const T_ECHAP: u32 = 0x29;
 const T_TAB: u32 = 0x2B;
@@ -122,12 +126,30 @@ pub enum Ecran {
     Machine((i32, i32, i32)),
     /// Une toile ou une bobine montrée en grand (`lecture`).
     Media,
+    /// Les habitants et la sécurité (depuis la pause).
+    Habitants,
+    /// Un formulaire : qui joue, accueillir un habitant, changer son mot de passe.
+    Formulaire,
+    /// Le journal de sécurité.
+    Journal,
+    /// À qui est un coffre ou une machine, ses droits.
+    Reglages((i32, i32, i32)),
 }
 
 impl Ecran {
     /// Le sac est montré, avec la souris (sac, coffre, index, incinérateur, quai, programmes).
     pub fn sac_ouvert(self) -> bool {
         matches!(self, Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_))
+    }
+
+    /// Le joueur est arrêté (pause, habitants : personne ne le dirige).
+    pub fn fige(self) -> bool {
+        matches!(self, Ecran::Pause | Ecran::Habitants | Ecran::Formulaire | Ecran::Journal)
+    }
+
+    /// Les écrans des habitants, qui prennent le clavier.
+    fn habitants(self) -> bool {
+        matches!(self, Ecran::Habitants | Ecran::Formulaire | Ecran::Journal | Ecran::Reglages(_))
     }
 }
 
@@ -171,8 +193,8 @@ pub struct Etat {
     hasard: u64,
     naissances: [u32; 2],
     // Enregistrement.
-    partie_ecrite: Vec<u8>,
-    joueur_ecrit: Vec<u8>,
+    pub partie_ecrite: Vec<u8>,
+    pub joueur_ecrit: Vec<u8>,
     enregistre: u64,
     /// Le bureau : documents, coffres-dossiers, écrans.
     pub b: Bureau,
@@ -185,6 +207,8 @@ pub struct Etat {
     pub k: crate::courant::Courant,
     /// L'antenne : visites entre amis.
     pub a: crate::antenne::Antenne,
+    /// Les habitants : qui joue, à qui sont coffres et machines, journal de sécurité.
+    pub h: crate::habitants::Habitants,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -318,7 +342,12 @@ impl Etat {
 }
 
 pub fn jouer() -> ! {
-    let reprise = enregistreur::reprendre(|| {
+    // Qui joue : rien du monde ne se lit avant (le magasin est chiffré avec la clé de ses habitants).
+    let mut trame = Trame::new(1, 1);
+    let mut colonnes: Vec<u16> = Vec::new();
+    let session = crate::habitants::accueillir(&mut trame, &mut colonnes);
+    let habitant = session.as_ref().map(|s| s.nom.clone());
+    let reprise = enregistreur::reprendre(habitant.as_deref(), || {
         let graine = (s().aleatoire)() as u32;
         let j = Joueur::new(generation::apparition(graine));
         (graine, Partie::de(&j, 0.0, 0, DISTANCE_DEPART, HAUTEUR_DEPART))
@@ -375,14 +404,17 @@ pub fn jouer() -> ! {
         cris: 0.0,
         k: Default::default(),
         a: Default::default(),
+        h: Default::default(),
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
             e.carte.reprendre(c.0, c.1, m);
         }
+        if let Some(t) = r.temps {
+            e.temps = t;
+        }
         if let Some(p) = r.partie {
             p.appliquer(&mut e.joueur);
-            e.temps = p.temps;
             e.choix = usize::from(p.choix).min(8);
             e.distance = i32::from(p.distance).clamp(2, 12);
             e.hauteur = usize::from(p.hauteur).min(HAUTEURS.len() - 1);
@@ -400,10 +432,9 @@ pub fn jouer() -> ! {
         e.joueur.vol = false;
     }
     journal!("Monde : mode {}, vie {}, satiete {}\n", ascii(e.mode.nom()), e.vital.vie, e.vital.satiete);
+    crate::habitants::ouvrir(&mut e, session);
     // Le monde autour du point d'apparition, avant la première image.
     let debut = ns();
-    let mut trame = Trame::new(1, 1);
-    let mut colonnes: Vec<u16> = Vec::new();
     loop {
         let (generees, maillees) = mettre_a_jour(&mut e, 50_000);
         if generees == 0 && maillees == 0 {
@@ -454,7 +485,8 @@ pub fn jouer() -> ! {
             bureau::essai_avancer(&mut e);
         }
         crate::courant::essai(&mut e);
-        if e.ecran != Ecran::Pause {
+        crate::habitants::avancer(&mut e);
+        if !e.ecran.fige() {
             jouer_image(&mut e, &actions, dt);
             crate::courant::avancer(&mut e, dt);
         }
@@ -547,6 +579,7 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
         }
     }
     e.b.enregistrer(&mut t);
+    crate::habitants::enregistrer(e, &mut t);
     if core::mem::take(&mut e.k.reglages_changes) {
         t.poser(crate::courant::CLE, &crate::courant::coder_reglages(&e.k));
     }
@@ -554,12 +587,16 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
     // Le joueur et l'heure : seulement s'il a bougé (l'heure seule ne compte pas, elle avance toujours).
     let bouge = e.partie_ecrite.len() != p.len() || e.partie_ecrite[1..33] != p[1..33] || e.partie_ecrite[37..] != p[37..];
     if bouge || !t.vide() {
+        // L'heure du monde, et la place de l'habitant qui joue.
         t.poser(sauvegarde::CLE_PARTIE, &p);
+        if e.h.actif {
+            t.poser(crate::habitants::cle_partie(e).as_bytes(), &p);
+        }
         e.partie_ecrite = p;
     }
     let j = EtatJoueur { mode: e.mode, lit: e.lit, vital: e.vital, sac: e.sac.clone() }.coder();
     if j != e.joueur_ecrit {
-        t.poser(sauvegarde::CLE_JOUEUR, &j);
+        t.poser(crate::habitants::cle_joueur(e).as_bytes(), &j);
         e.joueur_ecrit = j;
     }
     if !t.vide() {
@@ -595,6 +632,23 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
             } else {
                 bureau::touche_machine(e, p, ev.usage, ev.appuyee, ev.caractere);
             }
+        }
+        return;
+    }
+    // Les écrans des habitants : tout le clavier va à eux (la souris ne fait rien).
+    if e.ecran.habitants() {
+        if ev.genre == TOUCHE && ev.usage <= 255 {
+            e.touches[ev.usage as usize] = ev.appuyee;
+            if ev.appuyee {
+                match e.ecran {
+                    Ecran::Formulaire => crate::habitants::touche_formulaire(e, ev.usage, ev.caractere),
+                    Ecran::Reglages(p) => crate::habitants::touche_reglages(e, p, ev.usage, ev.caractere),
+                    Ecran::Habitants => crate::habitants::touche_habitants(e, ev.usage),
+                    _ => crate::habitants::touche_journal(e, ev.usage),
+                }
+            }
+        } else if ev.genre == SOURIS {
+            e.boutons = ev.boutons;
         }
         return;
     }
@@ -662,6 +716,8 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         }
         _ if matches!(e.ecran, Ecran::Carnet(_) | Ecran::Machine(_)) => {}
         T_ECHAP => e.ecran = if e.ecran == Ecran::Pause { Ecran::Jeu } else { Ecran::Pause },
+        T_HABITANTS if e.ecran == Ecran::Pause => crate::habitants::ouvrir_habitants(e),
+        T_REGLAGES if e.ecran == Ecran::Jeu => crate::habitants::ouvrir_reglages(e),
         T_RENTRER if e.ecran == Ecran::Pause && crate::antenne::en_visite(e) => {
             crate::antenne::quitter(e);
             e.ecran = Ecran::Jeu;
@@ -971,6 +1027,11 @@ fn casser(e: &mut Etat, x: i32, y: i32, z: i32) {
     if b == AIR || b == EAU {
         return;
     }
+    // Un coffre ou une machine d'un autre habitant ne se casse pas.
+    if crate::habitants::a_proprietaire(b) && !crate::habitants::peut_casser(e, (x, y, z)) {
+        crate::habitants::refuser(e, (x, y, z), "casse");
+        return;
+    }
     // Les données d'abord : un coffre ne se casse que vide.
     if blocs::contenant(b) && e.coffres.get(&(x, y, z)).is_some_and(|c| !c.vide()) {
         e.dire(String::from("Videz-le d'abord"));
@@ -1025,6 +1086,10 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         // Une ficelle relie un coffre à celui qui le contient (dossiers).
         if b == blocs::COFFRE && e.en_main() == Some(objets::FICELLE) {
             bureau::ficelle(e, (x, y, z));
+            return;
+        }
+        if (blocs::machine(b) || blocs::contenant(b)) && !crate::habitants::peut(e, (x, y, z)) {
+            crate::habitants::refuser(e, (x, y, z), "ouverture");
             return;
         }
         if blocs::machine(b) {
@@ -1210,6 +1275,13 @@ fn revenir(e: &mut Etat) {
 pub fn changer(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
     let avant = e.carte.bloc(x, y, z);
     if e.carte.poser(x, y, z, b) {
+        // À qui est un coffre ou une machine : à qui le pose ; il n'est plus à personne quand il part.
+        if crate::habitants::a_proprietaire(avant) && !crate::habitants::a_proprietaire(b) {
+            crate::habitants::retire(e, (x, y, z));
+        }
+        if crate::habitants::a_proprietaire(b) {
+            crate::habitants::pose(e, (x, y, z), b);
+        }
         e.carte.a_remailler(x >> 4, z >> 4);
         journal!("Monde : bloc {} {} {} : {} -> {}\n", x, y, z, blocs::NOMS[avant as usize], blocs::NOMS[b as usize]);
         crate::courant::noter(e, (x, y, z), avant, b);
@@ -1326,7 +1398,7 @@ fn mettre_a_jour(e: &mut Etat, budget: u64) -> (usize, usize) {
 }
 
 /// Dimensions de l'image calculée pour la hauteur choisie.
-fn dimensions(choix: usize) -> (usize, usize) {
+pub(crate) fn dimensions(choix: usize) -> (usize, usize) {
     let ecran = s().ecran;
     let (le, he) = (ecran.largeur as usize, ecran.hauteur as usize);
     let h = match HAUTEURS[choix] {
@@ -1337,7 +1409,7 @@ fn dimensions(choix: usize) -> (usize, usize) {
 }
 
 /// Prépare la trame et la table des colonnes pour la taille voulue.
-fn preparer_trame(trame: &mut Trame, colonnes: &mut Vec<u16>, l: usize, h: usize) {
+pub(crate) fn preparer_trame(trame: &mut Trame, colonnes: &mut Vec<u16>, l: usize, h: usize) {
     if trame.l != l || trame.h != h {
         *trame = Trame::new(l, h);
         let le = s().ecran.largeur as usize;
@@ -1346,7 +1418,7 @@ fn preparer_trame(trame: &mut Trame, colonnes: &mut Vec<u16>, l: usize, h: usize
 }
 
 /// Copie la trame à l'écran (sur tous les cœurs).
-fn montrer(trame: &Trame, colonnes: &[u16]) {
+pub(crate) fn montrer(trame: &Trame, colonnes: &[u16]) {
     let ecran = s().ecran;
     let he = ecran.hauteur as usize;
     let morceaux = (equipe::participants() * 2).min(he);

@@ -401,7 +401,16 @@ pub fn chercher(e: &mut Etat) {
     for d in e.b.docs.values() {
         if documents::correspond(d, e.b.textes.get(&d.id).map(String::as_str), &requete) {
             let (lieu, coffre) = lieu_doc(e, d.id);
-            trouves.push(Trouve { doc: d.id, lieu, coffre });
+            // L'index ne montre que ce que l'habitant pourrait prendre : son sac, les coffres qu'il ouvre, ce
+            // qu'il a jeté.
+            let visible = match coffre {
+                Some(c) => crate::habitants::peut(e, c),
+                None if lieu == "dans l'incinérateur" => e.b.corbeille.iter().any(|j| j.pile.doc == d.id && j.a(&e.h.nom)),
+                None => lieu == "dans votre sac" || !e.h.actif,
+            };
+            if visible {
+                trouves.push(Trouve { doc: d.id, lieu, coffre });
+            }
         }
     }
     e.b.trouves = trouves;
@@ -431,7 +440,7 @@ pub fn montrer_trouve(e: &mut Etat, k: usize) {
 pub fn jeter(e: &mut Etat, p: Pile) {
     crate::audio::jouer(monde::sons::Bruit::Brule, None, 0.8);
     if p.doc != 0 {
-        e.b.corbeille.push(Jete { pile: p, date: date() });
+        e.b.corbeille.push(Jete::new(p, date(), &e.h.nom));
         e.b.corbeille_changee = true;
         e.dire(format!("{} : gardé 30 jours dans l'incinérateur", nom_doc(e, &p)));
         journal!("Monde : jete {} (garde 30 jours)\n", ascii(&nom_doc(e, &p)));
@@ -443,7 +452,7 @@ pub fn jeter(e: &mut Etat, p: Pile) {
 
 /// Reprend le document `k` de l'incinérateur (dans la main).
 pub fn reprendre_jete(e: &mut Etat, k: usize) {
-    if k < e.b.corbeille.len() && e.main.is_none() {
+    if k < e.b.corbeille.len() && e.main.is_none() && e.b.corbeille[k].a(&e.h.nom) {
         let j = e.b.corbeille.remove(k);
         e.b.corbeille_changee = true;
         e.main = Some(j.pile);
@@ -607,7 +616,7 @@ pub fn recevoir_travaux(e: &mut Etat) {
                         e.main = Some(reste);
                     } else {
                         e.dire(String::from("Sac plein : le document attend dans l'incinérateur (30 jours)"));
-                        e.b.corbeille.push(Jete { pile: reste, date: date() });
+                        e.b.corbeille.push(Jete::new(reste, date(), &e.h.nom));
                         e.b.corbeille_changee = true;
                     }
                 }
@@ -684,12 +693,12 @@ pub fn ouvrir_programmes(e: &mut Etat, p: Position) {
 /// Lance le programme `nom` sur l'écran `p`.
 pub fn lancer(e: &mut Etat, p: Position, nom: &str) {
     let chemin = format!("{PROGRAMMES}/{nom}");
+    // Les droits que son propriétaire a donnés à la machine.
+    let droits = crate::habitants::droits_programme(e, p);
     let Some(m) = e.b.machines.get_mut(&p) else { return };
     if let Some(pid) = m.pid.take() {
         (s().programme_arreter)(pid);
     }
-    let droits = services::appels::DROIT_LIRE | services::appels::DROIT_ECRIRE | services::appels::DROIT_DOCUMENTS
-        | services::appels::DROIT_RESEAU;
     let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), core::ptr::null(), 0, droits);
     m.chemin = chemin;
     m.numero = 0;

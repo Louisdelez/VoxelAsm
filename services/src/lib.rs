@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND7");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND8");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -51,6 +51,17 @@ pub struct Evenement {
     pub dy: i32,
     pub molette: i32,
     pub boutons: u32,
+}
+
+/// Un droit refusé à un programme (voir [`Services::refus`]) : le premier refus de chaque droit, par processus.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Refus {
+    pub pid: u64,
+    /// Le droit manquant (`appels::DROIT_…`).
+    pub droit: u32,
+    /// Le nom du programme (complété par des zéros).
+    pub nom: [u8; 16],
 }
 
 /// État du magasin du monde (voir [`Services::magasin_etat`]).
@@ -153,6 +164,9 @@ pub struct Services {
     pub magasin_instantane: extern "sysv64" fn(nom: *const u8, longueur: usize, garder: u32) -> i64,
     /// État du magasin ; faux s'il n'y en a pas.
     pub magasin_etat: extern "sysv64" fn(sortie: *mut EtatMagasin) -> bool,
+    /// Efface le passé du magasin (instantanés, anciennes versions : la place libre est mise à zéro) ; rend le
+    /// nombre de blocs effacés ou une réponse négative. Long (toute la partition est écrite).
+    pub magasin_effacer: extern "sysv64" fn() -> i64,
     /// Texte des options du démarrage (`\VOXELASM\OPTIONS.TXT`).
     pub options: *const u8,
     pub options_taille: usize,
@@ -207,6 +221,8 @@ pub struct Services {
     /// depuis une tâche à part, jamais depuis la boucle du jeu. Rend un nombre positif ou une erreur négative
     /// (codes de la caisse `appels`).
     pub reseau: extern "sysv64" fn(op: u32, args: *mut [u64; 4], tampon: *mut u8, longueur: usize) -> i64,
+    /// Le prochain droit refusé à un programme (pour le journal de sécurité) ; faux s'il n'y en a pas.
+    pub refus: extern "sysv64" fn(sortie: *mut Refus) -> bool,
 }
 
 /// Les opérations du service `reseau`. Les adresses IPv4 sont des nombres (a << 24 | b << 16 | c << 8 | d), les

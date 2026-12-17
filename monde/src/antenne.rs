@@ -268,6 +268,13 @@ pub fn nom() -> String {
     NOM.avec(|n| n.clone())
 }
 
+/// Un autre habitant joue : c'est son nom que les voisins voient (sauf nom fixé par l'option `nom=`).
+pub fn renommer(nom: &str) {
+    if !s().options().split_ascii_whitespace().any(|o| o.starts_with("nom=")) {
+        NOM.avec(|n| *n = String::from(nom));
+    }
+}
+
 /// Au démarrage du monde : le nom du joueur et la tâche des annonces.
 pub fn preparer(e: &mut Etat) {
     let nom = s()
@@ -275,6 +282,7 @@ pub fn preparer(e: &mut Etat) {
         .split_ascii_whitespace()
         .find_map(|o| o.strip_prefix("nom="))
         .map(String::from)
+        .or_else(|| e.h.actif.then(|| e.h.nom.clone()))
         .unwrap_or_else(|| alloc::format!("Voxelien-{:04X}", (s().aleatoire)() as u16));
     NOM.avec(|n| *n = nom);
     if !ANNONCES.swap(true, Ordering::AcqRel) {

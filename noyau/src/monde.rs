@@ -134,6 +134,7 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         magasin_cles: s_magasin_cles,
         magasin_instantane: s_magasin_instantane,
         magasin_etat: s_magasin_etat,
+        magasin_effacer: s_magasin_effacer,
         options: infos.options.as_ptr(),
         options_taille: (infos.options_taille as usize).min(infos.options.len()),
         date: s_date,
@@ -154,6 +155,7 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         code_installer: s_code_installer,
         code_retirer: s_code_retirer,
         reseau: s_reseau,
+        refus: s_refus,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -164,6 +166,31 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
 }
 
 // --- Services --------------------------------------------------------------------------------------------------
+
+/// Les droits refusés aux programmes, en attendant que le monde les prenne (les plus vieux s'en vont).
+static REFUS: crate::verrou::Verrou<alloc::collections::VecDeque<services::Refus>> = crate::verrou::Verrou::new(alloc::collections::VecDeque::new());
+
+/// Un programme s'est vu refuser un droit (le monde le note dans son journal de sécurité).
+pub fn noter_refus(pid: u64, nom: &str, droit: u32) {
+    let mut n = [0u8; 16];
+    let k = nom.len().min(16);
+    n[..k].copy_from_slice(&nom.as_bytes()[..k]);
+    let mut r = REFUS.prendre();
+    if r.len() >= 64 {
+        r.pop_front();
+    }
+    r.push_back(services::Refus { pid, droit, nom: n });
+}
+
+extern "sysv64" fn s_refus(sortie: *mut services::Refus) -> bool {
+    match REFUS.prendre().pop_front() {
+        Some(r) => {
+            unsafe { sortie.write(r) };
+            true
+        }
+        None => false,
+    }
+}
 
 fn texte<'a>(t: *const u8, n: usize) -> &'a str {
     let octets = unsafe { core::slice::from_raw_parts(t, n) };
@@ -287,6 +314,18 @@ extern "sysv64" fn s_magasin_ecrire(ops: *const u8, n: usize) -> i64 {
     match crate::magasin::ecrire_code(octets(ops, n)) {
         Ok(numero) => numero as i64,
         Err(e) => code(e),
+    }
+}
+
+extern "sysv64" fn s_magasin_effacer() -> i64 {
+    let debut = crate::horloge::ns();
+    match crate::magasin::avec(|m| m.effacer_passe(crate::magasin::date())) {
+        None => services::SANS_MAGASIN,
+        Some(Ok(n)) => {
+            journal!("Magasin : passe efface ({} blocs mis a zero, {} ms)\n", n, (crate::horloge::ns() - debut) / 1_000_000);
+            n as i64
+        }
+        Some(Err(e)) => code(e),
     }
 }
 

@@ -7,13 +7,13 @@
 #![no_std]
 
 /// Marque en tête de [`InfosDemarrage`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-E1");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-M1");
 
 /// Adresse virtuelle où le noyau est placé (les 2 derniers Gio de l'espace d'adressage).
 pub const NOYAU_VIRTUEL: u64 = 0xFFFF_FFFF_8000_0000;
 
 /// Taille maximale du texte des options (`\VOXELASM\OPTIONS.TXT`).
-pub const OPTIONS_MAX: usize = 256;
+pub const OPTIONS_MAX: usize = 1024;
 
 /// Format des pixels de l'écran.
 #[repr(u32)]

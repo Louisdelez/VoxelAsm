@@ -42,7 +42,7 @@ système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a 
 
 ### Le réseau
 
-Les machines ont le droit `DROIT_RESEAU`. Une connexion TCP se lit et s'écrit comme un fichier (`Tcp::lire`,
+Les machines qui en ont besoin (console, antenne, écran) ont le droit `DROIT_RESEAU` ; l'antenne a aussi celui des fichiers (mises à jour). Une connexion TCP se lit et s'écrit comme un fichier (`Tcp::lire`,
 `ecrire_tout` ; en C `read`, `write`), et se ferme quand on la lâche :
 
 ```rust
@@ -78,6 +78,15 @@ des toiles dans le coffre d'une visionneuse, c'est les lui donner. Un programme 
 
 Une écriture est faite en une transaction du magasin : une coupure de courant laisse l'ancien document ou le
 nouveau, jamais un mélange. Ce droit (`DROIT_DOCUMENTS`) n'est donné qu'aux programmes des machines.
+
+### Les droits d'une machine
+
+Le propriétaire d'une machine (celui qui l'a posée) règle ses droits en la visant (G) : fichiers (lire et
+écrire hors du monde, lancer des programmes), coffre (`DROIT_DOCUMENTS`), réseau (`DROIT_RESEAU`), son
+(`DROIT_SON` : jouer un son demande ce droit). Un appel sans le droit voulu rend `EDROIT` et s'inscrit au
+journal de sécurité ; un programme doit s'en passer sans tomber. Le coffre voisin n'est ouvert au programme que
+si tous ceux qui peuvent se servir de la machine peuvent l'ouvrir : une machine publique posée sur un coffre
+privé reçoit `EDROIT`.
 
 ### Le circuit
 

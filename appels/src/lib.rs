@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -101,7 +101,7 @@ pub const MONTRER: u64 = 34;
 pub const ENTREE: u64 = 35;
 /// `son(adresse, trames, delai_ms)` → trames prises : `trames` paires (gauche, droite) de `i16` à 48 kHz. Le
 /// son part de l'écran du programme, dans le monde (plus fort de près). Attend qu'il y ait de la place au plus
-/// `delai_ms` (`u64::MAX` : sans limite) ; [`EVIDE`] si rien n'a pu être pris.
+/// `delai_ms` (`u64::MAX` : sans limite) ; [`EVIDE`] si rien n'a pu être pris. Droit [`DROIT_SON`].
 pub const SON: u64 = 36;
 /// Fréquence du son des programmes, et ce qu'il peut attendre d'être joué (une demi-seconde).
 pub const SON_FREQUENCE: u32 = 48_000;
@@ -323,7 +323,9 @@ pub const DROIT_SIGNAUX: u32 = 8;
 pub const DROIT_DOCUMENTS: u32 = 16;
 /// Se servir du réseau (appels [`RESEAU_ETAT`] à [`ECHO`]).
 pub const DROIT_RESEAU: u32 = 32;
-pub const DROITS_TOUS: u32 = 0x3F;
+/// Jouer du son (appel [`SON`]).
+pub const DROIT_SON: u32 = 64;
+pub const DROITS_TOUS: u32 = 0x7F;
 
 // --- Signaux ----------------------------------------------------------------------------------------------------
 

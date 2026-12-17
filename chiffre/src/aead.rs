@@ -2,7 +2,8 @@
 //!
 //! AES est écrit simplement (table de substitution) : il n'est pas à temps constant face à un espion qui
 //! partagerait le cache du processeur, ce qui n'arrive pas dans ce système (pas de code étranger sur le cœur
-//! pendant un chiffrement du monde).
+//! pendant un chiffrement du monde). Là où le code est compilé avec SSE2 (le moteur du monde, les tests sur le
+//! Mac), AES-GCM passe par les instructions du processeur (AES-NI et PCLMULQDQ, à temps constant) quand il les a.
 
 use alloc::vec::Vec;
 
@@ -84,6 +85,17 @@ impl Aes {
     }
 
     pub fn chiffrer(&self, b: &mut [u8; 16]) {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if materiel::present() {
+            // SAFETY: le processeur a AES-NI (vu par cpuid).
+            unsafe { materiel::bloc(&self.cles, self.tours, b) };
+            return;
+        }
+        self.chiffrer_logiciel(b);
+    }
+
+    /// Le chiffrement écrit à la main (aussi là où le processeur a AES-NI : pour le comparer).
+    pub fn chiffrer_logiciel(&self, b: &mut [u8; 16]) {
         for i in 0..16 {
             b[i] ^= self.cles[0][i];
         }
@@ -139,6 +151,15 @@ impl AesGcm {
     }
 
     fn ghash(&self, aad: &[u8], c: &[u8]) -> u128 {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if materiel::present() {
+            // SAFETY: le processeur a PCLMULQDQ (vu par cpuid).
+            return unsafe { materiel::ghash(self.h, aad, c) };
+        }
+        self.ghash_logiciel(aad, c)
+    }
+
+    fn ghash_logiciel(&self, aad: &[u8], c: &[u8]) -> u128 {
         let mut y = 0u128;
         for d in [aad, c] {
             for m in d.chunks(16) {
@@ -152,6 +173,12 @@ impl AesGcm {
     }
 
     fn ctr(&self, nonce: &[u8; 12], debut: u32, d: &mut [u8]) {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if materiel::present() {
+            // SAFETY: le processeur a AES-NI (vu par cpuid).
+            unsafe { materiel::ctr(&self.aes.cles, self.aes.tours, nonce, debut, d) };
+            return;
+        }
         let mut compteur = debut;
         for m in d.chunks_mut(16) {
             let mut b = [0u8; 16];
@@ -193,6 +220,181 @@ impl Aead for AesGcm {
         self.ctr(nonce, 2, d);
         true
     }
+}
+
+/// AES-GCM par les instructions du processeur.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+pub mod materiel {
+    use core::arch::x86_64::*;
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    /// 0 : pas encore regardé ; 1 : absent ; 2 : présent ; 3 : écarté (`forcer_logiciel`).
+    static ETAT: AtomicU8 = AtomicU8::new(0);
+
+    /// Le processeur a AES-NI et PCLMULQDQ.
+    pub fn present() -> bool {
+        match ETAT.load(Ordering::Relaxed) {
+            0 => {
+                let c = __cpuid(1).ecx;
+                let oui = c & (1 << 25) != 0 && c & (1 << 1) != 0;
+                ETAT.store(if oui { 2 } else { 1 }, Ordering::Relaxed);
+                oui
+            }
+            e => e == 2,
+        }
+    }
+
+    /// Pour les essais : ne plus se servir des instructions (ou s'en resservir).
+    pub fn forcer_logiciel(oui: bool) {
+        ETAT.store(if oui { 3 } else { 0 }, Ordering::Relaxed);
+    }
+
+    #[inline(always)]
+    unsafe fn charger(b: &[u8; 16]) -> __m128i {
+        unsafe { _mm_loadu_si128(b.as_ptr().cast()) }
+    }
+
+    #[target_feature(enable = "aes")]
+    pub unsafe fn bloc(cles: &[[u8; 16]; 15], tours: usize, b: &mut [u8; 16]) {
+        unsafe {
+            let mut x = _mm_xor_si128(charger(b), charger(&cles[0]));
+            for c in &cles[1..tours] {
+                x = _mm_aesenc_si128(x, charger(c));
+            }
+            x = _mm_aesenclast_si128(x, charger(&cles[tours]));
+            _mm_storeu_si128(b.as_mut_ptr().cast(), x);
+        }
+    }
+
+    /// Le compteur de GCM (nonce, compteur de 32 bits gros-boutiste), quatre blocs à la fois.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn ctr(cles: &[[u8; 16]; 15], tours: usize, nonce: &[u8; 12], debut: u32, d: &mut [u8]) {
+        unsafe {
+            let k: [__m128i; 15] = core::array::from_fn(|i| charger(&cles[i]));
+            let mut compteur = debut;
+            let mut morceaux = d.chunks_exact_mut(64);
+            let bloc_de = |n: u32| {
+                let mut b = [0u8; 16];
+                b[..12].copy_from_slice(nonce);
+                b[12..].copy_from_slice(&n.to_be_bytes());
+                charger(&b)
+            };
+            for m in &mut morceaux {
+                let mut x = [0; 4].map(|_| {
+                    let b = _mm_xor_si128(bloc_de(compteur), k[0]);
+                    compteur = compteur.wrapping_add(1);
+                    b
+                });
+                for c in &k[1..tours] {
+                    for v in &mut x {
+                        *v = _mm_aesenc_si128(*v, *c);
+                    }
+                }
+                for (i, v) in x.iter().enumerate() {
+                    let f = _mm_aesenclast_si128(*v, k[tours]);
+                    let p = m[16 * i..].as_mut_ptr().cast::<__m128i>();
+                    _mm_storeu_si128(p, _mm_xor_si128(_mm_loadu_si128(p), f));
+                }
+            }
+            for m in morceaux.into_remainder().chunks_mut(16) {
+                let mut x = _mm_xor_si128(bloc_de(compteur), k[0]);
+                compteur = compteur.wrapping_add(1);
+                for c in &k[1..tours] {
+                    x = _mm_aesenc_si128(x, *c);
+                }
+                let mut f = [0u8; 16];
+                _mm_storeu_si128(f.as_mut_ptr().cast(), _mm_aesenclast_si128(x, k[tours]));
+                for (o, b) in m.iter_mut().zip(f) {
+                    *o ^= b;
+                }
+            }
+        }
+    }
+
+    /// Multiplication de GHASH sur des blocs aux octets retournés (les `u128` gros-boutistes du code écrit à
+    /// la main) : produit sans retenue puis réduction (Gueron et Kounavis, « Intel Carry-Less Multiplication
+    /// Instruction and its Usage for Computing the GCM Mode », algorithme 5).
+    #[target_feature(enable = "pclmulqdq,sse2")]
+    unsafe fn mul(a: __m128i, b: __m128i) -> __m128i {
+        let mut t3 = _mm_clmulepi64_si128(a, b, 0x00);
+        let mut t4 = _mm_clmulepi64_si128(a, b, 0x10);
+        let mut t5 = _mm_clmulepi64_si128(a, b, 0x01);
+        let mut t6 = _mm_clmulepi64_si128(a, b, 0x11);
+        t4 = _mm_xor_si128(t4, t5);
+        t5 = _mm_slli_si128(t4, 8);
+        t4 = _mm_srli_si128(t4, 8);
+        t3 = _mm_xor_si128(t3, t5);
+        t6 = _mm_xor_si128(t6, t4);
+        // Décalage d'un bit vers la gauche du produit de 256 bits (bits retournés).
+        let mut t7 = _mm_srli_epi32(t3, 31);
+        let mut t8 = _mm_srli_epi32(t6, 31);
+        t3 = _mm_slli_epi32(t3, 1);
+        t6 = _mm_slli_epi32(t6, 1);
+        let t9 = _mm_srli_si128(t7, 12);
+        t8 = _mm_slli_si128(t8, 4);
+        t7 = _mm_slli_si128(t7, 4);
+        t3 = _mm_or_si128(t3, t7);
+        t6 = _mm_or_si128(t6, t8);
+        t6 = _mm_or_si128(t6, t9);
+        // Réduction modulo x^128 + x^7 + x^2 + x + 1.
+        t7 = _mm_slli_epi32(t3, 31);
+        t8 = _mm_slli_epi32(t3, 30);
+        let t9 = _mm_slli_epi32(t3, 25);
+        t7 = _mm_xor_si128(t7, t8);
+        t7 = _mm_xor_si128(t7, t9);
+        t8 = _mm_srli_si128(t7, 4);
+        t7 = _mm_slli_si128(t7, 12);
+        t3 = _mm_xor_si128(t3, t7);
+        let mut t2 = _mm_srli_epi32(t3, 1);
+        t4 = _mm_srli_epi32(t3, 2);
+        t5 = _mm_srli_epi32(t3, 7);
+        t2 = _mm_xor_si128(t2, t4);
+        t2 = _mm_xor_si128(t2, t5);
+        t2 = _mm_xor_si128(t2, t8);
+        t3 = _mm_xor_si128(t3, t2);
+        _mm_xor_si128(t6, t3)
+    }
+
+    fn vers(x: u128) -> __m128i {
+        // SAFETY: lecture de 16 octets d'un u128 (petit-boutiste en mémoire, comme le registre).
+        unsafe { _mm_loadu_si128((&raw const x).cast()) }
+    }
+
+    fn depuis(x: __m128i) -> u128 {
+        let mut r = 0u128;
+        // SAFETY: écriture de 16 octets dans un u128.
+        unsafe { _mm_storeu_si128((&raw mut r).cast(), x) };
+        r
+    }
+
+    /// Une multiplication seule (pour la comparer au code écrit à la main).
+    pub fn produit(a: u128, b: u128) -> u128 {
+        // SAFETY: appelé seulement si `present()`.
+        assert!(present());
+        unsafe { depuis(mul(vers(a), vers(b))) }
+    }
+
+    #[target_feature(enable = "pclmulqdq,sse2")]
+    pub unsafe fn ghash(h: u128, aad: &[u8], c: &[u8]) -> u128 {
+        unsafe {
+            let hh = vers(h);
+            let mut y = _mm_setzero_si128();
+            for d in [aad, c] {
+                for m in d.chunks(16) {
+                    let mut b = [0u8; 16];
+                    b[..m.len()].copy_from_slice(m);
+                    y = mul(_mm_xor_si128(y, vers(u128::from_be_bytes(b))), hh);
+                }
+            }
+            let longueurs = ((aad.len() as u128 * 8) << 64) | (c.len() as u128 * 8);
+            depuis(mul(_mm_xor_si128(y, vers(longueurs)), hh))
+        }
+    }
+}
+
+/// Une multiplication de GHASH écrite à la main (pour les essais).
+pub fn gf_mul_logiciel(x: u128, y: u128) -> u128 {
+    gf_mul(x, y)
 }
 
 // --- ChaCha20-Poly1305 --------------------------------------------------------------------------------------

@@ -270,30 +270,61 @@ pub fn enfants(p: Position, etiquettes: &BTreeMap<Position, Etiquette>) -> Vec<P
 
 // --- Corbeille (incinérateurs) ----------------------------------------------------------------------------------
 
-/// Un document jeté : brûlé [`GARDE`] secondes après `date`.
+/// Un document jeté : brûlé [`GARDE`] secondes après `date`. `qui` : l'habitant qui l'a jeté (lui seul le
+/// voit et le reprend ; vide pour ce qui a été jeté avant les habitants).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Jete {
     pub pile: Pile,
     pub date: i64,
+    pub qui: [u8; 16],
 }
 
+impl Jete {
+    pub fn new(pile: Pile, date: i64, qui: &str) -> Jete {
+        let mut q = [0u8; 16];
+        let n = qui.len().min(16);
+        q[..n].copy_from_slice(&qui.as_bytes()[..n]);
+        Jete { pile, date, qui: q }
+    }
+
+    pub fn qui(&self) -> &str {
+        let n = self.qui.iter().position(|&c| c == 0).unwrap_or(16);
+        core::str::from_utf8(&self.qui[..n]).unwrap_or("")
+    }
+
+    /// `nom` le voit dans l'incinérateur.
+    pub fn a(&self, nom: &str) -> bool {
+        self.qui[0] == 0 || self.qui() == nom
+    }
+}
+
+/// Marque du format de la corbeille avec les habitants (l'ancien : 14 octets par document, une longueur paire).
+const CORBEILLE_V2: u8 = 0xC2;
+
 pub fn coder_corbeille(c: &[Jete]) -> Vec<u8> {
-    let mut d = Vec::with_capacity(c.len() * 14);
+    let mut d = Vec::with_capacity(1 + c.len() * 30);
+    d.push(CORBEILLE_V2);
     for j in c {
         d.extend_from_slice(&j.pile.objet.to_le_bytes());
         d.extend_from_slice(&j.pile.doc.to_le_bytes());
         d.extend_from_slice(&j.date.to_le_bytes());
+        d.extend_from_slice(&j.qui);
     }
     d
 }
 
 pub fn decoder_corbeille(d: &[u8]) -> Vec<Jete> {
-    d.chunks_exact(14)
+    let (taille, d) = match d.first() {
+        Some(&CORBEILLE_V2) if d.len() % 30 == 1 => (30, &d[1..]),
+        _ => (14, d),
+    };
+    d.chunks_exact(taille)
         .filter_map(|c| {
             let objet = u16::from_le_bytes([c[0], c[1]]);
             let doc = u32::from_le_bytes(c[2..6].try_into().unwrap());
             let date = i64::from_le_bytes(c[6..14].try_into().unwrap());
-            (objets::document(objet) && doc != 0).then_some(Jete { pile: Pile::document(objet, doc), date })
+            let qui = if taille == 30 { c[14..30].try_into().unwrap() } else { [0; 16] };
+            (objets::document(objet) && doc != 0).then_some(Jete { pile: Pile::document(objet, doc), date, qui })
         })
         .collect()
 }
@@ -366,10 +397,14 @@ mod tests {
     #[test]
     fn incinerateur() {
         let mut c = alloc::vec![
-            Jete { pile: Pile::document(objets::CARNET, 3), date: 1000 },
-            Jete { pile: Pile::document(objets::TOILE, 4), date: 1000 + GARDE },
+            Jete::new(Pile::document(objets::CARNET, 3), 1000, "ada"),
+            Jete::new(Pile::document(objets::TOILE, 4), 1000 + GARDE, ""),
         ];
         assert_eq!(decoder_corbeille(&coder_corbeille(&c)), c);
+        assert!(c[0].a("ada") && !c[0].a("bob") && c[1].a("bob"));
+        // L'ancien format (sans habitant) se relit.
+        let ancien: alloc::vec::Vec<u8> = [&objets::CARNET.to_le_bytes()[..], &7u32.to_le_bytes(), &55i64.to_le_bytes()].concat();
+        assert_eq!(decoder_corbeille(&ancien), alloc::vec![Jete::new(Pile::document(objets::CARNET, 7), 55, "")]);
         assert_eq!(jours_restants(&c[0], 1000), 30);
         assert_eq!(jours_restants(&c[0], 1000 + GARDE - 10), 1);
         assert!(bruler(&mut c, 1000 + GARDE - 1).is_empty());

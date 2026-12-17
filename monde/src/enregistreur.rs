@@ -5,7 +5,6 @@
 //! écrit encore la précédente, elle garde ses changements pour la fois suivante.
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
@@ -32,6 +31,9 @@ static ERREURS: AtomicU32 = AtomicU32::new(0);
 /// Ce que le magasin rend de la partie précédente.
 pub struct Reprise {
     pub graine: u32,
+    /// L'heure du monde.
+    pub temps: Option<f32>,
+    /// La place de l'habitant qui joue.
     pub partie: Option<Partie>,
     pub joueur: Option<EtatJoueur>,
     pub colonnes: Vec<((i32, i32), Vec<(u16, u8)>)>,
@@ -39,43 +41,8 @@ pub struct Reprise {
     pub bureau: RepriseBureau,
 }
 
-/// Lit une valeur ; `Err` sans magasin.
-fn lire(cle: &[u8]) -> Result<Option<Vec<u8>>, i64> {
-    let mut t = vec![0u8; 4096];
-    loop {
-        let n = (s().magasin_lire)(cle.as_ptr(), cle.len(), t.as_mut_ptr(), t.len());
-        if n == services::ABSENT {
-            return Ok(None);
-        }
-        if n < 0 {
-            return Err(n);
-        }
-        if n as usize <= t.len() {
-            t.truncate(n as usize);
-            return Ok(Some(t));
-        }
-        t.resize(n as usize, 0);
-    }
-}
-
-fn cles(prefixe: &[u8]) -> Result<Vec<u8>, i64> {
-    let mut t = vec![0u8; 4096];
-    loop {
-        let n = (s().magasin_cles)(prefixe.as_ptr(), prefixe.len(), t.as_mut_ptr(), t.len());
-        if n < 0 {
-            return Err(n);
-        }
-        if n as usize <= t.len() {
-            t.truncate(n as usize);
-            return Ok(t);
-        }
-        t.resize(n as usize, 0);
-    }
-}
-
-fn ecrire(t: &[u8]) -> i64 {
-    (s().magasin_ecrire)(t.as_ptr(), t.len())
-}
+// Tout passe par le magasin chiffré.
+use crate::surete::{cles, ecrire, lire};
 
 fn noter_etat() {
     let mut e = EtatMagasin::default();
@@ -86,8 +53,9 @@ fn noter_etat() {
     }
 }
 
-/// Reprend la partie enregistrée, ou en commence une (et l'enregistre aussitôt). `None` : pas de magasin.
-pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
+/// Reprend la partie enregistrée (la place et le sac de l'habitant `habitant`), ou en commence une (et
+/// l'enregistre aussitôt). `None` : pas de magasin.
+pub fn reprendre(habitant: Option<&str>, nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
     let debut = ns();
     let graine = match lire(sauvegarde::CLE_GRAINE) {
         Err(services::SANS_MAGASIN) => {
@@ -109,9 +77,24 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
         let r = ecrire(&t.octets);
         noter_etat();
         journal!("Monde : nouvelle partie, enregistree dans le magasin (transaction {})\n", r);
-        return Some(Reprise { graine, partie: Some(partie), joueur: None, colonnes: Vec::new(), coffres: Vec::new(), bureau: RepriseBureau::default() });
+        return Some(Reprise {
+            graine,
+            temps: Some(partie.temps),
+            partie: Some(partie),
+            joueur: None,
+            colonnes: Vec::new(),
+            coffres: Vec::new(),
+            bureau: RepriseBureau::default(),
+        });
     };
-    let partie = lire(sauvegarde::CLE_PARTIE).ok().flatten().as_deref().and_then(Partie::decoder);
+    let partie_monde = lire(sauvegarde::CLE_PARTIE).ok().flatten().as_deref().and_then(Partie::decoder);
+    // Un monde d'avant les habitants : son joueur est celui du premier qui entre.
+    let premier = habitant.is_none() || cles(monde::comptes::PREFIXE_HABITANTS.as_bytes()).is_ok_and(|l| l.is_empty());
+    let cle = |quoi: &str, ancienne: &[u8]| match habitant {
+        Some(n) if !premier => monde::comptes::cle_habitant(n, quoi).into_bytes(),
+        _ => ancienne.to_vec(),
+    };
+    let partie = lire(&cle("partie", sauvegarde::CLE_PARTIE)).ok().flatten().as_deref().and_then(Partie::decoder);
     let mut colonnes = Vec::new();
     let liste = cles(sauvegarde::PREFIXE_COLONNES).unwrap_or_default();
     let mut blocs = 0;
@@ -122,7 +105,7 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
             colonnes.push((c, m));
         }
     }
-    let joueur = lire(sauvegarde::CLE_JOUEUR).ok().flatten().as_deref().and_then(EtatJoueur::decoder);
+    let joueur = lire(&cle("joueur", sauvegarde::CLE_JOUEUR)).ok().flatten().as_deref().and_then(EtatJoueur::decoder);
     let mut coffres = Vec::new();
     let liste = cles(sauvegarde::PREFIXE_COFFRES).unwrap_or_default();
     for cle in sauvegarde::lire_cles(&liste) {
@@ -147,7 +130,7 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
         instantane,
         (ns() - debut) / 1_000_000
     );
-    Some(Reprise { graine, partie, joueur, colonnes, coffres, bureau })
+    Some(Reprise { graine, temps: partie_monde.map(|p| p.temps), partie, joueur, colonnes, coffres, bureau })
 }
 
 /// Le bureau : fiches des documents (et texte des petits carnets), étiquettes des coffres, incinérateurs,

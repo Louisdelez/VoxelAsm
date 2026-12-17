@@ -12,6 +12,7 @@ pub mod blocs;
 pub mod bruit;
 pub mod carte;
 pub mod circuits;
+pub mod comptes;
 pub mod ciel;
 pub mod creatures;
 pub mod documents;

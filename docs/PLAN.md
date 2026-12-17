@@ -461,9 +461,34 @@ dans QEMU, et un essai sur au moins une vraie machine.
   fausse, téléchargement ; deux machines reliées : lettre, mauvais code, document, visite, retour).
   Vraie machine : à faire.
 
-#### Phase M — Utilisateurs et sécurité ⬜
+#### Phase M — Utilisateurs et sécurité ✅
 - Comptes, mots de passe, chiffrement du magasin du monde (AES-NI), coffres privés, partagés ou publics.
 - Droits des programmes (accès aux coffres, au réseau, au son), journal de sécurité.
+
+Fait :
+- Les **habitants** : avant le monde, un écran d'accueil demande un nom et un mot de passe. Le premier habitant
+  d'un monde en est le **gardien** : lui seul accueille les suivants (H en pause : habitants, mot de passe,
+  journal, changer d'habitant). Chacun a sa place, son sac et sa vie (`habitants/NOM/…`) ; l'heure du monde est
+  commune. Après trois essais manqués, l'attente double à chaque essai (2 s, 4 s… 60 s au plus) ; les essais
+  manqués sont montrés à l'entrée suivante.
+- **Le magasin chiffré** : une clé du monde tirée au hasard, gardée pour chaque habitant chiffrée (AES-256-GCM)
+  par une clé tirée de son mot de passe (PBKDF2-HMAC-SHA256, 150 000 tours, sel de 16 octets). Toute valeur est
+  scellée (AES-256-GCM, la clé du magasin en données associées : une valeur ne peut pas changer de place) ; seuls
+  les comptes et les essais manqués restent en clair. AES-NI et PCLMULQDQ (GHASH) dans le moteur, vérifiés contre
+  le calcul logiciel. Un monde d'avant les habitants est chiffré à l'arrivée du premier, puis son passé est
+  effacé du disque : instantanés oubliés, vivant recopié, place libre mise à zéro (`magasin_effacer`).
+- **Coffres et machines** ont un propriétaire (celui qui les pose) et un accès : privé, partagé (invités nommés)
+  ou public (G en visant : réglages). Les autres habitants ne peuvent ni les ouvrir ni les casser ; l'index et
+  l'incinérateur ne montrent à chacun que ce qui lui est ouvert.
+- **Droits des programmes** : chaque machine a ses droits (fichiers, coffre, réseau, son ; par défaut selon la
+  machine), que son propriétaire règle ; le son demande `DROIT_SON` (nouveau). Le programme d'une machine n'ouvre
+  le coffre voisin que si tous ceux qui se servent de la machine peuvent l'ouvrir (une machine publique sur un
+  coffre privé n'y lit rien). Le noyau signale chaque droit refusé au moteur.
+- **Journal de sécurité** (chiffré, 400 événements) : entrées, essais manqués, accès changés, refus (habitants
+  et programmes). Le gardien voit tout ; chacun voit ce qui le concerne.
+- `make qemu-test` : 313/313 (32 vérifications nouvelles) : écran d'accueil au clavier (premier habitant, mauvais mot de passe, bon), essai des comptes
+  (deux habitants, accès, droits, refus), rien de lisible dans le magasin, monde ancien chiffré et passé effacé.
+  Vraie machine : à faire.
 
 #### Phase N — Installation et mises à jour ⬜
 - Installation depuis la clé, dans le monde : disque entier ou à côté d'un autre système ; entrée UEFI.

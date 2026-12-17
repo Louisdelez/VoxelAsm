@@ -38,16 +38,39 @@ volume() {
     hdiutil create -quiet -srcfolder "$5" -volname "$2" -fs "MS-DOS FAT32" -layout "$3" -size "$4" -format UDTO "$OUT/$1"
     mv "$OUT/$1.cdr" "$OUT/$1.img"
 }
-# image NOM [OPTIONS] : clé de démarrage avec le système de build/esp, et ce texte dans \VOXELASM\OPTIONS.TXT
+# image NOM [OPTIONS] [manuel] : clé de démarrage avec le système de build/esp, et ce texte dans
+# \VOXELASM\OPTIONS.TXT. Sauf « manuel », un habitant d'essai entre sans clavier (option test-compte=). Avec
+# GARDER=1, le magasin d'une image déjà là est gardé (seules les options et le système changent).
 image() {
     rm -rf "$OUT/esp"
     cp -R build/esp "$OUT/esp"
     find "$OUT/esp" -name .DS_Store -delete
     rm -f "$OUT/esp/VOXELASM/OPTIONS.TXT"
-    [ -n "${2:-}" ] && printf '%s\n' "$2" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
+    opt=${2:-}
+    [ "${3:-}" != manuel ] && [ "${opt#*test-compte=}" = "$opt" ] && opt="$opt test-compte=essai:mot-de-passe-essai"
+    [ -n "$opt" ] && printf '%s\n' "$opt" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
     hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 64m -format UDTO "$OUT/fat"
-    /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32
+    /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32 ${GARDER:+garder}
     rm -rf "$OUT/esp" "$OUT/fat.cdr"
+}
+# clair IMAGE MOT… : combien de fois chaque mot est en clair dans la partition du magasin de l'image
+clair() {
+    /usr/bin/python3 -I - "$@" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+for i in range(4):
+    e = d[446 + 16 * i:462 + 16 * i]
+    if e[4] == 0x7F:
+        a, n = struct.unpack_from('<II', e, 8)
+        m = d[a * 512:(a + n) * 512]
+        for mot in sys.argv[2:]:
+            print('En clair dans le magasin : %s %d fois' % (mot, m.count(mot.encode())))
+PY
+}
+# taper TEXTE : des touches sur un clavier AZERTY (lettres, sans accent ; a, q, z, w, m changent de place)
+taper() {
+    echo "$1" | /usr/bin/python3 -I -c 'import sys; print("\n".join("sendkey " + {"a": "q", "q": "a", "z": "w", "w": "z", "m": "semicolon"}.get(c, c) for c in sys.stdin.read().strip()))' |
+        while read -r c; do monitor "$c"; sleep 0.1; done
 }
 
 monitor() { printf '%s\n' "$1" | nc -U -w 2 "$SOCK" > /dev/null 2>&1 || true; }
@@ -409,6 +432,50 @@ monitor "quit"; SOCK=$SOCK_HOTE
 monitor "quit"; sleep 1; arreter
 fin_serveurs
 
+# 11. Habitants. L'écran d'accueil au clavier : le premier habitant (le gardien), puis au démarrage suivant un
+# mauvais mot de passe (refusé et noté) et le bon. L'essai des comptes : un habitant accueilli, un coffre privé
+# sous une visionneuse rendue publique (son programme n'ouvre plus le coffre), le son retiré à un écran, bob qui
+# ne peut ni ouvrir ni casser le coffre d'ada. Rien de lisible dans le magasin ; un monde d'avant les habitants
+# est chiffré à l'arrivée du premier, et son passé effacé du disque.
+image accueil "" manuel
+image comptes "test-compte=ada:lune-claire-42 test-comptes"
+image ancien "test-ancien-monde" manuel
+PERSISTANT=1 lancer accueil1 accueil q35 256
+attendre "$OUT/accueil1.log" "Accueil : 0 habitant"
+sleep 1
+capture accueil
+taper ada; monitor "sendkey tab"; taper soleillune; monitor "sendkey tab"; taper soleillune; monitor "sendkey ret"
+attendre "$OUT/accueil1.log" "Monde : [0-9]+ images/s"
+sleep 2
+arreter
+PERSISTANT=1 lancer accueil2 accueil q35 256
+attendre "$OUT/accueil2.log" "Accueil : 1 habitant"
+sleep 1
+taper ada; monitor "sendkey tab"; taper lunenoire; monitor "sendkey ret"
+attendre "$OUT/accueil2.log" "Securite : ada : connexion refusee"
+sleep 1
+capture accueil-refus
+taper soleillune; monitor "sendkey ret"
+attendre "$OUT/accueil2.log" "Monde : [0-9]+ images/s"
+arreter
+clair "$OUT/accueil.img" comptes/ada habitants/ada "premier habitant accueilli" >> "$OUT/accueil2.log"
+PERSISTANT=1 lancer comptes comptes q35 512 -audiodev none,id=son -device ich9-intel-hda -device hda-output,audiodev=son
+attendre "$OUT/comptes.log" "Comptes : essai fini"
+sleep 2
+capture journal-securite
+arreter
+clair "$OUT/comptes.img" COFFRE-SECRET-ADA comptes/ada "habitant accueilli" lune-claire >> "$OUT/comptes.log"
+PERSISTANT=1 lancer ancien1 ancien q35 256
+attendre "$OUT/ancien1.log" "Monde : [0-9]+ images/s"
+sleep 2
+arreter
+clair "$OUT/ancien.img" MARQUE-EN-CLAIR >> "$OUT/ancien1.log"
+GARDER=1 image ancien "test-compte=ada:lune-claire-42"
+PERSISTANT=1 lancer ancien2 ancien q35 256
+attendre "$OUT/ancien2.log" "Surete : marque d'essai relue"
+arreter
+clair "$OUT/ancien.img" MARQUE-EN-CLAIR >> "$OUT/ancien2.log"
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -471,7 +538,7 @@ verifier demarrage-pc "Souris : 7 4 0 0" "pc : mouvement de la souris PS/2"
 verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
 # Programmes (phase D), au démarrage q35 et avec 6 Gio.
 P=demarrage
-verifier $P "Processus [0-9]+ : fils lanc.+, droits 0x3f, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
+verifier $P "Processus [0-9]+ : fils lanc.+, droits 0x7f, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
 verifier $P "\\[fils\\] 4 fils : 148933 nombres premiers sous 2000000" "programmes : 4 fils d'exécution sur les cœurs, résultat juste"
 verifier $P "plante : exception 14 \\(d.+faut de page\\) .* adresse 0xffffffff80000000" "programmes : lecture du noyau refusée (défaut de page)"
 verifier $P "plante : exception 13 \\(protection g.+n.+rale\\)" "programmes : instruction privilégiée refusée"
@@ -623,7 +690,36 @@ verifier hote "Antenne : visiteur dit bonjour de la visite" "visite : parole du 
 verifier visiteur "Antenne : essai, 1 joueurs vus" "visite : l'hôte vu par le visiteur"
 verifier hote "Antenne : visiteur part" "visite : départ vu par l'hôte"
 verifier visiteur "Antenne : essai fini, de retour chez soi" "visite : retour chez soi, son monde retrouvé"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur panne panique ecriture pile; do
+verifier accueil1 "Accueil : 0 habitant\(s\), premier habitant a accueillir" "habitants : écran d'accueil d'un monde neuf"
+verifier accueil1 "Securite : ada : premier habitant accueilli \(gardien\)" "habitants : premier habitant (gardien) accueilli au clavier"
+verifier accueil1 "Habitants : ada entre \(gardien\), 1 habitant\(s\), .* magasin chiffre" "habitants : session ouverte, magasin chiffré"
+verifier accueil2 "Securite : ada : connexion refusee \(mot de passe faux\)" "habitants : mauvais mot de passe refusé et noté"
+verifier accueil2 "Accueil : mot de passe verifie en [0-9]+ ms" "habitants : bon mot de passe (PBKDF2, clé du monde ouverte)"
+verifier accueil2 "Accueil : 1 tentative\(s\) manquee\(s\) depuis la derniere entree" "habitants : tentative manquée montrée à l'entrée suivante"
+verifier accueil2 "Monde : partie reprise" "habitants : monde chiffré relu après redémarrage"
+verifier accueil2 "En clair dans le magasin : habitants/ada [1-9]" "magasin : les noms des clés restent lisibles (contrôle de la recherche)"
+verifier accueil2 "En clair dans le magasin : premier habitant accueilli 0 fois" "magasin : journal de sécurité chiffré"
+verifier comptes "Securite : ada : habitant accueilli : bob" "habitants : le gardien accueille un habitant"
+verifier comptes "Securite : ada : visionneuse .* : acces prive \(ada\) -> public" "accès : machine rendue publique par son propriétaire"
+verifier comptes "Securite : ada : programme visionneuse \(machine .*\) : coffre .* \(prive \(ada\)\) refuse" "accès : programme d'une machine publique privé du coffre privé"
+verifier comptes "Securite : ada : ecran .* : droits fichiers, coffre, reseau, son -> fichiers, coffre, reseau" "droits : son retiré à un écran par son propriétaire"
+verifier comptes "Processus [0-9]+ : ardoise lanc.+, droits 0x33," "droits : programme relancé sans DROIT_SON"
+verifier comptes "\[ardoise\] son refuse : droit manquant" "droits : son refusé au programme (EDROIT)"
+verifier comptes "Securite : ada : programme ardoise \(machine .*\) : le son refuse" "droits : refus du noyau noté au journal de sécurité"
+verifier comptes "Securite : bob : entree" "habitants : changement d'habitant"
+verifier comptes "Habitants : bob reprend sa place" "habitants : chacun sa place et son sac"
+verifier comptes "Securite : bob : coffre .* \(prive \(ada\)\) : ouverture refusee" "accès : coffre privé fermé à un autre habitant"
+verifier comptes "Securite : bob : coffre .* \(prive \(ada\)\) : casse refusee" "accès : coffre privé incassable par un autre habitant"
+verifier comptes "Comptes : ada revient \(entree\)" "habitants : le gardien revient (après un mot de passe faux)"
+verifier comptes "Comptes : essai fini, [0-9]+ evenements au journal dont [5-9] refus, 2 habitants" "journal de sécurité : refus notés"
+verifier comptes "En clair dans le magasin : COFFRE-SECRET-ADA 0 fois" "magasin : nom du coffre chiffré"
+verifier comptes "En clair dans le magasin : habitant accueilli 0 fois" "magasin : journal de sécurité chiffré"
+verifier comptes "En clair dans le magasin : lune-claire 0 fois" "magasin : mot de passe nulle part"
+verifier ancien1 "En clair dans le magasin : MARQUE-EN-CLAIR [1-9]" "migration : monde d'avant les habitants en clair"
+verifier ancien2 "Securite : ada : monde chiffre : [1-9][0-9]* valeurs scellees, [1-9][0-9]* blocs du passe effaces" "migration : monde chiffré à l'arrivée du premier habitant"
+verifier ancien2 "Surete : marque d'essai relue apres chiffrement : marque-en-clair-1234" "migration : valeurs relues après chiffrement"
+verifier ancien2 "En clair dans le magasin : MARQUE-EN-CLAIR 0 fois" "migration : plus rien en clair sur le disque (passé effacé)"
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"
