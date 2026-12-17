@@ -1,0 +1,10 @@
+[package]
+name = "installation"
+description = "Installation du système sur un disque : table GPT, volume FAT32, entrée de démarrage UEFI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Vérifié sur le Mac : `make installation-test`.
+[lib]
+bench = false

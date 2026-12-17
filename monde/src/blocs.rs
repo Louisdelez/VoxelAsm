@@ -303,7 +303,7 @@ pub fn machine(b: u8) -> bool {
     (ECRAN..=PROJECTEUR).contains(&b) || b == ANTENNE
 }
 
-/// Le programme d'une machine (`\VOXELASM\PROGRAMMES\…`), s'il est fixé par le bloc.
+/// Le programme d'une machine (`/SYSTEME/PROGRAMMES/…`), s'il est fixé par le bloc.
 pub fn programme(b: u8) -> Option<&'static str> {
     Some(match b {
         CONSOLE => "CONSOLE.ELF",

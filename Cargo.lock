@@ -22,6 +22,10 @@ name = "demarrage"
 version = "0.1.0"
 
 [[package]]
+name = "installation"
+version = "0.1.0"
+
+[[package]]
 name = "magasin"
 version = "0.1.0"
 
@@ -34,6 +38,7 @@ name = "monde"
 version = "0.1.0"
 dependencies = [
  "chiffre",
+ "installation",
  "medias",
  "services",
 ]

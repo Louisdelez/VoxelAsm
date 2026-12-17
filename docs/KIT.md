@@ -17,8 +17,14 @@ Le système livre huit machines, chacune avec son bloc et sa recette (un écran 
 | Projecteur | `PROJECTEUR.ELF` | bobines du coffre (AVI en JPEG animé ou RVB, avec son) |
 | Antenne | `ANTENNE.ELF` | visites entre mondes, boîte aux lettres chiffrée, téléchargements, mises à jour |
 
-L'**écran** est la machine à tout faire : posé, il propose les programmes de `\VOXELASM\PROGRAMMES` (ceux du
-système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a écrit.
+L'**écran** est la machine à tout faire : posé, il propose les programmes de `/SYSTEME/PROGRAMMES` (ceux du
+système et les vôtres).
+
+`/SYSTEME` est l'emplacement du système qui tourne (`\VOXELASM\A` ou `\VOXELASM\B` du volume de démarrage) et
+`/RELEVE` l'autre, où s'écrit une mise à jour ; `#N:/chemin` désigne le volume de la partition N. Le module
+`voxel::systeme` donne l'état (`etat()` : emplacement, relève, essai en cours, retour à la version d'avant),
+prépare la relève (`preparer_releve()` : elle reçoit une copie du système) et la fait essayer au prochain
+démarrage (`essayer()`, appel `SYSTEME`, 48, qui demande `DROIT_ECRIRE`). C'est par lui qu'on fait tourner un programme qu'on a écrit.
 
 ## Ce qu'une machine peut faire
 
@@ -52,7 +58,7 @@ let mut t = voxel::tls::Tls::connecter("exemple.org", 443, 5000)?; // TLS 1.3 se
 ```
 
 TLS 1.3 vérifie le certificat du serveur jusqu'à une racine de confiance (celles de Mozilla, dans
-`\VOXELASM\RACINES.BIN`), et son nom : un serveur inconnu ou mal nommé est refusé. Suites AES-GCM et
+`/SYSTEME/RACINES.BIN`), et son nom : un serveur inconnu ou mal nommé est refusé. Suites AES-GCM et
 ChaCha20-Poly1305, échanges X25519 et P-256, signatures ECDSA, RSA-PSS, RSA PKCS#1 et Ed25519 ; tout est écrit
 dans la caisse `chiffre`, sans bibliothèque extérieure. L'heure vient de NTP (`temps::date`), ce qui permet de
 vérifier les dates des certificats.
@@ -178,14 +184,15 @@ int main(void) {
 ## Construire et essayer
 
 ```bash
-make            # construit tout ; les programmes vont dans build/esp/VOXELASM/PROGRAMMES
+make            # construit tout ; les programmes vont dans build/esp/VOXELASM/A/PROGRAMMES
 make qemu       # démarre le système dans une fenêtre
 ```
 
 Dans le monde : fabriquez un écran (ou mode création), posez-le, choisissez votre programme dans la liste. Ce
 que le programme écrit (`println!`, `printf`) va au journal du système, sur le port série.
 
-Pour une vraie machine : copiez le `.ELF` dans `\VOXELASM\PROGRAMMES` de la clé de démarrage.
+Pour une vraie machine : copiez le `.ELF` dans `\VOXELASM\A\PROGRAMMES` de la clé de démarrage (l'emplacement
+nommé par `\VOXELASM\ETAT.TXT`, `actif A` au départ).
 
 ## Sous le capot
 

@@ -501,16 +501,20 @@ impl Antenne {
                 f.verifier(&d).map_err(|_| format!("{} : empreinte fausse", f.chemin))?;
                 recus.push(d);
             }
-            // Tout est là et vérifié : on écrit.
+            // Tout est là et vérifié. Le système qui tourne n'est pas touché : la mise à jour s'écrit dans l'autre
+            // emplacement (la relève), copie du système complétée de ses fichiers, qui sera essayée au prochain
+            // démarrage (et abandonnée si elle ne démarre pas).
+            let copie = voxel::systeme::preparer_releve()?;
+            println!("antenne : releve preparee ({} octets copies)", copie);
             let mut total = 0;
             for (f, d) in m.fichiers.iter().zip(&recus) {
-                let mut dossier = String::from("/VOXELASM");
+                let mut dossier = String::from("/RELEVE");
                 let morceaux: Vec<&str> = f.chemin.split('/').collect();
                 for m in &morceaux[..morceaux.len() - 1] {
                     dossier = format!("{}/{}", dossier, m);
                     let _ = fichier::creer_dossier(&dossier);
                 }
-                let chemin = format!("/VOXELASM/{}", f.chemin);
+                let chemin = format!("/RELEVE/{}", f.chemin);
                 fichier::ecrire(&chemin, d).map_err(|x| format!("{} : {}", f.chemin, x))?;
                 // Relu, pour être sûr de ce qui est sur le disque.
                 let relu = fichier::lire(&chemin).map_err(|x| format!("{} : {}", f.chemin, x))?;
@@ -518,12 +522,16 @@ impl Antenne {
                 println!("antenne : ecrit et relu {} ({} octets)", chemin, d.len());
                 total += d.len() as u64;
             }
+            voxel::systeme::essayer().map_err(|x| format!("essai : {}", x))?;
             Ok((m.version, m.fichiers.len(), total))
         })();
         match r {
             Ok((v, n, t)) => {
-                println!("antenne : mise a jour {} appliquee", v);
-                self.dire(&format!("Mise a jour {} : {} fichier(s), {}.\nRedemarrez pour la finir.", v, n, taille(t)), BON);
+                println!("antenne : mise a jour {} prete, essayee au prochain demarrage", v);
+                self.dire(
+                    &format!("Mise a jour {} : {} fichier(s), {}.\nRedemarrez pour l'essayer (retour a la version\nd'avant si elle ne demarre pas).", v, n, taille(t)),
+                    BON,
+                );
             }
             Err(x) => {
                 println!("antenne : mise a jour refusee ({})", x);

@@ -20,7 +20,7 @@ QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
 .PHONY: all systeme programmes image clean rust-deps deps qemu-deps racines-deps qemu qemu-test monde-test magasin-test medias-test \
-	reseau-test chiffre-test v1 v1-%
+	reseau-test chiffre-test installation-test v1 v1-%
 
 all: systeme
 
@@ -42,10 +42,12 @@ tools/racines/cacert.pem:
 	./tools/fetch-racines.sh
 
 # Chargeur UEFI, noyau et programmes (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
-#   EFI/BOOT/BOOTX64.EFI  le chargeur        VOXELASM/NOYAU.ELF  le noyau
-#   VOXELASM/MONDE.ELF  le moteur du monde (compilé à part, avec SSE : cible x86_64-unknown-linux-musl, sans Linux)
-#   VOXELASM/PROGRAMMES/*.ELF  les programmes (Rust et C)
-#   VOXELASM/RACINES.BIN  les racines de confiance de TLS (certificats DER bout à bout)
+#   EFI/BOOT/BOOTX64.EFI  le chargeur
+#   VOXELASM/A/  l'emplacement A du système (le B reçoit les mises à jour : demarrage/src/ab.rs) :
+#     NOYAU.ELF  le noyau
+#     MONDE.ELF  le moteur du monde (compilé à part, avec SSE : cible x86_64-unknown-linux-musl, sans Linux)
+#     PROGRAMMES/*.ELF  les programmes (Rust et C)
+#     RACINES.BIN  les racines de confiance de TLS (certificats DER bout à bout)
 systeme: tools/racines/cacert.pem | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
@@ -55,11 +57,12 @@ systeme: tools/racines/cacert.pem | $(BUILD)
 	@# une interruption l'écraserait.
 	@! tools/rust/lib/rustlib/x86_64-apple-darwin/bin/llvm-objdump -d --no-show-raw-insn $(MONDE) \
 		| grep -qE -- '-0x[0-9a-f]+\(%rsp\)' || { echo "MONDE.ELF utilise la zone rouge"; exit 1; }
-	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM
+	rm -rf $(ESP)/VOXELASM/NOYAU.ELF $(ESP)/VOXELASM/MONDE.ELF $(ESP)/VOXELASM/RACINES.BIN $(ESP)/VOXELASM/PROGRAMMES
+	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM/A
 	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
-	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
-	cp $(MONDE) $(ESP)/VOXELASM/MONDE.ELF
-	/usr/bin/python3 -I tools/racines.py tools/racines/cacert.pem $(ESP)/VOXELASM/RACINES.BIN
+	cp $(NOYAU) $(ESP)/VOXELASM/A/NOYAU.ELF
+	cp $(MONDE) $(ESP)/VOXELASM/A/MONDE.ELF
+	/usr/bin/python3 -I tools/racines.py tools/racines/cacert.pem $(ESP)/VOXELASM/A/RACINES.BIN
 	$(MAKE) --no-print-directory programmes
 
 # Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
@@ -70,7 +73,7 @@ PROG_CARGO := $(CURDIR)/$(BUILD)/cargo-programmes
 PROG_RUST  := bonjour fils plante messager echo gardien ardoise console pupitre calculateur chevalet visionneuse \
               phonographe projecteur sonde antenne
 PROG_C     := $(basename $(notdir $(wildcard programmes/c/*.c)))
-PROG_ESP   := $(ESP)/VOXELASM/PROGRAMMES
+PROG_ESP   := $(ESP)/VOXELASM/A/PROGRAMMES
 CFLAGS_PROG := -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlibinc \
 	-O2 -std=c11 -Wall -Wextra -Iprogrammes/libc/include
 LIBC_OBJ   := $(patsubst programmes/libc/src/%.c,$(BUILD)/programmes-c/libc/%.o,$(wildcard programmes/libc/src/*.c))
@@ -144,13 +147,18 @@ medias-test:
 reseau-test:
 	$(CARGO) test --offline --locked --release -p reseau --target x86_64-apple-darwin
 
+# Tests de l'installation (table GPT relue par Python, volume FAT32 vérifié par fsck_msdos, entrée de démarrage)
+# et des emplacements A/B du système (essai d'une mise à jour, retour à la version d'avant).
+installation-test:
+	$(CARGO) test --offline --locked --release -p installation -p demarrage --target x86_64-apple-darwin
+
 # Tests du chiffrement (vecteurs des normes, valeurs de Python), des certificats (PKI faite par l'openssl de
 # macOS) et du client TLS 1.3 contre le serveur TLS d'openssl ; les racines de Mozilla doivent toutes se lire.
 chiffre-test: tools/racines/cacert.pem
 	VOXEL_RACINES=$(CURDIR)/tools/racines/cacert.pem $(CARGO) test --offline --locked --release -p chiffre --target x86_64-apple-darwin
 
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: monde-test magasin-test medias-test reseau-test chiffre-test systeme
+qemu-test: monde-test magasin-test medias-test reseau-test chiffre-test installation-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

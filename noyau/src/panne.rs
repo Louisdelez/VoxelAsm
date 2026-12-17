@@ -73,10 +73,20 @@ fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
         c.couleur = Rvb(255, 255, 255);
         let _ = write!(c, "{details}\n\n");
         c.couleur = Rvb(200, 200, 200);
-        let _ = write!(
-            c,
-            "Notez ce message (ou prenez-le en photo). Maintenez le bouton d'alimentation pour éteindre."
-        );
+        if crate::systeme::en_essai() {
+            let _ = write!(c, "Cette version du système est à l'essai : retour à la précédente dans 10 secondes.");
+        } else {
+            let _ = write!(
+                c,
+                "Notez ce message (ou prenez-le en photo). Maintenez le bouton d'alimentation pour éteindre."
+            );
+        }
+    }
+    if crate::systeme::en_essai() {
+        // Une mise à jour à l'essai : le chargeur comptera cet essai manqué, et reviendra à la version d'avant.
+        serie::ecrire_force(format_args!("Systeme : panne pendant l'essai d'une mise a jour, redemarrage\n"));
+        crate::horloge::attendre_us(10_000_000);
+        crate::alimentation::redemarrer();
     }
     cpu::arreter()
 }

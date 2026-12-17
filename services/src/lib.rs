@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND8");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND9");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -172,8 +172,9 @@ pub struct Services {
     pub options_taille: usize,
     /// Date de l'horloge de la machine, en secondes depuis le 1er janvier 1970 ; -1 si elle est inconnue.
     pub date: extern "sysv64" fn() -> i64,
-    /// Volumes FAT32 montés, un par ligne : `NOM\tdisque\tdemarrage` (`demarrage` : 1 pour le volume de
-    /// démarrage) ; rend la longueur entière.
+    /// Volumes FAT32 montés, un par ligne : `NOM\tdisque\tdemarrage\tpartition\tpremier` (`disque` : le disque
+    /// entier ; `demarrage` : 1 pour le volume de démarrage ; `partition` : le numéro de la partition parmi les
+    /// disques du noyau, pour les chemins `#N:/…` ; `premier` : son premier secteur) ; rend la longueur entière.
     pub volumes: extern "sysv64" fn(tampon: *mut u8, capacite: usize) -> i64,
     /// Fichiers des volumes. Chemins : `NOM:/chemin` (volume nommé) ou `/chemin` (volume de démarrage). Erreurs :
     /// négatifs des codes de `appels` (`-EINTROUVABLE`…).
@@ -223,7 +224,48 @@ pub struct Services {
     pub reseau: extern "sysv64" fn(op: u32, args: *mut [u64; 4], tampon: *mut u8, longueur: usize) -> i64,
     /// Le prochain droit refusé à un programme (pour le journal de sécurité) ; faux s'il n'y en a pas.
     pub refus: extern "sysv64" fn(sortie: *mut Refus) -> bool,
+    /// Les emplacements du système (`systeme::…`) : état, confirmer l'essai d'une mise à jour, demander l'essai de
+    /// la relève. Rend l'état (`ETAT`), 0, ou une erreur négative.
+    pub systeme: extern "sysv64" fn(operation: u32) -> i64,
+    /// Les disques entiers, une ligne chacun : `numéro\tgenre\tmodèle\toctets par secteur\tsecteurs\tdémarrage\tmagasin\n`
+    /// (démarrage : 1 s'il porte le volume de démarrage ; magasin : 1 s'il porte le magasin ouvert).
+    pub disques: extern "sysv64" fn(tampon: *mut u8, capacite: usize) -> i64,
+    /// Lit `octets` (multiple de la taille d'un secteur, 1 Mio au plus) à partir du secteur `lba` d'un disque entier.
+    pub disque_lire: extern "sysv64" fn(disque: u32, lba: u64, tampon: *mut u8, octets: usize) -> i64,
+    /// Écrit sur un disque entier ; refusé sur le disque de démarrage et sur celui du magasin ouvert.
+    pub disque_ecrire: extern "sysv64" fn(disque: u32, lba: u64, donnees: *const u8, octets: usize) -> i64,
+    /// Oublie les partitions et volumes d'un disque entier et relit sa table des partitions (après l'avoir
+    /// changée). Rend le nombre de volumes montés ; leurs noms sont dans `volumes` (`#N:` : la partition N).
+    pub disque_explorer: extern "sysv64" fn(disque: u32) -> i64,
+    /// Variable du firmware (UEFI) : nom en UTF-16 (`n` unités, sans zéro final), identifiant du fournisseur
+    /// (16 octets). Rend la taille lue, ou une erreur négative (`INTROUVABLE` si elle n'existe pas).
+    pub variable_lire: extern "sysv64" fn(nom: *const u16, n: usize, guid: *const u8, tampon: *mut u8, capacite: usize) -> i64,
+    pub variable_ecrire:
+        extern "sysv64" fn(nom: *const u16, n: usize, guid: *const u8, attributs: u32, donnees: *const u8, taille: usize) -> i64,
+    /// Copie le magasin ouvert, tel qu'il est sur son disque, au secteur `lba` du disque entier `disque` (dans
+    /// `secteurs` secteurs au plus), sans que rien ne l'écrive pendant ce temps. Rend le nombre de secteurs copiés.
+    pub magasin_copier: extern "sysv64" fn(disque: u32, lba: u64, secteurs: u64) -> i64,
+    /// Crée un dossier (comme `fichier_ecrire`, pour les chemins) ; rend 0.
+    pub dossier_creer: extern "sysv64" fn(chemin: *const u8, longueur: usize) -> i64,
+    /// Supprime un fichier ou un dossier vide ; rend 0.
+    pub supprimer: extern "sysv64" fn(chemin: *const u8, longueur: usize) -> i64,
 }
+
+/// Les opérations du service `systeme`.
+pub mod systeme {
+    /// → `emplacement | relève << 8 | essai << 16 | repli << 24` (lettres `b'A'`/`b'B'`, 0 sans emplacement ;
+    /// essai : 1 si ce système est une mise à jour à l'essai ; repli : la relève abandonnée à ce démarrage).
+    pub const ETAT: u32 = 0;
+    /// Le monde tourne : le système essayé devient l'actif.
+    pub const CONFIRMER: u32 = 1;
+    /// Une mise à jour est écrite dans la relève : l'essayer au prochain démarrage.
+    pub const ESSAYER: u32 = 2;
+}
+
+/// Erreurs des services des disques et des variables.
+pub const INTROUVABLE: i64 = -10;
+pub const REFUSE: i64 = -11;
+pub const MATERIEL: i64 = -12;
 
 /// Les opérations du service `reseau`. Les adresses IPv4 sont des nombres (a << 24 | b << 16 | c << 8 | d), les
 /// poignées des numéros donnés par le noyau.

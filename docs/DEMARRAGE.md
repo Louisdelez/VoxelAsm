@@ -3,7 +3,7 @@
 Deux choses peuvent démarrer depuis une clé USB :
 
 - **le système** (dossier racine, en Rust) : `make` construit le chargeur `EFI/BOOT/BOOTX64.EFI`, le noyau
-  `VOXELASM/NOYAU.ELF`, le moteur du monde `VOXELASM/MONDE.ELF` et les programmes d'essai dans `build/esp/`,
+  `VOXELASM/A/NOYAU.ELF`, le moteur du monde `VOXELASM/A/MONDE.ELF` et les programmes dans `build/esp/`,
   `make image` en fait `build/voxelasm.img`. Il démarre, quitte le firmware, prend la machine en main, lance les
   programmes d'essai puis le monde : on y marche, on casse et on pose des blocs (ZQSD ou WASD selon le clavier,
   souris, Échap pour l'aide). Le monde s'enregistre tout seul, sans cesse, dans le **magasin du monde** :
@@ -15,7 +15,7 @@ Deux choses peuvent démarrer depuis une clé USB :
 
 Dans les deux cas, le firmware UEFI d'un PC lance automatiquement le fichier `EFI/BOOT/BOOTX64.EFI` d'une partition
 FAT32. Pour le système, copier **tout le contenu** de `build/esp/` (dossiers `EFI` et `VOXELASM`) à la racine de la
-clé.
+clé. Pour l'installer ensuite sur un disque de la machine, depuis le monde : [INSTALLATION.md](INSTALLATION.md).
 
 ## Essayer d'abord en émulation
 

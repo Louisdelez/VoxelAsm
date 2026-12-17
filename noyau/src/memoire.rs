@@ -434,7 +434,9 @@ pub unsafe fn basculer(infos: &InfosDemarrage, suite: extern "sysv64" fn(u64) ->
     // Ce que les services d'exécution du firmware utilisent, à l'identique.
     for z in unsafe { infos.zones() } {
         if z.attributs & (1 << 63) != 0 {
-            projeter(z.physique, z.physique, z.pages * PAGE, ECRITURE);
+            // Les registres d'un appareil (la mémoire flash des variables) sans cache.
+            let cache = if matches!(z.genre, demarrage::genre::ES_MEMOIRE | demarrage::genre::ES_PORTS) { PWT | PCD } else { 0 };
+            projeter(z.physique, z.physique, z.pages * PAGE, ECRITURE | cache);
         }
     }
 

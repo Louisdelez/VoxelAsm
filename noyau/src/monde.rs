@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use demarrage::{FormatPixel, InfosDemarrage};
 use alloc::string::String;
+use alloc::vec::Vec;
 use services::{Ecran, Entree, EtatMagasin, Evenement, ImageProgramme, MONDE_TAILLE, MONDE_VIRTUEL, Services};
 
 use crate::fat::Volume;
@@ -86,7 +87,8 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         let p = memoire::virt(infos.monde_physique) as *const u8;
         unsafe { core::slice::from_raw_parts(p, infos.monde_taille as usize) }
     } else {
-        match volume.map(|v| v.lire("/VOXELASM/MONDE.ELF")) {
+        let chemin = crate::systeme::traduire("/SYSTEME/MONDE.ELF").unwrap_or_default();
+        match volume.map(|v| v.lire(&chemin)) {
             Some(Ok(f)) => {
                 fichier = f;
                 &fichier
@@ -156,6 +158,16 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         code_retirer: s_code_retirer,
         reseau: s_reseau,
         refus: s_refus,
+        systeme: s_systeme,
+        disques: s_disques,
+        disque_lire: s_disque_lire,
+        disque_ecrire: s_disque_ecrire,
+        disque_explorer: s_disque_explorer,
+        variable_lire: s_variable_lire,
+        variable_ecrire: s_variable_ecrire,
+        magasin_copier: s_magasin_copier,
+        dossier_creer: s_dossier_creer,
+        supprimer: s_supprimer,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -364,6 +376,179 @@ extern "sysv64" fn s_aleatoire() -> u64 {
     cpu::aleatoire()
 }
 
+// --- Système, disques, variables du firmware (installation et mises à jour) -------------------------------------
+
+extern "sysv64" fn s_systeme(operation: u32) -> i64 {
+    use crate::systeme;
+    match operation {
+        services::systeme::ETAT => {
+            let e = systeme::emplacement();
+            let releve = if e == 0 { 0 } else { demarrage::ab::autre(e) };
+            i64::from(e) | i64::from(releve) << 8 | i64::from(u8::from(systeme::en_essai())) << 16 | i64::from(systeme::repli()) << 24
+        }
+        services::systeme::CONFIRMER => {
+            systeme::confirmer();
+            0
+        }
+        services::systeme::ESSAYER => match systeme::essayer() {
+            Ok(()) => 0,
+            Err(e) => {
+                journal!("Systeme : essai impossible ({})\n", e);
+                services::ERREUR
+            }
+        },
+        _ => services::ERREUR,
+    }
+}
+
+/// Un disque entier, d'après son numéro.
+fn disque_entier(n: u32) -> Option<Arc<crate::disques::Disque>> {
+    crate::disques::liste().into_iter().find(|d| d.numero == n && d.partition.is_none() && !d.retire())
+}
+
+/// Disque qu'on ne doit pas écrire en entier : celui du système qui tourne, celui du magasin ouvert.
+fn disque_protege(n: u32) -> bool {
+    crate::stockage::disque_demarrage() == Some(n) || crate::magasin::disque() == Some(n)
+}
+
+extern "sysv64" fn s_disques(tampon: *mut u8, capacite: usize) -> i64 {
+    let demarrage = crate::stockage::disque_demarrage();
+    let magasin = crate::magasin::disque();
+    let mut s = String::new();
+    for d in crate::disques::liste().iter().filter(|d| d.partition.is_none() && !d.retire()) {
+        s.push_str(&alloc::format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            d.numero,
+            d.genre,
+            d.modele.replace('\t', " "),
+            d.taille_secteur,
+            d.secteurs,
+            u8::from(demarrage == Some(d.numero)),
+            u8::from(magasin == Some(d.numero))
+        ));
+    }
+    rendre(s.as_bytes(), tampon, capacite)
+}
+
+const DISQUE_MAX: usize = 1 << 20;
+
+extern "sysv64" fn s_disque_lire(disque: u32, lba: u64, tampon: *mut u8, n: usize) -> i64 {
+    let Some(d) = disque_entier(disque) else { return services::INTROUVABLE };
+    if n > DISQUE_MAX || n % d.taille_secteur as usize != 0 || tampon.is_null() {
+        return services::ERREUR;
+    }
+    let t = unsafe { core::slice::from_raw_parts_mut(tampon, n) };
+    match d.lire(lba, t) {
+        Ok(()) => n as i64,
+        Err(_) => services::MATERIEL,
+    }
+}
+
+extern "sysv64" fn s_disque_ecrire(disque: u32, lba: u64, donnees: *const u8, n: usize) -> i64 {
+    let Some(d) = disque_entier(disque) else { return services::INTROUVABLE };
+    if disque_protege(disque) {
+        journal!("Disque {} : ecriture refusee (disque du systeme ou du magasin)\n", disque);
+        return services::REFUSE;
+    }
+    if n > DISQUE_MAX || n % d.taille_secteur as usize != 0 {
+        return services::ERREUR;
+    }
+    match d.ecrire(lba, octets(donnees, n)).and_then(|_| d.vider()) {
+        Ok(()) => n as i64,
+        Err(_) => services::MATERIEL,
+    }
+}
+
+extern "sysv64" fn s_disque_explorer(disque: u32) -> i64 {
+    if disque_entier(disque).is_none() {
+        return services::INTROUVABLE;
+    }
+    if disque_protege(disque) {
+        return services::REFUSE;
+    }
+    crate::stockage::reexplorer(disque).len() as i64
+}
+
+extern "sysv64" fn s_magasin_copier(disque: u32, lba: u64, secteurs: u64) -> i64 {
+    let Some(d) = disque_entier(disque) else { return services::INTROUVABLE };
+    if disque_protege(disque) {
+        return services::REFUSE;
+    }
+    let debut = crate::horloge::ns();
+    match crate::magasin::copier(&d, lba, secteurs) {
+        Ok(n) => {
+            journal!("Magasin : copie sur le disque {} ({} secteurs, {} ms)\n", disque, n, (crate::horloge::ns() - debut) / 1_000_000);
+            n as i64
+        }
+        Err(e) => {
+            journal!("Magasin : copie impossible ({})\n", e);
+            services::ERREUR
+        }
+    }
+}
+
+/// Les services d'exécution du firmware s'appellent un à la fois.
+static VARIABLES: taches::Exclusif<()> = taches::Exclusif::new(());
+
+/// La fonction n° `decalage` (en octets) de la table des services d'exécution du firmware.
+fn service_firmware(decalage: u64) -> Option<usize> {
+    let rt = crate::alimentation::services_execution();
+    if rt == 0 || memoire::traduire(rt).is_none() {
+        return None;
+    }
+    let f = unsafe { *((rt + decalage) as *const usize) };
+    (f != 0 && memoire::traduire(f as u64).is_some()).then_some(f)
+}
+
+/// Nom UTF-16 terminé par un zéro (aligné : le firmware le vérifie).
+fn nom_variable(nom: *const u16, n: usize) -> Option<Vec<u16>> {
+    if nom.is_null() || n == 0 || n > 256 {
+        return None;
+    }
+    let mut v: Vec<u16> = unsafe { core::slice::from_raw_parts(nom, n) }.to_vec();
+    v.push(0);
+    Some(v)
+}
+
+extern "sysv64" fn s_variable_lire(nom: *const u16, n: usize, guid: *const u8, tampon: *mut u8, capacite: usize) -> i64 {
+    let (Some(nom), Some(f)) = (nom_variable(nom, n), service_firmware(72)) else { return services::ERREUR };
+    let mut g = [0u8; 16];
+    g.copy_from_slice(octets(guid, 16));
+    let mut t = alloc::vec![0u8; capacite.max(1)];
+    let mut taille = capacite;
+    let mut attributs = 0u32;
+    let f: extern "efiapi" fn(*const u16, *const u8, *mut u32, *mut usize, *mut u8) -> usize = unsafe { core::mem::transmute(f) };
+    let s = {
+        let _v = VARIABLES.prendre();
+        f(nom.as_ptr(), g.as_ptr(), &mut attributs, &mut taille, t.as_mut_ptr())
+    };
+    match s {
+        0 => rendre(&t[..taille], tampon, capacite),
+        _ if s == (1 << 63) | 14 => services::INTROUVABLE,
+        // Tampon trop petit : la taille voulue (plus grande que la capacité).
+        _ if s == (1 << 63) | 5 => taille as i64,
+        _ => services::MATERIEL,
+    }
+}
+
+extern "sysv64" fn s_variable_ecrire(nom: *const u16, n: usize, guid: *const u8, attributs: u32, donnees: *const u8, taille: usize) -> i64 {
+    let (Some(nom), Some(f)) = (nom_variable(nom, n), service_firmware(88)) else { return services::ERREUR };
+    let mut g = [0u8; 16];
+    g.copy_from_slice(octets(guid, 16));
+    let d: Vec<u8> = octets(donnees, taille).to_vec();
+    let f: extern "efiapi" fn(*const u16, *const u8, u32, usize, *const u8) -> usize = unsafe { core::mem::transmute(f) };
+    let s = {
+        let _v = VARIABLES.prendre();
+        f(nom.as_ptr(), g.as_ptr(), attributs, d.len(), if d.is_empty() { core::ptr::null() } else { d.as_ptr() })
+    };
+    if s == 0 {
+        0
+    } else {
+        journal!("Firmware : variable non ecrite (etat {:#x})\n", s);
+        services::MATERIEL
+    }
+}
+
 // --- Date, fichiers, programmes ---------------------------------------------------------------------------------
 
 extern "sysv64" fn s_date() -> i64 {
@@ -373,9 +558,9 @@ extern "sysv64" fn s_date() -> i64 {
 extern "sysv64" fn s_volumes(tampon: *mut u8, capacite: usize) -> i64 {
     let demarrage = crate::stockage::demarrage();
     let mut s = String::new();
-    for (v, disque) in crate::stockage::volumes() {
+    for (v, disque, partition, premier) in crate::stockage::volumes_detail() {
         let d = demarrage.as_ref().is_some_and(|x| Arc::ptr_eq(x, &v));
-        s.push_str(&alloc::format!("{}\t{}\t{}\n", v.nom, disque, u8::from(d)));
+        s.push_str(&alloc::format!("{}\t{}\t{}\t{}\t{}\n", v.nom, disque, u8::from(d), partition, premier));
     }
     rendre(s.as_bytes(), tampon, capacite)
 }
@@ -403,6 +588,28 @@ extern "sysv64" fn s_fichier_lire(chemin: *const u8, n: usize, tampon: *mut u8, 
     };
     match volume.lire(&chemin) {
         Ok(d) => rendre(&d, tampon, capacite),
+        Err(e) => crate::processus::erreur_fat(e),
+    }
+}
+
+extern "sysv64" fn s_dossier_creer(chemin: *const u8, n: usize) -> i64 {
+    let (volume, chemin) = match crate::processus::resoudre(texte(chemin, n)) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match volume.creer_dossier(&chemin) {
+        Ok(()) => 0,
+        Err(e) => crate::processus::erreur_fat(e),
+    }
+}
+
+extern "sysv64" fn s_supprimer(chemin: *const u8, n: usize) -> i64 {
+    let (volume, chemin) = match crate::processus::resoudre(texte(chemin, n)) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match volume.supprimer(&chemin) {
+        Ok(()) => 0,
         Err(e) => crate::processus::erreur_fat(e),
     }
 }

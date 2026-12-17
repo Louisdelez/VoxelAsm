@@ -21,13 +21,29 @@ struct Monte {
 
 static MONTES: Verrou<Vec<Monte>> = Verrou::new(Vec::new());
 static DEMARRAGE: UneFois<Arc<Volume>> = UneFois::new();
+/// Le chemin UEFI du volume de démarrage, connu avant que les disques arrivent.
+static CHEMIN_DEMARRAGE: UneFois<VolumeDemarrage> = UneFois::new();
+
+pub fn regler_demarrage(vd: &VolumeDemarrage) {
+    CHEMIN_DEMARRAGE.poser(*vd);
+}
+
+fn est_demarrage(p: &Partition, vd: &VolumeDemarrage) -> bool {
+    vd.genre_signature != 0
+        && p.genre_signature == vd.genre_signature
+        && p.signature == vd.signature
+        && (vd.genre_signature == 2 || p.debut == vd.debut)
+}
 
 /// Un disque entier vient d'arriver : partitions, volumes. Rend les volumes montés.
 pub fn brancher(d: &Arc<Disque>) -> Vec<Arc<Volume>> {
     let mut v = Vec::new();
-    for p in partitions::explorer(d) {
+    let liste = partitions::explorer(d);
+    // Le disque d'où le système a démarré : son magasin passe avant celui d'une clé restée branchée.
+    let demarrage = CHEMIN_DEMARRAGE.lire().is_some_and(|vd| liste.iter().any(|p| est_demarrage(p, vd)));
+    for p in liste {
         if p.magasin() {
-            crate::magasin::brancher(&p);
+            crate::magasin::brancher(&p, demarrage);
             continue;
         }
         let Some(vol) = fat::monter(&p.disque) else { continue };
@@ -67,10 +83,7 @@ pub fn chercher_demarrage(vd: &VolumeDemarrage) -> Option<Arc<Volume>> {
         return None;
     }
     let m = MONTES.prendre();
-    let x = m.iter().find(|x| {
-        let p = &x.partition;
-        p.genre_signature == vd.genre_signature && p.signature == vd.signature && (vd.genre_signature == 2 || p.debut == vd.debut)
-    })?;
+    let x = m.iter().find(|x| est_demarrage(&x.partition, vd))?;
     Some(DEMARRAGE.poser(x.volume.clone()).clone())
 }
 
@@ -82,6 +95,40 @@ pub fn demarrage() -> Option<Arc<Volume>> {
 /// Volume d'après son nom (sans tenir compte des majuscules).
 pub fn volume(nom: &str) -> Option<Arc<Volume>> {
     MONTES.prendre().iter().find(|x| x.volume.nom.eq_ignore_ascii_case(nom)).map(|x| x.volume.clone())
+}
+
+/// Le disque entier qui porte le volume de démarrage.
+pub fn disque_demarrage() -> Option<u32> {
+    let d = demarrage()?;
+    MONTES.prendre().iter().find(|x| Arc::ptr_eq(&x.volume, &d)).map(|x| x.partition.disque.partition.map_or(x.partition.disque.numero, |p| p.0))
+}
+
+/// Oublie les partitions et les volumes d'un disque entier et relit sa table (elle vient de changer). Rend les
+/// volumes montés.
+pub fn reexplorer(numero: u32) -> Vec<Arc<Volume>> {
+    let Some(d) = disques::liste().into_iter().find(|d| d.numero == numero && d.partition.is_none()) else { return Vec::new() };
+    {
+        let mut m = MONTES.prendre();
+        m.retain(|x| x.partition.disque.partition.map_or(true, |p| p.0 != numero));
+    }
+    fat::oublier(numero);
+    disques::retirer_partitions(numero);
+    crate::journal!("Disque {} : table des partitions relue\n", numero);
+    brancher(&d)
+}
+
+/// Le volume de la partition `numero` (numéro de disque de la partition elle-même).
+pub fn volume_de(numero: u32) -> Option<Arc<Volume>> {
+    MONTES.prendre().iter().find(|x| x.partition.disque.numero == numero).map(|x| x.volume.clone())
+}
+
+/// Volumes montés : (volume, disque entier, partition elle-même, premier secteur).
+pub fn volumes_detail() -> Vec<(Arc<Volume>, u32, u32, u64)> {
+    MONTES
+        .prendre()
+        .iter()
+        .map(|x| (x.volume.clone(), x.partition.disque.partition.map_or(x.partition.disque.numero, |p| p.0), x.partition.disque.numero, x.partition.debut))
+        .collect()
 }
 
 /// Volumes montés : (volume, disque entier).

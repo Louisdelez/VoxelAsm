@@ -17,7 +17,7 @@ fn principal() -> i32 {
     let texte = b"Bonjour par la memoire partagee";
     m[..texte.len()].copy_from_slice(texte);
     m[texte.len()] = 0;
-    let pid = processus::lancer("/VOXELASM/PROGRAMMES/ECHO.ELF", "", DROIT_LIRE, &[lui.0, memoire.0]).expect("lancer echo");
+    let pid = processus::lancer("/SYSTEME/PROGRAMMES/ECHO.ELF", "", DROIT_LIRE, &[lui.0, memoire.0]).expect("lancer echo");
     lui.fermer();
     println!("echo lancé (processus {})", pid);
     let mut t = [0u8; 256];

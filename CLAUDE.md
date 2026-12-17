@@ -41,23 +41,34 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 
 - Matériel : tout PC x86-64 avec firmware UEFI (Mac Intel inclus). Pas de BIOS ancien, pas d'Apple Silicon.
 - Rust **1.100.1**, édition 2024, `#![no_std]`, sans bibliothèque extérieure. Espace de travail Cargo :
-  - `demarrage/` — le contrat entre chargeur et noyau (`InfosDemarrage`, `#[repr(C)]`, marque `MAGIE` à changer
-    quand la structure change) ;
-  - `chargeur/` — cible `x86_64-unknown-uefi` → `EFI/BOOT/BOOTX64.EFI` : lit `\VOXELASM\NOYAU.ELF`,
-    `\VOXELASM\MONDE.ELF` et `\VOXELASM\OPTIONS.TXT`, prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
+  - `demarrage/` — le contrat entre chargeur et noyau (`InfosDemarrage`, `#[repr(C)]`, marque `MAGIE`
+    (`VOXOS-N1`) à changer quand la structure change ; `emplacement`, `essai`, `repli`) et le module `ab` : état
+    des deux emplacements du système (`\VOXELASM\ETAT.TXT` : `actif A`, `essai B 2`, `echec B`), choix au
+    démarrage (testé sur le Mac) ;
+  - `chargeur/` — cible `x86_64-unknown-uefi` → `EFI/BOOT/BOOTX64.EFI` : lit `ETAT.TXT`, choisit l'emplacement
+    (l'actif, ou la relève à l'essai : compte des essais décrémenté, retour à l'actif si elle est illisible ou à
+    bout d'essais), lit `\VOXELASM\X\NOYAU.ELF`, `\VOXELASM\X\MONDE.ELF` et `\VOXELASM\OPTIONS.TXT` (sans
+    `ETAT.TXT` ni `A\`, l'ancienne disposition `\VOXELASM\NOYAU.ELF`), prépare les tables des pages (mémoire vue à l'identique en pages de 2 Mio, noyau en
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
-  - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
-    signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` : documents
-    du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46, `DROIT_RESEAU`,
-    module `reseau`), hasard (`ALEATOIRE`) ;
+  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 7) : numéros des appels système, erreurs,
+    droits, signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` :
+    documents du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46,
+    `DROIT_RESEAU`, module `reseau`), hasard (`ALEATOIRE`), système (`SYSTEME`, 48 : état des emplacements,
+    essayer la relève, `DROIT_ECRIRE`) ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
     options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
     réponses ; son du monde ; code machine des circuits, installé en pages exécutables en lecture seule ;
-    réseau : prises TCP et UDP pour les visites ; effacer le passé du magasin, droits refusés aux programmes),
-    marque `MAGIE` (`VOXMOND8`) à changer quand elle change ;
+    réseau : prises TCP et UDP pour les visites ; effacer le passé du magasin, droits refusés aux programmes ;
+    système : état, confirmer, essayer ; disques entiers (liste, lire, écrire sauf ceux du démarrage et du monde,
+    relire la table), variables UEFI, copie du magasin, dossiers créés et supprimés), marque `MAGIE`
+    (`VOXMOND9`) à changer quand elle change ;
+  - `installation/` — l'installation (bibliothèque `no_std`, utilisée par le moteur du monde, testée sur le Mac
+    par `make installation-test`) : table GPT (lue, écrite, sauvegarde d'abord), formatage FAT32, entrée de
+    démarrage UEFI (`Boot####`, chemin du disque, `BootOrder`), plans « disque entier » (EFI 128 Mio, monde sur
+    le reste) et « à côté » (EFI partagée, monde dans la plus grande place libre) ;
   - `reseau/` — la pile TCP/IP (bibliothèque `no_std` sans entrées-sorties, utilisée par le noyau, testée sur le
     Mac par `make reseau-test`) : Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, NTP ; les pilotes de cartes
     (virtio-net, Intel e1000/e1000e, Realtek RTL8111/8168) sont dans `noyau/src/reseau.rs` ;
@@ -91,8 +102,10 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   ELF statiques à `0x400000` (`programmes/programme.ld`), cible `x86_64-unknown-none` ; bibliothèque Rust
   `programmes/voxel`, bibliothèque C `programmes/libc` (compilée par le `clang` de Xcode,
   `-target x86_64-unknown-none-elf`, et liée par le `rust-lld` fourni avec Rust). `make` les copie dans
-  `VOXELASM/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
+  `VOXELASM/A/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
   au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
+  Chemins : `/SYSTEME/…` est l'emplacement actif (`\VOXELASM\A` ou `B` du volume de démarrage), `/RELEVE/…`
+  l'autre, `NOM:/…` un volume nommé, `#N:/…` le volume de la partition N.
   Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,
   `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`, `antenne`) avec les droits que leur
   propriétaire leur donne (fichiers, `DROIT_DOCUMENTS`, `DROIT_RESEAU`, `DROIT_SON` ; par défaut selon la machine) ;
@@ -130,6 +143,16 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   partout sauf aux essais de l'accueil), `test-comptes` (deux habitants, accès, droits, refus),
   `test-ancien-monde` (pas d'habitant, monde en clair, pour l'essai du chiffrement d'un ancien monde).
 
+## Installation et mises à jour (phase N)
+
+- Système en deux emplacements (`\VOXELASM\A\`, `\VOXELASM\B\`) ; une mise à jour (antenne) s'écrit dans la
+  relève puis `systeme::essayer` ; le noyau (`noyau/src/systeme.rs`) confirme quand le monde a tourné 5 s
+  (service `systeme`), échoue (retour à l'actif, redémarrage) si le monde ne se lance pas, surveille 180 s ;
+  l'écran d'erreur redémarre au bout de 10 s pendant un essai.
+- `monde/src/installer.rs` : pause → I (le gardien). Option d'essai `test-installer=entier|a-cote` (premier
+  disque possible, sans clavier).
+- `tools/autre-systeme.py` : un disque GPT d'« autre système » pour l'essai de l'installation à côté.
+
 ## Émulation avec un vrai firmware UEFI
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
@@ -145,7 +168,9 @@ programme ; option `test-son`), réseau (cartes virtio-net, e1000 et e1000e cont
 `openssl s_server` sur le Mac : DHCP, DNS, NTP, TCP, UDP, écho, TLS 1.3 ; options `test-reseau=ip:port`,
 `dns=`, `ntp=`, `ip=a.b.c.d/masque[/passerelle]`), l'antenne (mise à jour signée et téléchargement, option
 `test-antenne=…` ; deux machines reliées par un câble : lettres chiffrées, document envoyé, visite du monde de
-l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), habitants (écran d'accueil au clavier, mauvais
+l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), mises à jour A/B (relève bonne, noyau illisible,
+moteur abîmé, panique pendant l'essai), installation (disque NVMe vide, et à côté d'un autre système ; puis le
+disque démarre seul par son entrée UEFI, variables du firmware dans une mémoire flash qu'on écrit), habitants (écran d'accueil au clavier, mauvais
 mot de passe, essai des comptes, rien de lisible dans le magasin, ancien monde chiffré), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
 la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
@@ -162,7 +187,7 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 
 ## Arborescence
 
-- `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/`, `magasin/` — le système (voir plus haut) ;
+- `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/`, `magasin/`, `installation/` — le système (voir plus haut) ;
   `Cargo.toml`, `Cargo.lock`, `.cargo/`
 - `programmes/` — bibliothèques Rust et C pour les programmes, programmes des machines, programmes d'essai
 - `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
@@ -175,7 +200,8 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 - `cles/` — la clé privée des mises à jour (`maj.cle`, créée par `make`, ignorée par git : ne jamais la publier) ;
   sa clé publique (`build/maj.pub`) est fixée dans le programme antenne. `tools/maj.py signer` prépare une
   mise à jour (manifeste SHA-256 signé en Ed25519)
-- `build/` — sorties : `cargo/`, `esp/` (arborescence de la partition EFI), `voxelasm.img`, `qemu/` (ignoré par git)
+- `build/` — sorties : `cargo/`, `esp/` (arborescence de la partition EFI : `EFI/BOOT/BOOTX64.EFI`,
+  `VOXELASM/A/…`), `voxelasm.img`, `qemu/` (ignoré par git)
 
 ## Commandes
 
@@ -188,6 +214,7 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 - `make monde-test` — tests du moteur du monde sur le Mac ; `make magasin-test` — tests du magasin (coupures de
   courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares) ; `make medias-test` — tests des
   médias (fichiers d'essai, et des milliers de copies abîmées) ; `make reseau-test` — tests de la pile TCP/IP ;
+  `make installation-test` — tests de l'installation (GPT, FAT32, entrée UEFI) et des emplacements A/B ;
   `make chiffre-test` — tests de la cryptographie (et de TLS contre `openssl s_server`)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
 - `make v1`, `make v1-run`, `make v1-image`, `make v1-qemu-test`, `make v1-qemu-test-systeme` — la version 1

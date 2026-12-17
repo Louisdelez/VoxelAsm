@@ -27,14 +27,14 @@ use crate::systeme::{ns, s};
 use crate::travaux::{self, Fini, Travail};
 
 /// Dossier des programmes qu'un écran peut lancer.
-pub const PROGRAMMES: &str = "/VOXELASM/PROGRAMMES";
+pub const PROGRAMMES: &str = "/SYSTEME/PROGRAMMES";
 /// Plus loin que ça, l'image d'un écran n'est plus reprise.
 const VUE_ECRAN: f64 = 48.0;
 pub const PREFIXE_ECRANS: &[u8] = b"monde/ecrans/";
 
 /// Un écran posé : le programme qui y tourne et son image.
 pub struct Machine {
-    /// Programme (`/VOXELASM/PROGRAMMES/NOM.ELF`), vide si aucun n'a été choisi.
+    /// Programme (`/SYSTEME/PROGRAMMES/NOM.ELF`), vide si aucun n'a été choisi.
     pub chemin: String,
     /// Face qui montre l'image : 0 +x, 1 −x, 2 +z, 3 −z.
     pub face: u8,

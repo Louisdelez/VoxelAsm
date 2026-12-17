@@ -6,8 +6,10 @@
 
 #![no_std]
 
+pub mod ab;
+
 /// Marque en tête de [`InfosDemarrage`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-M1");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXOS-N1");
 
 /// Adresse virtuelle où le noyau est placé (les 2 derniers Gio de l'espace d'adressage).
 pub const NOYAU_VIRTUEL: u64 = 0xFFFF_FFFF_8000_0000;
@@ -114,6 +116,12 @@ pub struct InfosDemarrage {
     /// Partition d'où le chargeur a été lu (nœud « disque dur » du chemin du périphérique UEFI), pour que le
     /// noyau retrouve son volume de démarrage.
     pub volume: VolumeDemarrage,
+    /// L'emplacement du système démarré (`b'A'`, `b'B'`, ou 0 : système rangé à l'ancienne, sans emplacement).
+    pub emplacement: u8,
+    /// 1 : démarrage d'essai d'une relève (à confirmer, voir [`ab`]).
+    pub essai: u8,
+    /// La relève abandonnée à ce démarrage (ses essais épuisés, ou son noyau illisible), 0 sinon.
+    pub repli: u8,
 }
 
 #[repr(C)]

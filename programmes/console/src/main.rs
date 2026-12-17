@@ -19,7 +19,7 @@ const INVITE: u32 = 0x7CF07C;
 const ERREUR: u32 = 0xF08A7A;
 const COLONNES: usize = (L - 8) / 6;
 const LIGNES: usize = (H - 24) / 9;
-const PROGRAMMES: &str = "\\VOXELASM\\PROGRAMMES";
+const PROGRAMMES: &str = "/SYSTEME/PROGRAMMES";
 
 struct Console {
     e: Ecran,
@@ -239,7 +239,7 @@ impl Console {
                 if !nom.ends_with(".ELF") {
                     nom.push_str(".ELF");
                 }
-                let chemin = format!("{}\\{}", PROGRAMMES, nom);
+                let chemin = format!("{}/{}", PROGRAMMES, nom);
                 match processus::lancer(&chemin, "", voxel::contrat::DROIT_LIRE, &[]) {
                     Ok(pid) => self.dire(&format!("{} lance (processus {}).", nom, pid), TEXTE),
                     Err(x) => self.dire(&format!("Pas lance : {}", x), ERREUR),

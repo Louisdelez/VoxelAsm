@@ -321,15 +321,21 @@ fn processus_courant() -> Arc<Processus> {
 
 // --- Lancement --------------------------------------------------------------------------------------------------
 
-/// Volume et chemin : `NOM:/chemin` (volume nommé) ou `/chemin` (volume de démarrage).
+/// Volume et chemin : `NOM:/chemin` (volume nommé), `#N:/chemin` (le volume de la partition N, des disques du
+/// noyau) ou `/chemin` (volume de démarrage ; `/SYSTEME` et `/RELEVE` : les emplacements du système).
 pub fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
     if let Some((nom, reste)) = chemin.split_once(':')
         && !nom.contains('/')
     {
+        if let Some(n) = nom.strip_prefix('#') {
+            let n = n.parse::<u32>().map_err(|_| -EINVALIDE)?;
+            return Ok((stockage::volume_de(n).ok_or(-EINTROUVABLE)?, String::from(reste)));
+        }
         let v = stockage::volume(nom).ok_or(-EINTROUVABLE)?;
         return Ok((v, String::from(reste)));
     }
-    Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, String::from(chemin)))
+    let chemin = crate::systeme::traduire(chemin).ok_or(-EINTROUVABLE)?;
+    Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, chemin))
 }
 
 pub fn erreur_fat(e: fat::Erreur) -> i64 {
@@ -1078,6 +1084,18 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             _ => Err(-EOBJET),
         },
         RESEAU_ETAT..=ECHO => appel_reseau(n, a, &p, &e),
+        SYSTEME => match a[0] {
+            appels::systeme::ETAT => {
+                let e = crate::systeme::emplacement();
+                let releve = if e == 0 { 0 } else { demarrage::ab::autre(e) };
+                Ok(i64::from(e) | i64::from(releve) << 8 | i64::from(u8::from(crate::systeme::en_essai())) << 16 | i64::from(crate::systeme::repli()) << 24)
+            }
+            appels::systeme::ESSAYER => {
+                exiger(&p, DROIT_ECRIRE)?;
+                crate::systeme::essayer().map(|_| 0).map_err(|_| -EINVALIDE)
+            }
+            _ => Err(-EINVALIDE),
+        },
         ALEATOIRE => {
             if a[1] > 4096 {
                 return Err(-ETROP);

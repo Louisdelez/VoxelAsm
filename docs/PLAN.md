@@ -490,9 +490,32 @@ Fait :
   (deux habitants, accès, droits, refus), rien de lisible dans le magasin, monde ancien chiffré et passé effacé.
   Vraie machine : à faire.
 
-#### Phase N — Installation et mises à jour ⬜
+#### Phase N — Installation et mises à jour ✅
 - Installation depuis la clé, dans le monde : disque entier ou à côté d'un autre système ; entrée UEFI.
 - Mises à jour A/B (retour à la version d'avant si la nouvelle ne démarre pas).
+
+Fait :
+- **Deux emplacements** pour le système, `\VOXELASM\A\` et `\VOXELASM\B\` (noyau, moteur du monde, programmes,
+  racines), et `\VOXELASM\ETAT.TXT` (`actif A`, `essai B 2`, `echec B`), lu et écrit par le chargeur (caisse
+  `demarrage`, module `ab`). Les programmes voient `/SYSTEME` (l'actif) et `/RELEVE` (l'autre). L'antenne écrit
+  une mise à jour signée dans la relève (copie du système, puis les fichiers du manifeste, relus) et demande son
+  essai (appel `SYSTEME`, 48). Le chargeur l'essaie deux fois au plus ; le noyau la confirme quand le monde a
+  tourné 5 s. Noyau illisible, moteur du monde qui ne se lance pas, panne pendant l'essai (l'écran d'erreur
+  redémarre au bout de 10 s) ou 3 minutes sans confirmation : retour à la version d'avant, que le monde annonce.
+- **L'installation**, dans le monde (pause, I ; le gardien) : caisse `installation` (`no_std`, testée sur le Mac :
+  table GPT relue par Python, volume FAT32 vérifié par `fsck_msdos`, secteurs de 512 et 4096 octets) qui écrit
+  la table GPT, formate la partition EFI et compose l'entrée de démarrage UEFI. **Disque entier** : EFI de
+  128 Mio et le monde sur le reste. **À côté** : la partition EFI de l'autre système est partagée
+  (`\EFI\VOXELASM\`), le monde va dans la plus grande place libre. Le noyau relit la table et monte le volume
+  (chemins `#N:/…`), le système y est copié et relu, le monde copié tel quel (chiffré ; un magasin copié sur une
+  partition plus grande garde sa taille), puis `Boot####` et `BootOrder` sont écrits par les services
+  d'exécution du firmware. Le disque de démarrage et celui du monde ouvert sont protégés.
+- Le magasin du disque de démarrage passe avant un autre déjà ouvert mais pas encore utilisé.
+- `make qemu-test` : 355/355 (42 vérifications nouvelles) : relève bonne, noyau illisible, moteur abîmé,
+  panique pendant l'essai ; installation sur un disque NVMe vide et à côté d'un « autre système » (ses données
+  et fichiers intacts), puis démarrage du disque seul par son entrée UEFI, l'habitant et le monde retrouvés.
+  `make installation-test` : 7 essais de la caisse `installation`, 4 de `demarrage::ab`.
+  Vraie machine : à faire.
 
 ### Plus loin qu'un OS classique
 

@@ -70,6 +70,7 @@ const T_HEURE: u32 = 0x17;
 const T_RENTRER: u32 = 0x15;
 const T_HABITANTS: u32 = 0x0B;
 const T_REGLAGES: u32 = 0x0A;
+const T_INSTALLER: u32 = 0x0C;
 const T_ESPACE: u32 = 0x2C;
 const T_ECHAP: u32 = 0x29;
 const T_TAB: u32 = 0x2B;
@@ -134,6 +135,8 @@ pub enum Ecran {
     Journal,
     /// À qui est un coffre ou une machine, ses droits.
     Reglages((i32, i32, i32)),
+    /// Installer le système sur un disque (depuis la pause).
+    Installation,
 }
 
 impl Ecran {
@@ -144,12 +147,12 @@ impl Ecran {
 
     /// Le joueur est arrêté (pause, habitants : personne ne le dirige).
     pub fn fige(self) -> bool {
-        matches!(self, Ecran::Pause | Ecran::Habitants | Ecran::Formulaire | Ecran::Journal)
+        matches!(self, Ecran::Pause | Ecran::Habitants | Ecran::Formulaire | Ecran::Journal | Ecran::Installation)
     }
 
     /// Les écrans des habitants, qui prennent le clavier.
     fn habitants(self) -> bool {
-        matches!(self, Ecran::Habitants | Ecran::Formulaire | Ecran::Journal | Ecran::Reglages(_))
+        matches!(self, Ecran::Habitants | Ecran::Formulaire | Ecran::Journal | Ecran::Reglages(_) | Ecran::Installation)
     }
 }
 
@@ -209,6 +212,7 @@ pub struct Etat {
     pub a: crate::antenne::Antenne,
     /// Les habitants : qui joue, à qui sont coffres et machines, journal de sécurité.
     pub h: crate::habitants::Habitants,
+    pub inst: crate::installer::Installateur,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -405,6 +409,7 @@ pub fn jouer() -> ! {
         k: Default::default(),
         a: Default::default(),
         h: Default::default(),
+        inst: Default::default(),
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
@@ -465,6 +470,7 @@ pub fn jouer() -> ! {
     let mut avant = ns();
     let mut bilan = (avant, 0u32, 0u64, 0u64);
     let mut secondes = 0u32;
+    let mut repli_dit = false;
     let mut fps = 0;
     let mut temps_image = 0.0;
     loop {
@@ -486,6 +492,7 @@ pub fn jouer() -> ! {
         }
         crate::courant::essai(&mut e);
         crate::habitants::avancer(&mut e);
+        crate::installer::avancer(&mut e);
         if !e.ecran.fige() {
             jouer_image(&mut e, &actions, dt);
             crate::courant::avancer(&mut e, dt);
@@ -522,6 +529,19 @@ pub fn jouer() -> ! {
         if t2 - bilan.0 >= 1_000_000_000 {
             fps = bilan.1;
             secondes += 1;
+            if secondes == 5 {
+                // Le monde tourne depuis 5 s : un système à l'essai (une mise à jour) se confirme.
+                (s().systeme)(services::systeme::CONFIRMER);
+            }
+            // Une mise à jour n'a pas démarré : le système d'avant a repris, on le dit une fois dans le monde.
+            if !repli_dit && e.ecran == Ecran::Jeu {
+                repli_dit = true;
+                let r = ((s().systeme)(services::systeme::ETAT) >> 24) as u8;
+                if r != 0 {
+                    e.message = Some((String::from("La mise à jour n'a pas démarré : retour à la version d'avant"), 8.0));
+                    journal!("Monde : la mise a jour en {} n'a pas demarre, la version d'avant tourne\n", r as char);
+                }
+            }
             if secondes % 10 == 2 {
                 journal!(
                     "Monde : {} images/s (dessin {} ms, monde {} ms), {}x{}, {} faces\n",
@@ -552,6 +572,15 @@ pub fn jouer() -> ! {
         if t < fin {
             (s().dormir)((fin - t) / 1000);
         }
+    }
+}
+
+/// Enregistre tout de suite ce qui a changé, et attend que ce soit écrit.
+pub(crate) fn enregistrer_maintenant(e: &mut Etat) {
+    e.enregistre = 0;
+    enregistrer(e, ns().max(ENREGISTREMENT));
+    while enregistreur::present() && !enregistreur::libre() {
+        (s().dormir)(10_000);
     }
 }
 
@@ -644,6 +673,7 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
                     Ecran::Formulaire => crate::habitants::touche_formulaire(e, ev.usage, ev.caractere),
                     Ecran::Reglages(p) => crate::habitants::touche_reglages(e, p, ev.usage, ev.caractere),
                     Ecran::Habitants => crate::habitants::touche_habitants(e, ev.usage),
+                    Ecran::Installation => crate::installer::touche(e, ev.usage),
                     _ => crate::habitants::touche_journal(e, ev.usage),
                 }
             }
@@ -717,6 +747,7 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         _ if matches!(e.ecran, Ecran::Carnet(_) | Ecran::Machine(_)) => {}
         T_ECHAP => e.ecran = if e.ecran == Ecran::Pause { Ecran::Jeu } else { Ecran::Pause },
         T_HABITANTS if e.ecran == Ecran::Pause => crate::habitants::ouvrir_habitants(e),
+        T_INSTALLER if e.ecran == Ecran::Pause => crate::installer::ouvrir(e),
         T_REGLAGES if e.ecran == Ecran::Jeu => crate::habitants::ouvrir_reglages(e),
         T_RENTRER if e.ecran == Ecran::Pause && crate::antenne::en_visite(e) => {
             crate::antenne::quitter(e);

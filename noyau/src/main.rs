@@ -71,6 +71,7 @@ mod serie;
 mod son;
 mod virtio;
 mod stockage;
+mod systeme;
 mod tas;
 mod taches;
 mod verrou;
@@ -115,7 +116,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase M)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase N)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -205,6 +206,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     taches::lancer("entrées", echo_entrees, 0);
 
     // Disques.
+    stockage::regler_demarrage(&infos.volume);
     for f in fonctions {
         match f.classe {
             0x010601 => {
@@ -247,6 +249,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
         afficher!("{}\n", ligne);
     }
     let demarrage = volumes(infos);
+    systeme::init(infos);
     if demarrage.is_some() && !infos.option("sans-programmes") {
         taches::lancer("programmes", lancer_programmes, 0);
     }
@@ -290,8 +293,8 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let y_etat = CONSOLE.prendre().as_ref().map_or(0, |c| c.y);
 
     // Le moteur du monde prend l'écran, le clavier et la souris.
-    if !infos.option("sans-monde") {
-        monde::lancer(infos, demarrage.as_ref());
+    if !infos.option("sans-monde") && !monde::lancer(infos, demarrage.as_ref()) && systeme::en_essai() {
+        systeme::echouer("le monde ne se lance pas");
     }
 
     // Cette tâche (le fil de démarrage) affiche l'état du système quatre fois par seconde.
@@ -410,7 +413,7 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
     demarrage
 }
 
-/// Programmes d'essai (dans `\\VOXELASM\\PROGRAMMES`), lancés en même temps : calcul dans plusieurs fils,
+/// Programmes d'essai (dans `/SYSTEME/PROGRAMMES`), lancés en même temps : calcul dans plusieurs fils,
 /// fautes de toutes sortes (seul le fautif s'arrête), fichiers, canaux et mémoire partagée, signaux et droits,
 /// programme en C.
 fn lancer_programmes(_: usize) {
@@ -428,7 +431,7 @@ fn lancer_programmes(_: usize) {
     ];
     let mut lances = Vec::new();
     for (nom, arguments, droits) in liste {
-        let chemin = alloc::format!("/VOXELASM/PROGRAMMES/{}.ELF", nom);
+        let chemin = alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom);
         match processus::lancer_programme(&chemin, arguments, droits) {
             Ok(pid) => lances.push((pid, nom)),
             Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),
@@ -447,7 +450,7 @@ fn lancer_programmes(_: usize) {
 fn essai_reseau(arg: usize) {
     let serveur = *unsafe { alloc::boxed::Box::from_raw(arg as *mut alloc::string::String) };
     for (nom, arguments) in [("SONDE", alloc::format!("{} 7000", serveur)), ("RESEAUC", serveur.clone())] {
-        let chemin = alloc::format!("/VOXELASM/PROGRAMMES/{}.ELF", nom);
+        let chemin = alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom);
         match processus::lancer_programme(&chemin, &arguments, appels::DROIT_RESEAU | appels::DROIT_LIRE) {
             Ok(pid) => {
                 let code = processus::attendre(pid).unwrap_or(-1);

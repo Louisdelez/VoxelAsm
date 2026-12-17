@@ -1,11 +1,13 @@
 //! Le magasin du monde sur sa partition (type MBR 0x7F ou GPT `partitions::MAGASIN_GPT`) : ouvert quand le disque
 //! arrive, préparé s'il est neuf (ses deux premiers blocs entièrement à zéro), oublié quand le disque part. Un seul
-//! magasin à la fois : le premier trouvé.
+//! magasin à la fois : celui du disque de démarrage s'il en a un (même trouvé après un autre, tant que personne ne
+//! s'est servi du premier), sinon le premier trouvé.
 
 extern crate alloc;
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use magasin::{BLOC, Erreur, Magasin, Op, Support};
 
@@ -39,14 +41,51 @@ struct Ouvert {
     m: Magasin<SupportDisque>,
     /// Disque entier qui le porte.
     disque: u32,
+    /// Sur le disque de démarrage.
+    demarrage: bool,
 }
 
 static MAGASIN: Exclusif<Option<Ouvert>> = Exclusif::new(None);
+/// Quelqu'un s'est servi du magasin ouvert : il ne sera plus remplacé.
+static UTILISE: AtomicBool = AtomicBool::new(false);
 
 /// Le magasin, s'il y en a un : `f` est appelé avec lui (les autres attendent).
 pub fn avec<R>(f: impl FnOnce(&mut Magasin<SupportDisque>) -> R) -> Option<R> {
     let mut g = MAGASIN.prendre();
+    UTILISE.store(true, Ordering::Relaxed);
     g.as_mut().map(|o| f(&mut o.m))
+}
+
+/// Le disque entier qui porte le magasin ouvert.
+pub fn disque() -> Option<u32> {
+    MAGASIN.prendre().as_ref().map(|o| o.disque)
+}
+
+/// Copie le magasin ouvert, bloc à bloc, au secteur `lba` du disque `cible` (rien ne l'écrit pendant ce temps).
+/// Rend le nombre de secteurs copiés.
+pub fn copier(cible: &Disque, lba: u64, secteurs: u64) -> Result<u64, &'static str> {
+    let g = MAGASIN.prendre();
+    let o = g.as_ref().ok_or("pas de magasin")?;
+    let source = &o.m.support().disque;
+    if source.taille_secteur != cible.taille_secteur {
+        return Err("tailles de secteur differentes");
+    }
+    let total = source.secteurs;
+    if total > secteurs || lba + total > cible.secteurs {
+        return Err("place insuffisante");
+    }
+    let morceau = 256 * 4096 / u64::from(source.taille_secteur);
+    let mut t = alloc::vec![0u8; (morceau * u64::from(source.taille_secteur)) as usize];
+    let mut fait = 0;
+    while fait < total {
+        let k = (total - fait).min(morceau);
+        let octets = (k * u64::from(source.taille_secteur)) as usize;
+        source.lire(fait, &mut t[..octets]).map_err(|_| "lecture impossible")?;
+        cible.ecrire(lba + fait, &t[..octets]).map_err(|_| "ecriture impossible")?;
+        fait += k;
+    }
+    cible.vider().map_err(|_| "ecriture impossible")?;
+    Ok(total)
 }
 
 pub fn present() -> bool {
@@ -67,8 +106,8 @@ fn identifiant() -> [u8; 16] {
     id
 }
 
-/// Une partition du magasin vient d'arriver.
-pub fn brancher(p: &Partition) {
+/// Une partition du magasin vient d'arriver (`demarrage` : sur le disque de démarrage).
+pub fn brancher(p: &Partition, demarrage: bool) {
     let d = &p.disque;
     let parent = d.partition.map_or(d.numero, |x| x.0);
     let ts = u64::from(d.taille_secteur);
@@ -77,9 +116,14 @@ pub fn brancher(p: &Partition) {
         return;
     }
     let mut g = MAGASIN.prendre();
-    if g.is_some() {
-        journal!("Magasin : un autre magasin est déjà ouvert, disque {} partition {} laissée\n", parent, p.numero);
-        return;
+    if let Some(o) = g.as_ref() {
+        if demarrage && !o.demarrage && !UTILISE.load(Ordering::Relaxed) {
+            journal!("Magasin : celui du disque de demarrage ({}) passe avant celui du disque {}\n", parent, o.disque);
+            *g = None;
+        } else {
+            journal!("Magasin : un autre magasin est déjà ouvert, disque {} partition {} laissée\n", parent, p.numero);
+            return;
+        }
     }
     let support = SupportDisque { disque: d.clone(), par_bloc: BLOC as u64 / ts };
     let debut = horloge::ns();
@@ -128,7 +172,7 @@ pub fn brancher(p: &Partition) {
             return;
         }
     };
-    *g = Some(Ouvert { m, disque: parent });
+    *g = Some(Ouvert { m, disque: parent, demarrage });
 }
 
 /// Un disque est parti : le magasin aussi s'il était dessus.

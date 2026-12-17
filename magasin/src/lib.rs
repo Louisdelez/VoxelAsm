@@ -274,7 +274,8 @@ impl<S: Support> Magasin<S> {
         Ok(m)
     }
 
-    /// Ouvre le magasin du support : relit le journal.
+    /// Ouvre le magasin du support : relit le journal. Un magasin copié sur un support plus grand (une
+    /// installation) garde sa taille : le reste du support n'est pas utilisé.
     pub fn ouvrir(mut s: S) -> Resultat<Magasin<S>> {
         let blocs = s.blocs();
         if blocs < MIN_BLOCS {
@@ -291,7 +292,11 @@ impl<S: Support> Magasin<S> {
                 continue;
             }
             magie = true;
-            if lu32(&b, BLOC - 4) != crc32c(0, &b[..BLOC - 4]) || lu32(&b, 8) != VERSION || lu64(&b, 16) != blocs {
+            if lu32(&b, BLOC - 4) != crc32c(0, &b[..BLOC - 4])
+                || lu32(&b, 8) != VERSION
+                || lu64(&b, 16) > blocs
+                || lu64(&b, 16) < MIN_BLOCS
+            {
                 continue;
             }
             if meilleur.is_none_or(|m| lu64(&b, 40) > lu64(&m, 40)) {
@@ -302,7 +307,7 @@ impl<S: Support> Magasin<S> {
             return Err(if magie { Erreur::Corrompu } else { Erreur::PasUnMagasin });
         };
         let mut m = Magasin {
-            l: blocs - ENTETES,
+            l: lu64(&e, 16) - ENTETES,
             s,
             id: e[24..40].try_into().unwrap(),
             generation: lu64(&e, 40),
@@ -348,6 +353,11 @@ impl<S: Support> Magasin<S> {
 
     pub fn date_creation(&self) -> u64 {
         self.date_creation
+    }
+
+    /// Le support (pour le copier tel quel).
+    pub fn support(&self) -> &S {
+        &self.s
     }
 
     pub fn etat(&self) -> Etat {

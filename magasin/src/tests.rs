@@ -248,6 +248,41 @@ fn effacer_le_passe() {
     }
 }
 
+/// Un magasin copié tel quel sur un disque plus grand (une installation) s'ouvre, garde sa taille et continue ;
+/// sur un plus petit, il est refusé.
+#[test]
+fn copie_sur_un_plus_grand() {
+    let mut m = Magasin::formater(Disque::new(128), [3; 16], 1).unwrap();
+    // Assez d'écritures pour faire tourner le journal.
+    for i in 0..400u32 {
+        m.ecrire(&[Op::Poser(std::format!("k{}", i % 7).as_bytes(), &[i as u8; 3000])], u64::from(i)).unwrap();
+    }
+    let d = m.fermer();
+    let mut grand = Disque::new(512);
+    for (k, b) in d.sur.iter().enumerate() {
+        grand.sur[k] = *b;
+        grand.vue[k] = *b;
+    }
+    let mut m = Magasin::ouvrir(grand).unwrap();
+    assert_eq!(m.etat().blocs, 128);
+    assert_eq!(m.lire(b"k3").unwrap().as_deref(), Some(&[(395 % 256) as u8; 3000][..]));
+    for i in 400..800u32 {
+        m.ecrire(&[Op::Poser(std::format!("k{}", i % 7).as_bytes(), &[i as u8; 3000])], u64::from(i)).unwrap();
+    }
+    let d = m.fermer();
+    let mut m = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+    assert_eq!(m.lire(b"k0").unwrap().as_deref(), Some(&[(798 % 256) as u8; 3000][..]));
+    // Sur un disque plus petit : refusé.
+    let m = Magasin::formater(Disque::new(128), [3; 16], 1).unwrap();
+    let d = m.fermer();
+    let mut petit = Disque::new(64);
+    for k in 0..64 {
+        petit.sur[k] = d.sur[k];
+        petit.vue[k] = d.sur[k];
+    }
+    assert_eq!(Magasin::ouvrir(petit).err(), Some(Erreur::Corrompu));
+}
+
 #[test]
 fn pas_un_magasin_ni_abime() {
     let mut d = Disque::new(128);

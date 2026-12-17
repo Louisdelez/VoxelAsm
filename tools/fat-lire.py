@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """fat-lire.py IMAGE CHEMIN : écrit sur la sortie le fichier CHEMIN (« /dossier/nom.txt », noms longs compris)
-de la première partition FAT32 (table MBR) de l'image IMAGE, sans la monter. Code 1 si le fichier est absent."""
+de la première partition FAT32 (table MBR ou GPT) de l'image IMAGE, sans la monter. Code 1 si le fichier est absent."""
 
 import struct
 import sys
@@ -14,6 +14,10 @@ def main():
     debut = 0
     if d[510:512] == b"\x55\xaa" and d[446 + 4] != 0 and d[3:11] != b"MSDOS5.0":
         debut = struct.unpack_from("<I", d, 446 + 8)[0] * 512
+        # Table GPT (MBR protecteur) : la première partition de la table GPT.
+        if d[446 + 4] == 0xEE and d[512:520] == b"EFI PART":
+            entrees = struct.unpack_from("<Q", d, 512 + 72)[0] * 512
+            debut = struct.unpack_from("<Q", d, entrees + 32)[0] * 512
     v = d[debut:]
     octets_secteur, secteurs_amas, reserves, fats = struct.unpack_from("<HBHB", v, 11)
     taille_fat = struct.unpack_from("<I", v, 36)[0]
@@ -40,6 +44,9 @@ def main():
                 if e[11] == 0x0F:
                     parts = e[1:11] + e[14:26] + e[28:32]
                     long.insert(0, parts.decode("utf-16-le").split("\x00")[0].replace("￿", ""))
+                    continue
+                if e[11] & 0x08:  # étiquette du volume
+                    long = []
                     continue
                 court = e[0:8].decode("latin-1").rstrip() + ("." + e[8:11].decode("latin-1").rstrip() if e[8:11].strip() else "")
                 nom = "".join(long) or court

@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -138,6 +138,20 @@ pub const UDP_RECEVOIR: u64 = 45;
 pub const ECHO: u64 = 46;
 /// `(tampon, n)` : remplit le tampon de hasard (RDRAND, sinon horloge mêlée) ; n ≤ 4096. Sans droit.
 pub const ALEATOIRE: u64 = 47;
+/// `(opération)` : les emplacements du système (module [`systeme`]).
+pub const SYSTEME: u64 = 48;
+
+/// Le système est rangé deux fois sur son volume (`/VOXELASM/A`, `/VOXELASM/B`). `/SYSTEME/…` est l'emplacement
+/// qui tourne, `/RELEVE/…` l'autre : une mise à jour s'y écrit (droit `DROIT_ECRIRE`), puis demande à être essayée
+/// au prochain démarrage ; si elle ne démarre pas, la machine revient d'elle-même à la version d'avant.
+pub mod systeme {
+    /// → `emplacement | relève << 8 | essai << 16 | repli << 24` (lettres `b'A'`/`b'B'` ; 0 : système sans
+    /// emplacement) ; essai : 1 si ce système est une mise à jour à l'essai ; repli : la relève abandonnée à ce
+    /// démarrage. Sans droit.
+    pub const ETAT: u64 = 0;
+    /// Essayer la relève au prochain démarrage (`DROIT_ECRIRE`).
+    pub const ESSAYER: u64 = 1;
+}
 
 pub mod reseau {
     /// L'état de la carte réseau.

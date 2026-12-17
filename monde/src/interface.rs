@@ -462,6 +462,7 @@ pub fn dessiner(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f
         Ecran::Formulaire => crate::habitants::dessiner_formulaire_monde(e, im),
         Ecran::Journal => crate::habitants::dessiner_journal(e, im),
         Ecran::Reglages(p) => crate::habitants::dessiner_reglages(e, p, im),
+        Ecran::Installation => crate::installer::dessiner(e, im),
         Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_) => sac(e, im),
     }
 }
@@ -520,6 +521,7 @@ fn pause(e: &Etat, im: &mut Image, t: i32) {
         &mode,
         "V : voler (création)   T : une heure de plus",
         "G : à qui est ce coffre, cette machine   H : habitants et sécurité",
+        "I : installer VoxelAsm sur un disque de la machine",
         "+ et - : distance   F5 F6 : résolution   F3 : infos",
         "",
         if crate::antenne::en_visite(e) { "R : rentrer chez soi   Échap : reprendre" } else { "Échap : reprendre" },

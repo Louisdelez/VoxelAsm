@@ -43,7 +43,7 @@ pub fn quitter(code: i32) -> ! {
     unreachable!()
 }
 
-/// Lance un programme (`/VOXELASM/PROGRAMMES/ECHO.ELF`…) avec ces arguments, ces droits (au plus les siens) et
+/// Lance un programme (`/SYSTEME/PROGRAMMES/ECHO.ELF`…) avec ces arguments, ces droits (au plus les siens) et
 /// ces objets (qui deviennent ses objets 3, 4…). Rend son numéro.
 pub fn lancer(chemin: &str, arguments: &str, droits: u32, objets: &[u32]) -> Resultat<u64> {
     let mut liste = [u32::MAX; 17];

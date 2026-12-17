@@ -95,6 +95,11 @@ fn arreter_autres() {
     }
 }
 
+/// La table des services d'exécution du firmware (0 sans).
+pub fn services_execution() -> u64 {
+    SERVICES_EXECUTION.load(Ordering::Relaxed)
+}
+
 /// Appelle `ResetSystem` des services d'exécution du firmware (0 : redémarrage, 2 : extinction).
 fn reinit_firmware(genre: u32) {
     let rt = SERVICES_EXECUTION.load(Ordering::Relaxed);

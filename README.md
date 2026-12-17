@@ -25,9 +25,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | K | Circuits : câbles, jonctions, bascules, horloges, capteurs, vérins ; compilés en code machine ; machines allumées | ✅ |
 | L | Réseau et Internet : Ethernet, TCP/IP, TLS 1.3 ; l'antenne : visites entre mondes, lettres chiffrées, mises à jour signées | ✅ |
 | M | Habitants et sécurité : comptes, magasin chiffré (AES-NI), coffres privés, partagés ou publics, droits des programmes, journal | ✅ |
-| N – Q | Installation, virtualisation… | ⬜ |
+| N | Installation depuis le monde (disque entier ou à côté d'un autre système, entrée UEFI) ; mises à jour A/B avec retour à la version d'avant | ✅ |
+| O – Q | Virtualisation, compatibilité, matériel étendu | ⬜ |
 
-![Phase M : le journal de sécurité d'un monde à deux habitants](docs/images/phase-m.png)
+![Phase N : VoxelAsm installé depuis le monde, à côté d'un autre système](docs/images/phase-n.png)
 
 ![Phase L : un ami en visite dans le monde, l'antenne et ses lettres](docs/images/phase-l.png)
 

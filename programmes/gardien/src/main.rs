@@ -34,11 +34,11 @@ fn principal() -> i32 {
         Ok(()) => println!("écriture permise ?"),
         Err(e) => println!("écriture refusée : {}", e),
     }
-    match processus::lancer("/VOXELASM/PROGRAMMES/BONJOUR.ELF", "", DROITS_TOUS, &[]) {
+    match processus::lancer("/SYSTEME/PROGRAMMES/BONJOUR.ELF", "", DROITS_TOUS, &[]) {
         Ok(_) => println!("lancement permis ?"),
         Err(e) => println!("lancement refusé : {}", e),
     }
-    match fichier::dossier("/VOXELASM/PROGRAMMES") {
+    match fichier::dossier("/SYSTEME/PROGRAMMES") {
         Ok(l) => println!("lecture permise : {} programmes", l.len()),
         Err(e) => println!("lecture refusée : {}", e),
     }

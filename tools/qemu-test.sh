@@ -3,7 +3,7 @@
 #   - démarrage sur q35 avec un disque NVMe (GPT), un contrôleur USB 3 (clavier, souris, clé, concentrateur avec
 #     un second clavier), touches et souris envoyées, clé branchée puis retirée derrière le concentrateur, puis
 #     bouton d'alimentation : la machine doit s'éteindre (QEMU s'arrête seul) ;
-#     Pendant ce temps, les programmes d'essai (\VOXELASM\PROGRAMMES, en Rust et en C) tournent isolés : calcul
+#     Pendant ce temps, les programmes d'essai (\VOXELASM\A\PROGRAMMES, en Rust et en C) tournent isolés : calcul
 #     dans plusieurs fils, fautes (seul le fautif s'arrête), fichiers, canaux, mémoire partagée, signaux, droits ;
 #   - démarrage sur l'ancienne machine pc (clavier et souris PS/2) et avec 6 Gio de mémoire ;
 #   - fichiers : deux démarrages de suite écrivent sur le disque SATA, le disque NVMe et une clé USB ; les
@@ -19,6 +19,11 @@
 #   - les circuits (option test-circuits, après le bureau) : levier, câbles, lampe, jonction ET, horloge et
 #     bascule, vérin, porte, sceau (instantané du magasin), compteur de 8 bits compilé en code machine (comparé à
 #     l'interprète à chaque pas), machine allumée par le circuit et programme qui l'alimente ; repris ensuite.
+#   - mises à jour A/B : une relève bonne (essayée, confirmée, devenue l'active), un noyau illisible, un moteur
+#     du monde abîmé, une panique pendant l'essai : chaque fois, retour à la version d'avant ;
+#   - installation depuis la clé, dans le monde (option test-installer) : sur un disque NVMe vide (disque entier),
+#     et à côté d'un « autre système » (sa partition EFI partagée, ses données intactes) ; le disque installé
+#     démarre ensuite seul, par l'entrée de démarrage écrite dans les variables du firmware, avec ce monde.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -40,7 +45,8 @@ volume() {
 }
 # image NOM [OPTIONS] [manuel] : clé de démarrage avec le système de build/esp, et ce texte dans
 # \VOXELASM\OPTIONS.TXT. Sauf « manuel », un habitant d'essai entre sans clavier (option test-compte=). Avec
-# GARDER=1, le magasin d'une image déjà là est gardé (seules les options et le système changent).
+# GARDER=1, le magasin d'une image déjà là est gardé (seules les options et le système changent). PREP : des
+# commandes lancées dans l'arborescence de la partition avant de la créer (emplacement B, ETAT.TXT…).
 image() {
     rm -rf "$OUT/esp"
     cp -R build/esp "$OUT/esp"
@@ -49,6 +55,7 @@ image() {
     opt=${2:-}
     [ "${3:-}" != manuel ] && [ "${opt#*test-compte=}" = "$opt" ] && opt="$opt test-compte=essai:mot-de-passe-essai"
     [ -n "$opt" ] && printf '%s\n' "$opt" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
+    [ -n "${PREP:-}" ] && (cd "$OUT/esp" && eval "$PREP")
     hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 64m -format UDTO "$OUT/fat"
     /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32 ${GARDER:+garder}
     rm -rf "$OUT/esp" "$OUT/fat.cdr"
@@ -381,7 +388,7 @@ export RESEAU_FICHIERS="$FICHIERS"
 mkdir -p "$FICHIERS" "$OUT/maj-source/PROGRAMMES"
 cp "$PKI/racine.der" "$FICHIERS/"
 printf 'Mise a jour d essai\n' > "$OUT/maj-source/NOTE.TXT"
-cp build/esp/VOXELASM/PROGRAMMES/BONJOUR.ELF "$OUT/maj-source/PROGRAMMES/BONJOUR.ELF"
+cp build/esp/VOXELASM/A/PROGRAMMES/BONJOUR.ELF "$OUT/maj-source/PROGRAMMES/BONJOUR.ELF"
 /usr/bin/python3 -I tools/maj.py signer cles/maj.cle "$OUT/maj-source" "$FICHIERS/maj" essai-1 NOTE.TXT PROGRAMMES/BONJOUR.ELF > /dev/null
 /usr/bin/python3 -I tools/maj.py cle "$OUT/autre.cle" "$OUT/autre.pub" > /dev/null
 /usr/bin/python3 -I tools/maj.py signer "$OUT/autre.cle" "$OUT/maj-source" "$FICHIERS/fausse" essai-2 NOTE.TXT > /dev/null
@@ -476,6 +483,76 @@ attendre "$OUT/ancien2.log" "Surete : marque d'essai relue"
 arreter
 clair "$OUT/ancien.img" MARQUE-EN-CLAIR >> "$OUT/ancien2.log"
 
+# 12. Mises à jour A/B : l'emplacement B préparé à la main (copie de A, abîmée ou non), à l'essai pour deux
+# démarrages. Une bonne relève se confirme et devient l'active (relu au démarrage suivant) ; un noyau illisible,
+# un moteur du monde abîmé ou une panique pendant l'essai ramènent à A, qui dit au monde ce qui s'est passé.
+ESSAI_B='cp -R VOXELASM/A VOXELASM/B; printf "actif A\nessai B 2\n" > VOXELASM/ETAT.TXT'
+PREP="$ESSAI_B" image ab-bon
+PREP="$ESSAI_B; printf 'pas un ELF' > VOXELASM/B/NOYAU.ELF" image ab-noyau
+PREP="$ESSAI_B; head -c 300000 VOXELASM/B/MONDE.ELF | tail -c 1000 > VOXELASM/B/X; mv VOXELASM/B/X VOXELASM/B/MONDE.ELF" image ab-monde
+PREP="$ESSAI_B" image ab-panique test-panique
+PERSISTANT=1 lancer ab-bon1 ab-bon q35 256
+attendre "$OUT/ab-bon1.log" "Systeme : emplacement B confirme"
+sleep 1; arreter
+/usr/bin/python3 -I tools/fat-lire.py "$OUT/ab-bon.img" /VOXELASM/ETAT.TXT | sed 's/^/ETAT.TXT : /' >> "$OUT/ab-bon1.log" || true
+PERSISTANT=1 lancer ab-bon2 ab-bon q35 256
+attendre "$OUT/ab-bon2.log" "Monde : [0-9]+ images/s"
+arreter
+lancer ab-noyau ab-noyau q35 256
+attendre "$OUT/ab-noyau.log" "Monde : [0-9]+ images/s"
+arreter
+lancer ab-monde ab-monde q35 256
+attendre "$OUT/ab-monde.log" "Monde : la mise a jour en B n'a pas demarre"
+capture ab-repli
+arreter
+lancer ab-panique ab-panique q35 256
+attendre "$OUT/ab-panique.log" "retour a A"
+attendre "$OUT/ab-panique.log" "PANNE : Panique du noyau" 3
+arreter
+
+# 13. Installation depuis la clé, dans le monde (test-installer) : sur le disque NVMe (vide : disque entier ;
+# « autre système » : à côté), avec les variables du firmware dans une mémoire flash qu'on peut écrire. Puis le
+# disque NVMe démarre seul, par l'entrée Boot#### : l'habitant entre au clavier et retrouve le monde copié.
+VARS=tools/qemu/share/qemu/edk2-i386-vars.fd
+mkdir -p "$OUT/autre/EFI/AUTRE"
+printf 'un autre systeme\n' > "$OUT/autre/AUTRE.TXT"
+/usr/bin/python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes((i * 13) % 251 for i in range(300000)))' "$OUT/autre/EFI/AUTRE/AUTRE.EFI"
+volume autre-fat AUTRE NONE 100m "$OUT/autre"
+/usr/bin/python3 -I tools/autre-systeme.py creer "$OUT/installe-a-cote.img" "$OUT/autre-fat.img"
+rm -f "$OUT/autre-fat.img"
+mkfile -n 512m "$OUT/installe-entier.img"
+for mode in entier a-cote; do
+    image installeur-$mode "test-compte=ada:soleillune test-installer=$mode"
+    cp "$VARS" "$OUT/vars-$mode.fd"
+    for etape in 1 2; do
+        cle="-drive format=raw,file=$OUT/installeur-$mode.img,snapshot=on"
+        [ $etape = 2 ] && cle=
+        rm -f "$SOCK"
+        "$QEMU" -machine q35 -accel "$ACCEL" -smp "$SMP" -m 512 -net none -display none \
+            -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" -drive if=pflash,format=raw,file="$OUT/vars-$mode.fd" \
+            $cle -drive file="$OUT/installe-$mode.img",if=none,id=nv,format=raw -device nvme,serial=cible,drive=nv \
+            -serial file:"$OUT/installe-${mode}${etape}.log" -monitor unix:"$SOCK",server,nowait &
+        QEMU_PID=$!
+        if [ $etape = 1 ]; then
+            attendre "$OUT/installe-${mode}1.log" "Installation : essai fini"
+            capture installation-$mode
+        else
+            attendre "$OUT/installe-${mode}2.log" "Accueil : 1 habitant"
+            sleep 1
+            taper ada; monitor "sendkey tab"; taper soleillune; monitor "sendkey ret"
+            attendre "$OUT/installe-${mode}2.log" "Monde : [0-9]+ images/s"
+        fi
+        arreter
+    done
+    /usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-$mode.img" /VOXELASM/ETAT.TXT | sed 's/^/ETAT.TXT : /' >> "$OUT/installe-${mode}2.log" || true
+    dd if="$OUT/installe-$mode.img" of="$OUT/efi-$mode.img" bs=512 skip=2048 count=204800 2>/dev/null
+    fsck_msdos -n "$OUT/efi-$mode.img" >> "$OUT/installe-${mode}2.log" 2>&1 && echo "Volume EFI : fsck_msdos sans erreur" >> "$OUT/installe-${mode}2.log"
+    rm -f "$OUT/efi-$mode.img"
+done
+/usr/bin/python3 -I tools/autre-systeme.py verifier "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || true
+/usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-a-cote.img" /AUTRE.TXT | sed 's/^/AUTRE.TXT : /' >> "$OUT/installe-a-cote2.log" || true
+gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || true
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -547,7 +624,7 @@ verifier $P "\\[plante\\] attempt to divide by zero" "programmes : panique Rust 
 verifier $P "Programme PLANTE \\(processus [0-9]+\\) : code 101" "programmes : code de sortie d'une panique"
 verifier $P "plante arr.+t.+ par le signal 3 \\(acc.+s m.+moire interdit\\)" "programmes : le fautif est arrêté par un signal"
 verifier $P "\\[bonjour\\] Bonjour ! Processus [0-9]+, arguments .+un deux trois" "programmes : arguments"
-verifier $P "\\[bonjour\\] /VOXELASM contient : PROGRAMMES/" "programmes : lecture d'un dossier"
+verifier $P "\\[bonjour\\] /SYSTEME contient : .*PROGRAMMES/" "programmes : lecture d'un dossier (/SYSTEME, l'emplacement actif)"
 verifier $P "\\[bonjour\\] fichier .+crit et relu : 27 octets" "programmes : fichier écrit puis relu"
 verifier $P "\\[messager\\] envoy.+ .+trois.+, re.+u .+TROIS" "programmes : canal entre deux processus"
 verifier $P "\\[echo\\] lu dans la m.+moire partag.+e : .+Bonjour par la memoire partagee" "programmes : mémoire partagée lue par l'autre"
@@ -675,8 +752,10 @@ verifier reseau-e1000e "R.+seau : Intel e1000e " "réseau : carte Intel e1000e"
 verifier reseau "Processus [0-9]+ : sonde lanc.+, droits 0x2[0-9a-f]," "réseau : droit DROIT_RESEAU donné au programme"
 verifier reseau "\[antenne\] antenne : mise a jour refusee \(signature refusee" "antenne : mise à jour signée par une autre clé refusée"
 verifier reseau "\[antenne\] antenne : mise a jour essai-1, 2 fichier\(s\), signature bonne" "antenne : mise à jour signée acceptée"
-verifier reseau "\[antenne\] antenne : ecrit et relu /VOXELASM/PROGRAMMES/BONJOUR.ELF" "antenne : programme mis à jour, écrit et relu"
-verifier reseau "\[antenne\] antenne : mise a jour essai-1 appliquee" "antenne : mise à jour appliquée"
+verifier reseau "\[antenne\] antenne : releve preparee \([1-9][0-9]* octets copies\)" "antenne : relève préparée (copie du système actif)"
+verifier reseau "\[antenne\] antenne : ecrit et relu /RELEVE/PROGRAMMES/BONJOUR.ELF" "antenne : programme mis à jour dans la relève, écrit et relu"
+verifier reseau "Systeme : mise a jour prete en B, essayee au prochain demarrage" "antenne : relève à l'essai au prochain démarrage"
+verifier reseau "\[antenne\] antenne : mise a jour essai-1 prete, essayee au prochain demarrage" "antenne : mise à jour prête"
 verifier reseau "\[antenne\] antenne : telecharge bonjour.html \(26 octets\)" "antenne : page téléchargée dans le coffre"
 verifier hote "Antenne : monde ouvert aux visites \(port 7700\)" "antenne : monde ouvert aux visites"
 verifier visiteur "\[antenne\] antenne : voisin 1 Hote \(192\.168\.77\.1:7700\)" "antenne : monde voisin annoncé sur le réseau local"
@@ -719,7 +798,36 @@ verifier ancien1 "En clair dans le magasin : MARQUE-EN-CLAIR [1-9]" "migration :
 verifier ancien2 "Securite : ada : monde chiffre : [1-9][0-9]* valeurs scellees, [1-9][0-9]* blocs du passe effaces" "migration : monde chiffré à l'arrivée du premier habitant"
 verifier ancien2 "Surete : marque d'essai relue apres chiffrement : marque-en-clair-1234" "migration : valeurs relues après chiffrement"
 verifier ancien2 "En clair dans le magasin : MARQUE-EN-CLAIR 0 fois" "migration : plus rien en clair sur le disque (passé effacé)"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite panne panique ecriture pile; do
+verifier ab-bon1 "Systeme : emplacement B \(essai d'une mise a jour" "A/B : le chargeur essaie la relève B"
+verifier ab-bon1 "Systeme : emplacement B confirme, il devient l'actif" "A/B : le monde tourne, B confirmé"
+verifier ab-bon1 "ETAT.TXT : actif B" "A/B : B noté comme actif (ETAT.TXT relu par macOS)"
+verifier ab-bon2 "Systeme : emplacement B.?$" "A/B : B démarre ensuite comme l'actif"
+verifier ab-bon2 "\[bonjour\] /SYSTEME contient" "A/B : programmes lancés depuis B"
+verifier ab-noyau "la mise a jour en B .*retour a A" "A/B : noyau de B illisible, retour à A dès le chargeur"
+verifier ab-noyau "Monde : la mise a jour en B n'a pas demarre" "A/B : le monde dit que la mise à jour n'a pas démarré"
+verifier ab-monde "Systeme : l'essai de B echoue" "A/B : moteur du monde de B abîmé, l'essai échoue"
+verifier ab-monde "Systeme : emplacement A" "A/B : redémarrage sur A"
+verifier ab-monde "Monde : la mise a jour en B n'a pas demarre" "A/B : A tourne et le dit"
+verifier ab-panique "Systeme : panne pendant l'essai d'une mise a jour, redemarrage" "A/B : panique pendant l'essai, redémarrage"
+verifier ab-panique "la mise a jour en B .*retour a A" "A/B : après deux essais manqués, retour à A"
+for mode in entier a-cote; do
+    verifier installe-${mode}1 "Installation : essai fini" "installation $mode : finie"
+    verifier installe-${mode}1 "Installation : systeme copie \([0-9]+ fichiers" "installation $mode : système copié (emplacement A, chargeur)"
+    verifier installe-${mode}1 "Installation : monde copie \([0-9]+ secteurs\)" "installation $mode : monde copié (magasin chiffré)"
+    verifier installe-${mode}1 "Installation : entree de demarrage Boot[0-9A-F]{4} en tete de BootOrder" "installation $mode : entrée de démarrage du firmware"
+    verifier installe-${mode}2 "BdsDxe: starting Boot[0-9A-F]{4} \"VoxelAsm\" from HD\(1,GPT.*EFI.VOXELASM.BOOTX64.EFI" "installation $mode : le firmware démarre l'entrée VoxelAsm"
+    verifier installe-${mode}2 "Magasin : ouvert, disque 0 partition [23]" "installation $mode : magasin du disque installé ouvert"
+    verifier installe-${mode}2 "Securite : ada : entree" "installation $mode : l'habitant copié entre au clavier"
+    verifier installe-${mode}2 "Monde : partie reprise" "installation $mode : le monde copié est repris"
+    verifier installe-${mode}2 "ETAT.TXT : actif A" "installation $mode : emplacement A actif"
+    verifier installe-${mode}2 "Volume EFI : fsck_msdos sans erreur" "installation $mode : volume EFI vérifié par fsck_msdos"
+done
+verifier installe-entier1 "Installation : table GPT ecrite \(2 partitions\)" "installation entier : table GPT (EFI et monde)"
+verifier installe-entier1 "Installation : volume EFI prepare \(FAT32" "installation entier : volume EFI formaté"
+verifier installe-a-cote1 "Installation : table GPT ecrite \(3 partitions\)" "installation à côté : partition du monde ajoutée dans la place libre"
+verifier installe-a-cote2 "partition de donnees intacte" "installation à côté : données de l'autre système intactes"
+verifier installe-a-cote2 "AUTRE.TXT : un autre systeme" "installation à côté : fichiers de l'autre système intacts"
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite ab-repli installation-entier installation-a-cote panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

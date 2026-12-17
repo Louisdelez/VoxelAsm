@@ -137,6 +137,15 @@ pub fn retirer(numero: u32) {
     t.retain(|d| !d.retire());
 }
 
+/// Retire les partitions d'un disque entier (sa table va être relue), pas le disque.
+pub fn retirer_partitions(numero: u32) {
+    let mut t = DISQUES.prendre();
+    for d in t.iter().filter(|d| d.partition.is_some_and(|p| p.0 == numero)) {
+        d.retire.store(true, Ordering::Relaxed);
+    }
+    t.retain(|d| !d.retire());
+}
+
 pub fn liste() -> Vec<Arc<Disque>> {
     DISQUES.prendre().clone()
 }

@@ -1,7 +1,9 @@
 //! Chargeur UEFI du système (`\EFI\BOOT\BOOTX64.EFI`).
 //!
-//! 1. lit le noyau (`\VOXELASM\NOYAU.ELF`) et les options (`\VOXELASM\OPTIONS.TXT`, facultatif) sur le volume de
-//!    démarrage ;
+//! 1. choisit l'emplacement du système (`\VOXELASM\A\` ou `\VOXELASM\B\`, d'après `\VOXELASM\ETAT.TXT` : voir
+//!    `demarrage::ab` ; essai d'une mise à jour, retour à l'emplacement actif si elle ne démarre pas), y lit le
+//!    noyau (`NOYAU.ELF`) et le moteur du monde (`MONDE.ELF`), et les options (`\VOXELASM\OPTIONS.TXT`, facultatif)
+//!    sur le volume de démarrage ;
 //! 2. copie le noyau en mémoire et prépare les tables des pages : mémoire vue à l'identique (pages de 1 Gio si le
 //!    processeur les connaît, sinon de 2 Mio) jusqu'au bout de la carte de la mémoire et de l'écran, noyau en haut
 //!    de l'espace d'adressage ;
@@ -19,6 +21,7 @@ use core::fmt::{self, Write};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
+use demarrage::ab::{self, Etat};
 use demarrage::{Ecran, FormatPixel, InfosDemarrage, MAGIE, NOYAU_VIRTUEL, OPTIONS_MAX, VolumeDemarrage};
 use efi::*;
 
@@ -132,10 +135,43 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
     let mut racine: *mut Fichier = null_mut();
     verifier(unsafe { ((*volume).ouvrir_volume)(volume, &mut racine) }, "volume de demarrage illisible")?;
 
-    let noyau = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\NOYAU.ELF"))? }
-        .ok_or("noyau absent : \\VOXELASM\\NOYAU.ELF")?;
+    // L'emplacement du système : l'actif, ou la relève d'une mise à jour à essayer.
+    let texte_etat = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\ETAT.TXT"))? };
+    let mut etat = texte_etat.map(Etat::lire).unwrap_or_default();
+    let mut choix = ab::choisir(&etat);
+    let mut repli = choix.repli.unwrap_or(0);
+    if let Some(c) = choix.repli {
+        ecrire!("Systeme : la mise a jour en {} n'a pas demarre, retour a {}\n", c as char, choix.emplacement as char);
+    }
+    // Un système rangé à l'ancienne (sans emplacement) démarre encore.
+    let ancien = texte_etat.is_none() && unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\A\\NOYAU.ELF"))? }.is_none();
+    let (noyau, monde, emplacement) = if ancien {
+        let noyau = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\NOYAU.ELF"))? }.ok_or("noyau absent : \\VOXELASM\\NOYAU.ELF")?;
+        (noyau, unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\MONDE.ELF"))? }, 0)
+    } else {
+        let mut lu = unsafe { lire_emplacement(bs, racine, choix.emplacement)? };
+        if lu.is_none() && choix.essai {
+            // La relève est illisible : elle ne sera pas essayée.
+            ecrire!("Systeme : la mise a jour en {} est illisible, retour a {}\n", choix.emplacement as char, etat.actif as char);
+            repli = choix.emplacement;
+            choix = ab::Choix { emplacement: etat.actif, essai: false, repli: Some(repli), nouvel: Some(etat.echouer(repli)) };
+            lu = unsafe { lire_emplacement(bs, racine, choix.emplacement)? };
+        }
+        let (noyau, monde) = lu.ok_or("noyau absent ou illisible (\\VOXELASM\\A ou B\\NOYAU.ELF)")?;
+        (noyau, monde, choix.emplacement)
+    };
+    if let Some(n) = choix.nouvel {
+        etat = n;
+        let mut t = [0u8; ab::ETAT_MAX];
+        let n = etat.ecrire(&mut t);
+        if let Err(e) = unsafe { ecrire_fichier(racine, w!("\\VOXELASM\\ETAT.TXT"), &t[..n]) } {
+            ecrire!("Systeme : etat non ecrit ({})\n", e);
+        }
+    }
+    if emplacement != 0 {
+        ecrire!("Systeme : emplacement {}{}\n", emplacement as char, if choix.essai { " (essai d'une mise a jour)" } else { "" });
+    }
     let options = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\OPTIONS.TXT"))? };
-    let monde = unsafe { lire_fichier(bs, racine, w!("\\VOXELASM\\MONDE.ELF"))? };
     ecrire!("Noyau lu : {} octets\n", noyau.len());
     if let Some(m) = monde {
         ecrire!("Monde lu : {} octets\n", m.len());
@@ -234,6 +270,9 @@ unsafe fn principal(image: Handle, st: *mut TableSysteme) -> Resultat<()> {
     infos.identite_fin = fin;
     infos.tsc_hz = tsc_hz;
     infos.volume = volume_demarrage;
+    infos.emplacement = emplacement;
+    infos.essai = u8::from(choix.essai);
+    infos.repli = repli;
     if volume_demarrage.genre_signature != 0 {
         ecrire!("Volume de demarrage : partition {}, secteur {}\n", volume_demarrage.numero, volume_demarrage.debut);
     }
@@ -307,6 +346,48 @@ unsafe fn lire_fichier(
     }
     unsafe { ((*f).fermer)(f) };
     Ok(Some(unsafe { core::slice::from_raw_parts(tampon, taille) }))
+}
+
+/// Le noyau et le moteur du monde de l'emplacement `e` ; `None` si le noyau manque ou n'est pas un ELF.
+unsafe fn lire_emplacement(
+    bs: &ServicesDemarrage,
+    racine: *mut Fichier,
+    e: u8,
+) -> Resultat<Option<(&'static [u8], Option<&'static [u8]>)>> {
+    let chemin = |nom: &str| {
+        let mut c = [0u16; 40];
+        for (i, u) in "\\VOXELASM\\".encode_utf16().chain([u16::from(e), u16::from(b'\\')]).chain(nom.encode_utf16()).enumerate() {
+            c[i] = u;
+        }
+        c
+    };
+    let n = chemin("NOYAU.ELF");
+    let Some(noyau) = (unsafe { lire_fichier(bs, racine, n.as_ptr())? }) else { return Ok(None) };
+    if noyau.len() < 64 || &noyau[..4] != b"\x7fELF" {
+        return Ok(None);
+    }
+    let m = chemin("MONDE.ELF");
+    Ok(Some((noyau, unsafe { lire_fichier(bs, racine, m.as_ptr())? })))
+}
+
+/// Remplace un fichier (supprimé puis recréé) par `donnees`, écrites sur le support.
+unsafe fn ecrire_fichier(racine: *mut Fichier, chemin: *const u16, donnees: &[u8]) -> Resultat<()> {
+    let mut f: *mut Fichier = null_mut();
+    if unsafe { ((*racine).ouvrir)(racine, &mut f, chemin, LECTURE | ECRITURE_FICHIER, 0) } == SUCCES {
+        unsafe { ((*f).supprimer)(f) };
+    }
+    verifier(
+        unsafe { ((*racine).ouvrir)(racine, &mut f, chemin, LECTURE | ECRITURE_FICHIER | CREATION, 0) },
+        "fichier impossible a creer",
+    )?;
+    let mut n = donnees.len();
+    let s = unsafe { ((*f).ecrire)(f, &mut n, donnees.as_ptr()) };
+    unsafe {
+        ((*f).vider)(f);
+        ((*f).fermer)(f);
+    }
+    verifier(s, "ecriture impossible")?;
+    if n != donnees.len() { Err("ecriture incomplete") } else { Ok(()) }
 }
 
 unsafe fn allouer(bs: &ServicesDemarrage, taille: usize) -> Resultat<*mut u8> {

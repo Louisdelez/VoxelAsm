@@ -1,5 +1,5 @@
 //! Connexions chiffrées (TLS 1.3) : le client de la caisse `chiffre` au-dessus d'une connexion TCP, vérifié par
-//! les racines de confiance de `/VOXELASM/RACINES.BIN` (droit de lire).
+//! les racines de confiance de `/SYSTEME/RACINES.BIN` (droit de lire).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,7 +16,7 @@ fn racines() -> Result<&'static [u8], String> {
     if let Some(r) = unsafe { *(&raw const RACINES) } {
         return Ok(r);
     }
-    let d = fichier::lire("/VOXELASM/RACINES.BIN").map_err(|e| alloc::format!("racines de confiance : {}", e))?;
+    let d = fichier::lire("/SYSTEME/RACINES.BIN").map_err(|e| alloc::format!("racines de confiance : {}", e))?;
     let r: &'static [u8] = alloc::boxed::Box::leak(d.into_boxed_slice());
     unsafe { *(&raw mut RACINES) = Some(r) };
     Ok(r)

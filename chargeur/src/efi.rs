@@ -143,17 +143,24 @@ pub struct SystemeFichiers {
 }
 
 pub const LECTURE: u64 = 1;
+pub const ECRITURE_FICHIER: u64 = 2;
+pub const CREATION: u64 = 1 << 63;
 
 #[repr(C)]
 pub struct Fichier {
     pub revision: u64,
     pub ouvrir: unsafe extern "efiapi" fn(*mut Fichier, *mut *mut Fichier, *const u16, u64, u64) -> Status,
     pub fermer: unsafe extern "efiapi" fn(*mut Fichier) -> Status,
-    pub supprimer: usize,
+    /// Supprime le fichier (et le ferme).
+    pub supprimer: unsafe extern "efiapi" fn(*mut Fichier) -> Status,
     pub lire: unsafe extern "efiapi" fn(*mut Fichier, *mut usize, *mut u8) -> Status,
-    pub ecrire: usize,
+    pub ecrire: unsafe extern "efiapi" fn(*mut Fichier, *mut usize, *const u8) -> Status,
     pub position: unsafe extern "efiapi" fn(*mut Fichier, *mut u64) -> Status,
     pub placer: unsafe extern "efiapi" fn(*mut Fichier, u64) -> Status,
+    pub lire_infos: usize,
+    pub ecrire_infos: usize,
+    /// Écrit sur le support ce qui est encore en mémoire.
+    pub vider: unsafe extern "efiapi" fn(*mut Fichier) -> Status,
 }
 
 #[repr(C)]

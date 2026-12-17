@@ -38,6 +38,7 @@ pub mod processus;
 pub mod signal;
 pub mod son;
 pub mod sortie;
+pub mod systeme;
 pub mod temps;
 
 pub use alloc::{boxed::Box, format, string::String, string::ToString, vec, vec::Vec};

@@ -20,3 +20,4 @@ bench = false
 services = { path = "../services" }
 medias = { path = "../medias" }
 chiffre = { path = "../chiffre" }
+installation = { path = "../installation" }

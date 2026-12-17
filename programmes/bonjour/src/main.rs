@@ -15,9 +15,9 @@ fn principal() -> i32 {
     println!("en majuscules : {}", mots.join(" "));
     let s = temps::date();
     println!("date : {} jours et {} s depuis 1970, allumé depuis {} ms", s / 86400, s % 86400, temps::ns() / 1_000_000);
-    match fichier::dossier("/VOXELASM") {
-        Ok(l) => println!("/VOXELASM contient : {}", l.join(", ")),
-        Err(e) => println!("/VOXELASM illisible : {}", e),
+    match fichier::dossier("/SYSTEME") {
+        Ok(l) => println!("/SYSTEME contient : {}", l.join(", ")),
+        Err(e) => println!("/SYSTEME illisible : {}", e),
     }
     let texte = format!("Écrit par le processus {}.\n", voxel::numero());
     match fichier::ecrire("/VOXELASM/BONJOUR.TXT", texte.as_bytes()).and_then(|_| fichier::lire("/VOXELASM/BONJOUR.TXT")) {
