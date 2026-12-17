@@ -1,4 +1,4 @@
-//! Les blocs du monde (originaux, repris de la version 1).
+//! Les blocs du monde (originaux ; les 17 premiers repris de la version 1).
 
 pub const AIR: u8 = 0;
 pub const HERBE: u8 = 1;
@@ -17,11 +17,28 @@ pub const MINERAI_SOMBRE: u8 = 13;
 pub const MINERAI_FER: u8 = 14;
 pub const CRISTAL: u8 = 15;
 pub const TORCHE: u8 = 16;
-pub const NOMBRE: usize = 17;
+pub const ETABLI: u8 = 17;
+pub const FOURNEAU: u8 = 18;
+pub const COFFRE: u8 = 19;
+pub const COUCHETTE: u8 = 20;
+/// Ce qu'on laisse en tombant : un ballot qui garde tout (un coffre qui disparaît une fois vidé).
+pub const SACOCHE: u8 = 21;
+/// Portes : deux blocs (bas, haut) ; le battant traverse le bloc le long de x (`PORTE_X`) ou de z, fermé au
+/// milieu du bloc, ouvert contre un côté.
+pub const PORTE_X: u8 = 22;
+pub const PORTE_X_HAUT: u8 = 23;
+pub const PORTE_Z: u8 = 24;
+pub const PORTE_Z_HAUT: u8 = 25;
+pub const PORTE_X_OUVERTE: u8 = 26;
+pub const PORTE_X_HAUT_OUVERTE: u8 = 27;
+pub const PORTE_Z_OUVERTE: u8 = 28;
+pub const PORTE_Z_HAUT_OUVERTE: u8 = 29;
+pub const NOMBRE: usize = 30;
 
 pub const NOMS: [&str; NOMBRE] = [
     "Air", "Herbe", "Terre", "Pierre", "Sable", "Tronc", "Feuillage", "Planches", "Pavés", "Briques", "Eau", "Neige",
-    "Gravier", "Minerai sombre", "Minerai de fer", "Cristal", "Torche",
+    "Gravier", "Minerai sombre", "Minerai de fer", "Cristal", "Torche", "Établi", "Fourneau", "Coffre", "Couchette",
+    "Sacoche", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte",
 ];
 
 // Textures.
@@ -44,7 +61,21 @@ pub const T_SOMBRE: u8 = 15;
 pub const T_FER: u8 = 16;
 pub const T_CRISTAL: u8 = 17;
 pub const T_TORCHE: u8 = 18;
-pub const TEXTURES: usize = 19;
+pub const T_ETABLI: u8 = 19;
+pub const T_ETABLI_COTE: u8 = 20;
+pub const T_FOURNEAU: u8 = 21;
+pub const T_FOURNEAU_FACE: u8 = 22;
+pub const T_COFFRE: u8 = 23;
+pub const T_COUCHETTE: u8 = 24;
+pub const T_COUCHETTE_COTE: u8 = 25;
+pub const T_PORTE: u8 = 26;
+pub const T_SACOCHE: u8 = 27;
+// Créatures.
+pub const T_PELAGE: u8 = 28;
+pub const T_TROTTEUR_TETE: u8 = 29;
+pub const T_OMBRE: u8 = 30;
+pub const T_OMBRE_TETE: u8 = 31;
+pub const TEXTURES: usize = 32;
 
 /// Textures de chaque bloc : dessus, côtés, dessous.
 pub const FACES: [[u8; 3]; NOMBRE] = [
@@ -65,18 +96,64 @@ pub const FACES: [[u8; 3]; NOMBRE] = [
     [T_FER; 3],
     [T_CRISTAL; 3],
     [T_TORCHE; 3],
+    [T_ETABLI, T_ETABLI_COTE, T_PLANCHES],
+    [T_FOURNEAU, T_FOURNEAU_FACE, T_FOURNEAU],
+    [T_COFFRE; 3],
+    [T_COUCHETTE, T_COUCHETTE_COTE, T_PLANCHES],
+    [T_SACOCHE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
+    [T_PORTE; 3],
 ];
+
+#[inline]
+pub fn porte(b: u8) -> bool {
+    (PORTE_X..=PORTE_Z_HAUT_OUVERTE).contains(&b)
+}
+
+#[inline]
+pub fn porte_ouverte(b: u8) -> bool {
+    (PORTE_X_OUVERTE..=PORTE_Z_HAUT_OUVERTE).contains(&b)
+}
+
+#[inline]
+pub fn porte_haut(b: u8) -> bool {
+    porte(b) && (b - PORTE_X) & 1 == 1
+}
+
+/// La même porte, ouverte ou fermée.
+#[inline]
+pub fn basculer_porte(b: u8) -> u8 {
+    if porte_ouverte(b) { b - 4 } else { b + 4 }
+}
+
+/// Dessiné à part (pas un cube plein) : torche, porte.
+#[inline]
+pub fn forme(b: u8) -> bool {
+    b == TORCHE || porte(b)
+}
+
+/// Garde des objets (coffre, sacoche).
+#[inline]
+pub fn contenant(b: u8) -> bool {
+    b == COFFRE || b == SACOCHE
+}
 
 /// Le bloc cache ce qui est derrière lui (la lumière ne le traverse pas).
 #[inline]
 pub fn opaque(b: u8) -> bool {
-    !matches!(b, AIR | EAU | TORCHE)
+    !matches!(b, AIR | EAU) && !forme(b)
 }
 
 /// Le joueur ne le traverse pas.
 #[inline]
 pub fn solide(b: u8) -> bool {
-    !matches!(b, AIR | EAU | TORCHE)
+    !matches!(b, AIR | EAU | TORCHE) && !porte_ouverte(b)
 }
 
 /// Lumière émise (0 à 15).

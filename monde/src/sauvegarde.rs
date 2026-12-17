@@ -1,17 +1,71 @@
-//! Ce que le monde garde dans le magasin, et sa forme : la graine, la partie (joueur, heure, réglages) et les
-//! blocs changés, colonne par colonne. Les transactions sont codées comme le veut `services` (`POSER`).
+//! Ce que le monde garde dans le magasin, et sa forme : la graine, la partie (position, heure, réglages), le
+//! joueur (mode, vie, sac, couchette), les blocs changés colonne par colonne et le contenu des coffres. Les
+//! transactions sont codées comme le veut `services` (`POSER`).
 //!
-//! Clés : `monde/graine`, `monde/partie`, `monde/colonnes/CX,CZ`. Entiers en petit-boutiste.
+//! Clés : `monde/graine`, `monde/partie`, `monde/joueur`, `monde/colonnes/CX,CZ`, `monde/coffres/X,Y,Z`.
+//! Entiers en petit-boutiste.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::inventaire::{Inventaire, SAC};
 use crate::joueur::Joueur;
+use crate::survie::{Mode, Vital};
 
 pub const CLE_GRAINE: &[u8] = b"monde/graine";
 pub const CLE_PARTIE: &[u8] = b"monde/partie";
+pub const CLE_JOUEUR: &[u8] = b"monde/joueur";
 pub const PREFIXE_COLONNES: &[u8] = b"monde/colonnes/";
+pub const PREFIXE_COFFRES: &[u8] = b"monde/coffres/";
+
+/// Le joueur en survie : mode, couchette (point de retour), vie, sac.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EtatJoueur {
+    pub mode: Mode,
+    pub lit: Option<(i32, i32, i32)>,
+    pub vital: Vital,
+    pub sac: Inventaire,
+}
+
+const VERSION_JOUEUR: u8 = 1;
+
+impl EtatJoueur {
+    pub fn coder(&self) -> Vec<u8> {
+        let mut d = alloc::vec![VERSION_JOUEUR, self.mode.code(), u8::from(self.lit.is_some())];
+        let (x, y, z) = self.lit.unwrap_or_default();
+        for v in [x, y, z] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&self.vital.coder());
+        d.extend_from_slice(&self.sac.coder());
+        d
+    }
+
+    pub fn decoder(d: &[u8]) -> Option<EtatJoueur> {
+        if d.len() < 31 || d[0] != VERSION_JOUEUR {
+            return None;
+        }
+        let i = |o: usize| i32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+        Some(EtatJoueur {
+            mode: Mode::de(d[1]),
+            lit: (d[2] != 0).then(|| (i(3), i(7), i(11))),
+            vital: Vital::decoder(&d[15..31])?,
+            sac: Inventaire::decoder(&d[31..], SAC)?,
+        })
+    }
+}
+
+pub fn cle_coffre(x: i32, y: i32, z: i32) -> String {
+    format!("monde/coffres/{x},{y},{z}")
+}
+
+pub fn decoder_cle_coffre(cle: &[u8]) -> Option<(i32, i32, i32)> {
+    let reste = core::str::from_utf8(cle.strip_prefix(PREFIXE_COFFRES)?).ok()?;
+    let mut it = reste.split(',');
+    let p = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    it.next().is_none().then_some(p)
+}
 
 /// Ce qui change sans cesse : le joueur et les réglages.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,10 +103,7 @@ impl Partie {
 
     /// Place le joueur comme elle le dit.
     pub fn appliquer(&self, j: &mut Joueur) {
-        j.x = self.x;
-        j.y = self.y;
-        j.z = self.z;
-        j.vy = 0.0;
+        j.teleporter(self.x, self.y, self.z);
         j.lacet = self.lacet;
         j.tangage = self.tangage;
         j.vol = self.vol;
@@ -205,5 +256,13 @@ mod tests {
         assert_eq!(services::lire_op(&mut d), Some((services::SUPPRIMER, &b"bc"[..], &b""[..])));
         assert!(d.is_empty());
         assert_eq!(lire_cles(&[1, 0, b'k', 2, 0, b'a', b'b']), alloc::vec![&b"k"[..], &b"ab"[..]]);
+
+        let mut sac = Inventaire::new(SAC);
+        sac.ajouter(crate::objets::BATON, 5);
+        let j = EtatJoueur { mode: Mode::Paisible, lit: Some((-4, 30, 9)), vital: Vital::decoder(&Vital::default().coder()).unwrap(), sac };
+        assert_eq!(EtatJoueur::decoder(&j.coder()), Some(j.clone()));
+        assert_eq!(EtatJoueur::decoder(&j.coder()[..40]), None);
+        assert_eq!(decoder_cle_coffre(cle_coffre(-1, 20, 300).as_bytes()), Some((-1, 20, 300)));
+        assert_eq!(decoder_cle_coffre(b"monde/coffres/1,2"), None);
     }
 }

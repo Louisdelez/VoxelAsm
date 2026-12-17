@@ -1,7 +1,9 @@
-//! La boucle du jeu : commandes, joueur, mise à jour du monde autour de lui (génération et maillage sur tous
-//! les cœurs), image (tramage sur tous les cœurs), interface, copie à l'écran.
+//! La boucle du jeu : commandes, joueur, survie (vie, faim, créatures, sac, coffres), mise à jour du monde
+//! autour de lui (génération et maillage sur tous les cœurs), image (tramage sur tous les cœurs), interface,
+//! copie à l'écran.
 
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -9,25 +11,31 @@ use core::cell::UnsafeCell;
 
 use monde::blocs::{self, AIR, EAU, TORCHE};
 use monde::carte::Carte;
+use monde::ciel;
+use monde::creatures::{Espece, Fait, Faune};
 use monde::dessin::Image;
+use monde::inventaire::{COFFRE_CASES, Inventaire, Pile, SAC};
 use monde::joueur::{Commandes, Joueur};
 use monde::lumiere::Region;
 use monde::maillage::{Troncon, mailler};
-use monde::math::v3;
+use monde::math::{plancher, plancher64, racine64, v3};
+use monde::objets::{self, Objet};
 use monde::rendu::{self, Camera, Lignes, Scene, Textures, Trame};
-use monde::sauvegarde::{self, Partie, Transaction};
-use monde::{ciel, generation, textures};
+use monde::sauvegarde::{self, EtatJoueur, Partie, Transaction};
+use monde::survie::{Cause, Mode, Vital};
+use monde::{generation, textures};
 use services::{Evenement, SOURIS, TOUCHE};
 
-use crate::{enregistreur, equipe};
 use crate::journal;
 use crate::systeme::{ns, s};
+use crate::{enregistreur, equipe, interface};
 
 /// Hauteurs possibles de l'image calculée (sa largeur suit la forme de l'écran) ; 0 = celle de l'écran.
-const HAUTEURS: [usize; 7] = [240, 300, 360, 450, 540, 720, 0];
+pub const HAUTEURS: [usize; 7] = [240, 300, 360, 450, 540, 720, 0];
 const HAUTEUR_DEPART: usize = 2;
 const DISTANCE_DEPART: i32 = 6;
-const BARRE: [u8; 9] = [
+/// La barre de la création : chaque case vide de la barre en reçoit un bloc, en passant en création.
+const BARRE_CREATION: [u8; 9] = [
     blocs::HERBE,
     blocs::TERRE,
     blocs::PIERRE,
@@ -40,6 +48,8 @@ const BARRE: [u8; 9] = [
 ];
 /// Temps de mise à jour du monde par image (µs), une fois le monde autour du joueur prêt.
 const BUDGET: u64 = 4000;
+/// Portée pour frapper une créature (blocs).
+const PORTEE_COUP: f64 = 3.5;
 
 // Touches (usage USB, c'est-à-dire la place de la touche : ZQSD sur un clavier français, WASD ailleurs).
 const T_AVANT: u32 = 0x1A;
@@ -53,7 +63,9 @@ const T_VOL: u32 = 0x19;
 const T_HEURE: u32 = 0x17;
 const T_ESPACE: u32 = 0x2C;
 const T_ECHAP: u32 = 0x29;
+const T_TAB: u32 = 0x2B;
 const T_F3: u32 = 0x3C;
+const T_F4: u32 = 0x3D;
 const T_F5: u32 = 0x3E;
 const T_F6: u32 = 0x3F;
 const T_DROITE_F: u32 = 0x4F;
@@ -79,16 +91,30 @@ impl<T> Cases<T> {
     }
 }
 
-struct Etat {
-    carte: Carte,
-    textures: Box<Textures>,
-    joueur: Joueur,
-    temps: f32,
-    distance: i32,
-    hauteur: usize,
-    infos: bool,
-    pause: bool,
-    choix: usize,
+/// Ce que montre l'écran par-dessus le monde.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ecran {
+    Jeu,
+    Pause,
+    /// Le sac et les recettes (le catalogue en création).
+    Sac,
+    /// Un coffre ou une sacoche, et le sac.
+    Coffre((i32, i32, i32)),
+    /// À terre : en attendant de revenir.
+    Mort(Cause),
+}
+
+pub struct Etat {
+    pub carte: Carte,
+    pub textures: Box<Textures>,
+    pub joueur: Joueur,
+    pub temps: f32,
+    pub distance: i32,
+    pub hauteur: usize,
+    pub infos: bool,
+    pub ecran: Ecran,
+    /// Case choisie dans la barre (0 à 8).
+    pub choix: usize,
     touches: [bool; 256],
     boutons: u32,
     repetition: f32,
@@ -96,13 +122,160 @@ struct Etat {
     autour: Vec<(i32, i32)>,
     regions: Cases<Region>,
     sorties: Cases<Option<[Troncon; 4]>>,
-    /// La partie telle qu'elle est enregistrée (pour n'écrire le joueur que s'il a changé).
+    // Survie.
+    pub mode: Mode,
+    pub vital: Vital,
+    pub sac: Inventaire,
+    pub coffres: BTreeMap<(i32, i32, i32), Inventaire>,
+    coffres_changes: BTreeSet<(i32, i32, i32)>,
+    pub lit: Option<(i32, i32, i32)>,
+    pub faune: Faune,
+    /// Postes à portée quand le sac est ouvert : (établi, fourneau).
+    pub postes: (bool, bool),
+    /// Écrans du sac : curseur (pixels de l'image), pile tenue, défilement de la liste.
+    pub curseur: (f32, f32),
+    pub main: Option<Pile>,
+    pub defilement: usize,
+    /// Bloc qu'on casse et avancement (0 à 1).
+    pub casse: Option<((i32, i32, i32), f32)>,
+    /// Message en bas de l'écran, et le temps qu'il reste affiché.
+    pub message: Option<(String, f32)>,
+    recharge: f32,
+    hasard: u64,
+    naissances: [u32; 2],
+    // Enregistrement.
     partie_ecrite: Vec<u8>,
+    joueur_ecrit: Vec<u8>,
     enregistre: u64,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
 const ENREGISTREMENT: u64 = 1_000_000_000;
+
+/// Un texte sans accents (pour le journal).
+pub fn ascii(t: &str) -> String {
+    let mut s = String::new();
+    for c in t.chars() {
+        let (a, b) = monde::police::ramener(c);
+        s.push(a.to_ascii_lowercase());
+        if let Some(b) = b {
+            s.push(b.to_ascii_lowercase());
+        }
+    }
+    s
+}
+
+impl Etat {
+    fn hasard(&mut self) -> u32 {
+        let mut x = self.hasard;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.hasard = x;
+        (x >> 32) as u32
+    }
+
+    pub fn dire(&mut self, m: String) {
+        self.message = Some((m, 2.5));
+    }
+
+    /// L'objet dans la main (case choisie de la barre).
+    pub fn en_main(&self) -> Option<Objet> {
+        self.sac.cases[self.choix].map(|p| p.objet)
+    }
+
+    pub fn nuit(&self) -> bool {
+        ciel::ambiance(self.temps).niveau < 120
+    }
+
+    /// Met des objets dans le sac ; dit ce qui est ramassé (ou perdu, sac plein).
+    pub fn ramasser(&mut self, o: Objet, n: u8) {
+        let reste = self.sac.ajouter(o, n);
+        if reste < n {
+            self.dire(format!("+{} {}", n - reste, objets::nom(o)));
+            journal!("Monde : +{} {}\n", n - reste, ascii(objets::nom(o)));
+        }
+        if reste > 0 {
+            self.dire(String::from("Sac plein"));
+        }
+    }
+
+    /// Change de mode.
+    pub fn changer_mode(&mut self, m: Mode) {
+        self.mode = m;
+        if m != Mode::Creation {
+            self.joueur.vol = false;
+        } else {
+            for (i, &b) in BARRE_CREATION.iter().enumerate() {
+                if self.sac.cases[i].is_none() {
+                    self.sac.cases[i] = Some(Pile::new(Objet::from(b), 64));
+                }
+            }
+        }
+        self.casse = None;
+        self.dire(format!("Mode {}", m.nom()));
+        journal!("Monde : mode {}\n", ascii(m.nom()));
+    }
+
+    /// Le contenu d'un coffre (créé vide à la première ouverture).
+    pub fn coffre(&mut self, p: (i32, i32, i32)) -> &mut Inventaire {
+        let n = if self.carte.bloc(p.0, p.1, p.2) == blocs::SACOCHE { SAC } else { COFFRE_CASES };
+        self.coffres.entry(p).or_insert_with(|| Inventaire::new(n))
+    }
+
+    pub fn coffre_change(&mut self, p: (i32, i32, i32)) {
+        self.coffres_changes.insert(p);
+    }
+
+    /// Ferme l'écran du sac ou du coffre : la pile tenue retourne dans le sac (ou le coffre). Faux s'il n'y a
+    /// pas la place (l'écran reste ouvert).
+    pub fn fermer(&mut self) -> bool {
+        if let Some(p) = self.main.take() {
+            let mut reste = self.sac.ajouter_pile(p);
+            if let (Some(r), Ecran::Coffre(c)) = (reste, self.ecran) {
+                reste = self.coffre(c).ajouter_pile(r);
+                self.coffre_change(c);
+            }
+            if reste.is_some() {
+                self.main = reste;
+                self.dire(String::from("Pas de place pour ce que vous tenez"));
+                return false;
+            }
+        }
+        // Une sacoche vidée s'en va.
+        if let Ecran::Coffre(c) = self.ecran
+            && self.carte.bloc(c.0, c.1, c.2) == blocs::SACOCHE
+            && self.coffres.get(&c).is_none_or(Inventaire::vide)
+        {
+            self.coffres.remove(&c);
+            self.coffre_change(c);
+            changer(self, c.0, c.1, c.2, AIR);
+        }
+        self.ecran = Ecran::Jeu;
+        true
+    }
+
+    /// Ouvre le sac : les postes à moins de 4 blocs comptent.
+    pub fn ouvrir_sac(&mut self) {
+        let (x, y, z) = self.joueur.yeux();
+        let (x, y, z) = (plancher64(x) as i32, plancher64(y) as i32, plancher64(z) as i32);
+        let mut postes = (false, false);
+        for dy in -4..=4 {
+            for dz in -4..=4 {
+                for dx in -4..=4 {
+                    match self.carte.bloc(x + dx, y + dy, z + dz) {
+                        blocs::ETABLI => postes.0 = true,
+                        blocs::FOURNEAU => postes.1 = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.postes = postes;
+        self.defilement = 0;
+        self.ecran = Ecran::Sac;
+    }
+}
 
 pub fn jouer() -> ! {
     let reprise = enregistreur::reprendre(|| {
@@ -128,7 +301,7 @@ pub fn jouer() -> ! {
         distance: DISTANCE_DEPART,
         hauteur: HAUTEUR_DEPART,
         infos: false,
-        pause: false,
+        ecran: Ecran::Jeu,
         choix: 0,
         touches: [false; 256],
         boutons: 0,
@@ -136,7 +309,24 @@ pub fn jouer() -> ! {
         autour: rendu::anneau(14),
         regions: Cases((0..participants).map(|_| UnsafeCell::new(Region::new())).collect()),
         sorties: Cases((0..participants).map(|_| UnsafeCell::new(None)).collect()),
+        mode: Mode::Survie,
+        vital: Vital::default(),
+        sac: Inventaire::new(SAC),
+        coffres: BTreeMap::new(),
+        coffres_changes: BTreeSet::new(),
+        lit: None,
+        faune: Faune::new((s().aleatoire)()),
+        postes: (false, false),
+        curseur: (0.0, 0.0),
+        main: None,
+        defilement: 0,
+        casse: None,
+        message: None,
+        recharge: 0.0,
+        hasard: (s().aleatoire)() | 1,
+        naissances: [0; 2],
         partie_ecrite: Vec::new(),
+        joueur_ecrit: Vec::new(),
         enregistre: 0,
     };
     if let Some(r) = reprise {
@@ -146,13 +336,22 @@ pub fn jouer() -> ! {
         if let Some(p) = r.partie {
             p.appliquer(&mut e.joueur);
             e.temps = p.temps;
-            e.choix = usize::from(p.choix).min(BARRE.len() - 1);
+            e.choix = usize::from(p.choix).min(8);
             e.distance = i32::from(p.distance).clamp(2, 12);
             e.hauteur = usize::from(p.hauteur).min(HAUTEURS.len() - 1);
             e.partie_ecrite = p.coder();
         }
+        if let Some(j) = r.joueur {
+            e.joueur_ecrit = j.coder();
+            (e.mode, e.lit, e.vital, e.sac) = (j.mode, j.lit, j.vital, j.sac);
+        }
+        e.coffres = r.coffres.into_iter().collect();
         enregistreur::lancer();
     }
+    if e.mode != Mode::Creation {
+        e.joueur.vol = false;
+    }
+    journal!("Monde : mode {}, vie {}, satiete {}\n", ascii(e.mode.nom()), e.vital.vie, e.vital.satiete);
     // Le monde autour du point d'apparition, avant la première image.
     let debut = ns();
     let mut trame = Trame::new(1, 1);
@@ -165,6 +364,10 @@ pub fn jouer() -> ! {
         afficher_attente(&e, &mut trame, &mut colonnes);
     }
     journal!("Monde : pret en {} ms\n", (ns() - debut) / 1_000_000);
+    // Arrêté à terre : on revient.
+    if e.vital.vie <= 0.0 {
+        revenir(&mut e);
+    }
 
     let mut avant = ns();
     let mut bilan = (avant, 0u32, 0u64, 0u64);
@@ -179,13 +382,16 @@ pub fn jouer() -> ! {
         let mut actions = Actions::default();
         let mut ev = Evenement::default();
         while (s().evenement)(&mut ev) {
-            commande(&mut e, &ev, &mut actions);
+            commande(&mut e, &ev, &mut actions, trame.l, trame.h);
         }
-        if actions.quitter_pause {
-            e.pause = !e.pause;
-        }
-        if !e.pause {
+        if e.ecran != Ecran::Pause {
             jouer_image(&mut e, &actions, dt);
+        }
+        if let Some((_, t)) = &mut e.message {
+            *t -= dt as f32;
+            if *t <= 0.0 {
+                e.message = None;
+            }
         }
         enregistrer(&mut e, maintenant);
         // Monde autour du joueur.
@@ -212,6 +418,14 @@ pub fn jouer() -> ! {
                     trame.h,
                     faces
                 );
+                journal!(
+                    "Monde : {} trotteurs, {} rodeurs, mode {}, vie {}, satiete {}\n",
+                    e.faune.compter(Espece::Trotteur),
+                    e.faune.compter(Espece::Rodeur),
+                    ascii(e.mode.nom()),
+                    e.vital.vie,
+                    e.vital.satiete
+                );
             }
             bilan = (t2, 0, 0, 0);
         }
@@ -224,7 +438,7 @@ pub fn jouer() -> ! {
     }
 }
 
-/// Confie à l'enregistreur ce qui a changé (colonnes, joueur), au plus une fois par seconde.
+/// Confie à l'enregistreur ce qui a changé (colonnes, coffres, joueur), au plus une fois par seconde.
 fn enregistrer(e: &mut Etat, maintenant: u64) {
     if !enregistreur::present() || maintenant - e.enregistre < ENREGISTREMENT || !enregistreur::libre() {
         return;
@@ -239,12 +453,24 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
             t.poser(cle.as_bytes(), &sauvegarde::coder_colonne(m));
         }
     }
+    for p in core::mem::take(&mut e.coffres_changes) {
+        let cle = sauvegarde::cle_coffre(p.0, p.1, p.2);
+        match e.coffres.get(&p) {
+            Some(inv) => t.poser(cle.as_bytes(), &inv.coder()),
+            None => t.supprimer(cle.as_bytes()),
+        }
+    }
     let p = Partie::de(&e.joueur, e.temps, e.choix, e.distance, e.hauteur).coder();
     // Le joueur et l'heure : seulement s'il a bougé (l'heure seule ne compte pas, elle avance toujours).
     let bouge = e.partie_ecrite.len() != p.len() || e.partie_ecrite[1..33] != p[1..33] || e.partie_ecrite[37..] != p[37..];
     if bouge || !t.vide() {
         t.poser(sauvegarde::CLE_PARTIE, &p);
         e.partie_ecrite = p;
+    }
+    let j = EtatJoueur { mode: e.mode, lit: e.lit, vital: e.vital, sac: e.sac.clone() }.coder();
+    if j != e.joueur_ecrit {
+        t.poser(sauvegarde::CLE_JOUEUR, &j);
+        e.joueur_ecrit = j;
     }
     if !t.vide() {
         enregistreur::confier(t);
@@ -255,24 +481,39 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
 struct Actions {
     casser: bool,
     poser: bool,
-    quitter_pause: bool,
 }
 
-fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions) {
+fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
+    let sac_ouvert = matches!(e.ecran, Ecran::Sac | Ecran::Coffre(_));
     if ev.genre == SOURIS {
-        if !e.pause {
+        let nouveaux = ev.boutons & !e.boutons;
+        e.boutons = ev.boutons;
+        if sac_ouvert {
+            let k = l as f32 / s().ecran.largeur.max(1) as f32;
+            e.curseur.0 = (e.curseur.0 + ev.dx as f32 * k).clamp(0.0, l as f32 - 1.0);
+            e.curseur.1 = (e.curseur.1 + ev.dy as f32 * k).clamp(0.0, h as f32 - 1.0);
+            if ev.molette != 0 {
+                interface::molette(e, -ev.molette);
+            }
+            if nouveaux & 1 != 0 {
+                interface::clic(e, l, h, false);
+            }
+            if nouveaux & 2 != 0 {
+                interface::clic(e, l, h, true);
+            }
+            return;
+        }
+        if e.ecran == Ecran::Jeu {
             e.joueur.tourner(-(ev.dx as f32) * 0.0024, -(ev.dy as f32) * 0.0024);
             if ev.molette != 0 {
                 e.choix = (e.choix as i32 + ev.molette.signum()).rem_euclid(9) as usize;
             }
+            a.casser |= nouveaux & 1 != 0;
+            a.poser |= nouveaux & 2 != 0;
+            if nouveaux != 0 {
+                e.repetition = 0.25;
+            }
         }
-        let nouveaux = ev.boutons & !e.boutons;
-        a.casser |= nouveaux & 1 != 0;
-        a.poser |= nouveaux & 2 != 0;
-        if nouveaux != 0 {
-            e.repetition = 0.25;
-        }
-        e.boutons = ev.boutons;
         return;
     }
     if ev.genre != TOUCHE || ev.usage > 255 {
@@ -284,9 +525,35 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions) {
     if !ev.appuyee || deja {
         return;
     }
+    if let Ecran::Mort(_) = e.ecran {
+        if u == T_ESPACE {
+            revenir(e);
+        }
+        return;
+    }
     match u {
-        T_ECHAP => a.quitter_pause = true,
-        _ if e.pause => {}
+        T_ECHAP if sac_ouvert => {
+            e.fermer();
+        }
+        T_ECHAP => e.ecran = if e.ecran == Ecran::Pause { Ecran::Jeu } else { Ecran::Pause },
+        T_TAB if sac_ouvert => {
+            e.fermer();
+        }
+        T_TAB if e.ecran == Ecran::Jeu => {
+            e.ouvrir_sac();
+            e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
+            journal!("Monde : sac ouvert\n");
+        }
+        T_F4 => {
+            let m = e.mode.suivant();
+            e.changer_mode(m);
+        }
+        T_F3 => e.infos = !e.infos,
+        _ if e.ecran != Ecran::Jeu => {
+            if sac_ouvert && (T_UN..T_UN + 9).contains(&u) {
+                interface::vers_barre(e, l, h, (u - T_UN) as usize);
+            }
+        }
         T_CASSER => {
             a.casser = true;
             e.repetition = 0.25;
@@ -295,12 +562,11 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions) {
             a.poser = true;
             e.repetition = 0.25;
         }
-        T_VOL => {
+        T_VOL if e.mode == Mode::Creation => {
             e.joueur.vol = !e.joueur.vol;
             e.joueur.vy = 0.0;
         }
         T_HEURE => e.temps += ciel::JOUR / 24.0,
-        T_F3 => e.infos = !e.infos,
         T_F5 => e.hauteur = e.hauteur.saturating_sub(1),
         T_F6 => e.hauteur = (e.hauteur + 1).min(HAUTEURS.len() - 1),
         T_MOINS | T_MOINS_PAVE => e.distance = (e.distance - 1).max(2),
@@ -311,65 +577,340 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions) {
 }
 
 fn jouer_image(e: &mut Etat, a: &Actions, dt: f64) {
-    let t = &e.touches;
+    let actif = e.ecran == Ecran::Jeu;
+    let t = e.touches;
     let tourner = 1.8 * dt as f32;
     let (mut dl, mut dt_) = (0.0, 0.0);
-    if t[T_GAUCHE_F as usize] {
-        dl += tourner;
-    }
-    if t[T_DROITE_F as usize] {
-        dl -= tourner;
-    }
-    if t[T_HAUT_F as usize] {
-        dt_ += tourner;
-    }
-    if t[T_BAS_F as usize] {
-        dt_ -= tourner;
+    if actif {
+        if t[T_GAUCHE_F as usize] {
+            dl += tourner;
+        }
+        if t[T_DROITE_F as usize] {
+            dl -= tourner;
+        }
+        if t[T_HAUT_F as usize] {
+            dt_ += tourner;
+        }
+        if t[T_BAS_F as usize] {
+            dt_ -= tourner;
+        }
     }
     e.joueur.tourner(dl, dt_);
-    let c = Commandes {
-        avant: t[T_AVANT as usize],
-        arriere: t[T_ARRIERE as usize],
-        gauche: t[T_GAUCHE as usize],
-        droite: t[T_DROITE as usize],
-        saut: t[T_ESPACE as usize],
-        descendre: t[T_DESCENDRE as usize] || t[T_MAJ as usize],
+    let c = if actif {
+        Commandes {
+            avant: t[T_AVANT as usize],
+            arriere: t[T_ARRIERE as usize],
+            gauche: t[T_GAUCHE as usize],
+            droite: t[T_DROITE as usize],
+            saut: t[T_ESPACE as usize],
+            descendre: t[T_DESCENDRE as usize] || t[T_MAJ as usize],
+        }
+    } else {
+        Commandes::default()
     };
-    e.joueur.avancer(&e.carte, &c, dt);
+    let mort = matches!(e.ecran, Ecran::Mort(_));
+    let (x0, z0, au_sol) = (e.joueur.x, e.joueur.z, e.joueur.au_sol);
+    if !mort {
+        e.joueur.avancer(&e.carte, &c, dt);
+    }
     e.temps += dt as f32;
-    // Casser et poser (en gardant le bouton ou la touche : toutes les 0,25 s).
-    let (mut casser, mut poser) = (a.casser, a.poser);
+    // Survie : effort, chute, air, faim ; créatures.
+    if !mort {
+        let (fx, fz) = (e.joueur.x - x0, e.joueur.z - z0);
+        let fait = racine64(fx * fx + fz * fz) as f32;
+        let mode = e.mode;
+        e.vital.effort(fait * 0.01 + if c.saut && au_sol { 0.1 } else { 0.0 }, mode);
+        let mut cause = e.vital.chute(e.joueur.chute, mode);
+        let sous_l_eau = e.joueur.tete_dans_eau(&e.carte);
+        cause = cause.or(e.vital.avancer(dt as f32, mode, sous_l_eau));
+        if let Some(c) = cause {
+            mourir(e, c);
+        }
+    }
+    let (nuit, hostiles) = (e.nuit(), e.mode == Mode::Survie);
+    for f in e.faune.avancer(&e.carte, &e.joueur, dt as f32, nuit, hostiles) {
+        match f {
+            Fait::Coup(d, px, pz) => {
+                if !matches!(e.ecran, Ecran::Mort(_)) {
+                    e.joueur.pousse = (px, pz);
+                    e.joueur.vy = e.joueur.vy.max(4.0);
+                    if let Some(c) = e.vital.blesser(d, e.mode, Cause::Creature) {
+                        mourir(e, c);
+                    }
+                }
+            }
+            Fait::Apparue(esp) => {
+                let k = if esp == Espece::Trotteur { 0 } else { 1 };
+                e.naissances[k] += 1;
+                if e.naissances[k] <= 3 {
+                    journal!("Monde : un {} apparait\n", esp.nom());
+                }
+            }
+            Fait::Dissipee(_) => {}
+        }
+    }
+    e.recharge = (e.recharge - dt as f32).max(0.0);
+    if !actif {
+        e.casse = None;
+        return;
+    }
+    // Casser (en gardant le bouton ou la touche) et poser, utiliser (toutes les 0,25 s en gardant).
     let garde_casser = e.boutons & 1 != 0 || t[T_CASSER as usize];
     let garde_poser = e.boutons & 2 != 0 || t[T_POSER as usize];
+    let (mut casser_coup, mut poser) = (a.casser, a.poser);
     if garde_casser || garde_poser {
         e.repetition -= dt as f32;
         if e.repetition <= 0.0 {
             e.repetition = 0.25;
-            casser |= garde_casser;
+            casser_coup |= garde_casser;
             poser |= garde_poser;
         }
     }
-    if !(casser || poser) {
-        return;
+    // Une créature visée, plus près qu'un bloc ?
+    let visee = e.joueur.viser(&e.carte);
+    let (ox, oy, oz) = e.joueur.yeux();
+    let regard = e.joueur.regard();
+    let creature = e.faune.viser((ox, oy, oz), regard, PORTEE_COUP).filter(|&(_, d)| {
+        visee.is_none_or(|v| {
+            let (bx, by, bz) = v.bloc;
+            let (dx, dy, dz) = (f64::from(bx) + 0.5 - ox, f64::from(by) + 0.5 - oy, f64::from(bz) + 0.5 - oz);
+            let db = racine64(dx * dx + dy * dy + dz * dz);
+            d < db - 0.3
+        })
+    });
+    if let Some((i, _)) = creature {
+        e.casse = None;
+        if (a.casser || (casser_coup && garde_casser)) && e.recharge <= 0.0 {
+            e.recharge = 0.4;
+            frapper(e, i, regard);
+        }
+    } else if garde_casser || a.casser {
+        match visee {
+            Some(v) if e.mode == Mode::Creation => {
+                if casser_coup {
+                    let (x, y, z) = v.bloc;
+                    casser(e, x, y, z);
+                }
+            }
+            Some(v) => {
+                let temps = objets::temps_casser(e.carte.bloc(v.bloc.0, v.bloc.1, v.bloc.2), e.en_main());
+                let avance = match e.casse {
+                    Some((p, f)) if p == v.bloc => f,
+                    _ => 0.0,
+                };
+                let f = avance + dt as f32 / temps.max(0.001);
+                if f >= 1.0 {
+                    e.casse = None;
+                    let (x, y, z) = v.bloc;
+                    casser(e, x, y, z);
+                } else {
+                    e.casse = Some((v.bloc, f));
+                }
+            }
+            None => e.casse = None,
+        }
+    } else {
+        e.casse = None;
     }
-    let Some(v) = e.joueur.viser(&e.carte) else {
-        journal!("Monde : rien a portee ({:.2} {:.2})\n", e.joueur.lacet, e.joueur.tangage);
-        return;
-    };
-    if casser {
-        let (x, y, z) = v.bloc;
-        changer(e, x, y, z, AIR);
-    } else if poser {
-        let b = BARRE[e.choix];
-        let (x, y, z) = v.devant;
-        let place = e.carte.bloc(x, y, z);
-        if (place == AIR || place == EAU) && (b == TORCHE || !e.joueur.occupe(x, y, z)) {
-            changer(e, x, y, z, b);
+    if poser {
+        utiliser(e, visee, a.poser);
+    }
+}
+
+/// Frappe la créature `i` avec ce qu'on a en main.
+fn frapper(e: &mut Etat, i: usize, regard: (f64, f64, f64)) {
+    let main = e.en_main();
+    let degats = if e.mode == Mode::Creation { 100.0 } else { objets::degats(main) };
+    let n = racine64(regard.0 * regard.0 + regard.2 * regard.2).max(1e-6);
+    let hasard = e.hasard();
+    let espece = e.faune.liste[i].espece;
+    if main.and_then(objets::est_outil).is_some() && e.mode != Mode::Creation && e.sac.user(e.choix) {
+        e.dire(String::from("Votre outil s'est brisé"));
+    }
+    e.vital.effort(0.1, e.mode);
+    if let Some(butin) = e.faune.frapper(i, degats, regard.0 / n, regard.2 / n, hasard) {
+        journal!("Monde : {} vaincu\n", espece.nom());
+        if e.mode != Mode::Creation {
+            for (o, k) in butin {
+                e.ramasser(o, k);
+            }
         }
     }
 }
 
-fn changer(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
+/// Casse le bloc (x, y, z) : ce qu'il donne va dans le sac (survie, paisible).
+fn casser(e: &mut Etat, x: i32, y: i32, z: i32) {
+    let b = e.carte.bloc(x, y, z);
+    if b == AIR || b == EAU {
+        return;
+    }
+    // Les données d'abord : un coffre ne se casse que vide.
+    if blocs::contenant(b) && e.coffres.get(&(x, y, z)).is_some_and(|c| !c.vide()) {
+        e.dire(String::from("Videz-le d'abord"));
+        return;
+    }
+    let main = e.en_main();
+    if blocs::porte(b) {
+        let autre = if blocs::porte_haut(b) { y - 1 } else { y + 1 };
+        if blocs::porte(e.carte.bloc(x, autre, z)) {
+            changer(e, x, autre, z, AIR);
+        }
+    }
+    changer(e, x, y, z, AIR);
+    if blocs::contenant(b) {
+        e.coffres.remove(&(x, y, z));
+        e.coffre_change((x, y, z));
+    }
+    if e.mode == Mode::Creation {
+        return;
+    }
+    e.vital.effort(0.025, e.mode);
+    if main.and_then(objets::est_outil).is_some() && e.sac.user(e.choix) {
+        e.dire(String::from("Votre outil s'est brisé"));
+    }
+    if objets::recolte(b, main) {
+        let hasard = e.hasard();
+        if let Some((o, n)) = objets::butin(b, hasard) {
+            e.ramasser(o, n);
+        }
+    }
+}
+
+/// Clic droit : ouvrir, se coucher, basculer une porte, manger (seulement à un nouvel appui, `nouveau`), ou
+/// poser ce qu'on a en main (aussi en gardant appuyé).
+fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
+    if let Some(v) = visee {
+        let (x, y, z) = v.bloc;
+        let b = e.carte.bloc(x, y, z);
+        let meuble = blocs::contenant(b) || blocs::porte(b) || matches!(b, blocs::ETABLI | blocs::FOURNEAU | blocs::COUCHETTE);
+        if meuble && !nouveau {
+            return;
+        }
+    }
+    if let Some(v) = visee {
+        let (x, y, z) = v.bloc;
+        let b = e.carte.bloc(x, y, z);
+        if blocs::contenant(b) {
+            e.coffre((x, y, z));
+            e.ecran = Ecran::Coffre((x, y, z));
+            let (l, h) = dimensions(e.hauteur);
+            e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
+            journal!("Monde : {} ouvert\n", ascii(blocs::NOMS[b as usize]));
+            return;
+        }
+        if b == blocs::ETABLI || b == blocs::FOURNEAU {
+            e.ouvrir_sac();
+            let (l, h) = dimensions(e.hauteur);
+            e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
+            return;
+        }
+        if b == blocs::COUCHETTE {
+            dormir(e, (x, y, z));
+            return;
+        }
+        if blocs::porte(b) {
+            let autre = if blocs::porte_haut(b) { y - 1 } else { y + 1 };
+            changer(e, x, y, z, blocs::basculer_porte(b));
+            let b2 = e.carte.bloc(x, autre, z);
+            if blocs::porte(b2) {
+                changer(e, x, autre, z, blocs::basculer_porte(b2));
+            }
+            return;
+        }
+    }
+    let Some(o) = e.en_main() else { return };
+    // Manger.
+    if let Some(valeur) = objets::nourriture(o) {
+        if nouveau && e.mode != Mode::Creation && e.vital.manger(valeur) {
+            e.sac.prendre_un(e.choix);
+            e.dire(format!("Miam : {}", objets::nom(o)));
+            journal!("Monde : mange {}\n", ascii(objets::nom(o)));
+        }
+        return;
+    }
+    let Some(v) = visee else { return };
+    let (x, y, z) = v.devant;
+    let libre = |b: u8| b == AIR || b == EAU;
+    if o == objets::PORTE {
+        if !libre(e.carte.bloc(x, y, z)) || !libre(e.carte.bloc(x, y + 1, z)) || e.joueur.occupe(x, y, z) || e.joueur.occupe(x, y + 1, z) {
+            return;
+        }
+        let (rx, _, rz) = e.joueur.regard();
+        let (bas, haut) = if rz.abs() > rx.abs() { (blocs::PORTE_X, blocs::PORTE_X_HAUT) } else { (blocs::PORTE_Z, blocs::PORTE_Z_HAUT) };
+        changer(e, x, y, z, bas);
+        changer(e, x, y + 1, z, haut);
+    } else if let Some(b) = objets::bloc_pose(o) {
+        if !libre(e.carte.bloc(x, y, z)) || (b != TORCHE && e.joueur.occupe(x, y, z)) {
+            return;
+        }
+        changer(e, x, y, z, b);
+    } else {
+        return;
+    }
+    if e.mode != Mode::Creation {
+        e.sac.prendre_un(e.choix);
+    }
+}
+
+/// Se coucher : la couchette devient le point de retour ; la nuit passe.
+fn dormir(e: &mut Etat, p: (i32, i32, i32)) {
+    e.lit = Some(p);
+    if e.nuit() {
+        // Prochain matin, 6 h 30 : f = fract(temps / JOUR + 0,08) = 0,02.
+        let jour = ciel::JOUR;
+        let f = e.temps / jour + 0.08;
+        let entier = plancher(f) as f32;
+        let lendemain = entier + if f - entier > 0.02 { 1.0 } else { 0.0 };
+        e.temps = (lendemain + 0.02 - 0.08) * jour;
+        e.dire(String::from("Bonne nuit... Le jour se lève"));
+        journal!("Monde : nuit passee dans la couchette\n");
+    } else {
+        e.dire(String::from("Couchette : vous reviendrez ici"));
+        journal!("Monde : point de retour {} {} {}\n", p.0, p.1, p.2);
+    }
+}
+
+/// À terre : tout ce qu'on porte reste sur place, dans une sacoche.
+fn mourir(e: &mut Etat, cause: Cause) {
+    journal!("Monde : a terre ({})\n", ascii(cause.texte()));
+    e.casse = None;
+    if let Some(p) = e.main.take() {
+        e.sac.ajouter_pile(p);
+    }
+    if !e.sac.vide() {
+        let (x, y, z) = (plancher64(e.joueur.x) as i32, plancher64(e.joueur.y) as i32, plancher64(e.joueur.z) as i32);
+        let place = (0..8).map(|k| (x, (y + k).clamp(0, 63), z)).find(|&(x, y, z)| matches!(e.carte.bloc(x, y, z), AIR | EAU));
+        if let Some(p) = place {
+            let mut sacoche = Inventaire::new(SAC);
+            for pile in e.sac.vider() {
+                sacoche.ajouter_pile(pile);
+            }
+            changer(e, p.0, p.1, p.2, blocs::SACOCHE);
+            e.coffres.insert(p, sacoche);
+            e.coffre_change(p);
+            journal!("Monde : sacoche laissee en {} {} {}\n", p.0, p.1, p.2);
+        }
+    }
+    e.ecran = Ecran::Mort(cause);
+}
+
+/// Revenir : à sa couchette si elle est encore là, sinon au point d'apparition du monde.
+fn revenir(e: &mut Etat) {
+    let lit = e.lit.filter(|&(x, y, z)| e.carte.bloc(x, y, z) == blocs::COUCHETTE);
+    let (x, y, z) = match lit {
+        Some((x, y, z)) => (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5),
+        None => {
+            let (x, y, z) = generation::apparition(e.carte.graine);
+            (x, y - monde::joueur::YEUX, z)
+        }
+    };
+    e.joueur.teleporter(x, y, z);
+    e.vital = Vital::default();
+    e.ecran = Ecran::Jeu;
+    journal!("Monde : de retour ({})\n", if lit.is_some() { "couchette" } else { "apparition" });
+}
+
+pub fn changer(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
     let avant = e.carte.bloc(x, y, z);
     if e.carte.poser(x, y, z, b) {
         e.carte.a_remailler(x >> 4, z >> 4);
@@ -534,18 +1075,25 @@ fn afficher_attente(e: &Etat, trame: &mut Trame, colonnes: &mut Vec<u16>) {
     montrer(trame, colonnes);
 }
 
-/// Dessine une image : le monde, puis l'interface ; la copie à l'écran. Rend le nombre de faces dessinées.
+
+/// Dessine une image : le monde et les créatures, puis l'interface ; la copie à l'écran. Rend le nombre de faces
+/// dessinées.
 fn dessiner(e: &mut Etat, trame: &mut Trame, colonnes: &mut Vec<u16>, fps: u32, temps_image: f32) -> usize {
     let (l, h) = dimensions(e.hauteur);
     preparer_trame(trame, colonnes, l, h);
     let (x, y, z) = e.joueur.yeux();
     let cam = Camera { x, y, z, lacet: e.joueur.lacet, tangage: e.joueur.tangage };
-    let scene = Scene::preparer(&e.carte, &e.textures, &cam, l, h, e.distance, e.temps);
+    let mut scene = Scene::preparer(&e.carte, &e.textures, &cam, l, h, e.distance, e.temps);
+    let mut boites = Vec::new();
+    e.faune.boites(&e.carte, (x, y, z), &mut boites);
+    for b in boites {
+        scene.ajouter(b);
+    }
     let lignes = Lignes::de(trame);
     let bandes = (equipe::participants() * 2).clamp(1, 32).min(h);
     equipe::executer(bandes, &|i, _| scene.bande(lignes, i * h / bandes, (i + 1) * h / bandes));
     let faces = scene.faces.load(core::sync::atomic::Ordering::Relaxed);
-    let visee = e.joueur.viser(&e.carte);
+    let visee = if e.ecran == Ecran::Jeu { e.joueur.viser(&e.carte) } else { None };
     let mut im = Image { pixels: &mut trame.couleur, largeur: l, hauteur: h };
     // Contour du bloc visé.
     if let Some(v) = visee {
@@ -558,90 +1106,7 @@ fn dessiner(e: &mut Etat, trame: &mut Trame, colonnes: &mut Vec<u16>, fps: u32, 
             }
         }
     }
-    interface(e, &mut im, fps, faces, temps_image);
+    interface::dessiner(e, &mut im, fps, faces, temps_image);
     montrer(trame, colonnes);
     faces
-}
-
-fn interface(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f32) {
-    let (l, h) = (im.largeur as i32, im.hauteur as i32);
-    let t = (h / 360).max(1);
-    let (cx, cy) = (l / 2, h / 2);
-    // Réticule.
-    im.rectangle(cx - 4 * t, cy - t / 2, 9 * t, t.max(1), 0xF0F0F0);
-    im.rectangle(cx - t / 2, cy - 4 * t, t.max(1), 9 * t, 0xF0F0F0);
-    // Barre des blocs.
-    let (case, pas) = (20 * t, 22 * t);
-    let x0 = cx - (9 * pas - 2 * t) / 2;
-    let y0 = h - 46 * t;
-    for (i, &b) in BARRE.iter().enumerate() {
-        let x = x0 + i as i32 * pas;
-        im.rectangle(x, y0, case, case, textures::FOND_TORCHE);
-        let tex = &e.textures[blocs::texture(b, 0) as usize];
-        for ty in 0..16 * t {
-            for tx in 0..16 * t {
-                let c = tex[(ty / t * 16 + tx / t) as usize];
-                im.point(x + 2 * t + tx, y0 + 2 * t + ty, c);
-            }
-        }
-        if i == e.choix {
-            im.cadre(x - t, y0 - t, case + 2 * t, case + 2 * t, t, 0xFFFFFF);
-        } else {
-            im.cadre(x, y0, case, case, t, 0x505A66);
-        }
-    }
-    let nom = blocs::NOMS[BARRE[e.choix] as usize];
-    im.texte(cx - Image::largeur_texte(nom, t) / 2, y0 - 12 * t, nom, t, 0xFFFFFF, Some(0x202020));
-    if e.infos {
-        let (x, y, z) = e.joueur.yeux();
-        let a = ciel::ambiance(e.temps);
-        let lignes = [
-            format!("VoxelAsm - {fps} images/s, image {temps_image:.1} ms"),
-            format!("Position {x:.1} {y:.1} {z:.1}"),
-            format!("Heure {:02}:{:02}  Distance {}", a.heure.0, a.heure.1, e.distance),
-            format!(
-                "Rendu {}x{} sur {}x{}, {} coeurs",
-                im.largeur,
-                im.hauteur,
-                s().ecran.largeur,
-                s().ecran.hauteur,
-                equipe::participants()
-            ),
-            format!("{faces} faces, {} blocs changes", e.carte.nombre_modifications()),
-            format!("Graine {:08x}{}", e.carte.graine, if e.joueur.vol { "  Vol" } else { "" }),
-            if enregistreur::present() {
-                let (u, t, n, i, us) = enregistreur::etat();
-                let taille = |o: u64| if o < 1 << 20 { format!("{} Kio", o >> 10) } else { format!("{} Mio", o >> 20) };
-                let duree = if us > 0 { format!(", ecrit en {:.1} ms", us as f32 / 1000.0) } else { String::new() };
-                format!("Magasin {} sur {}, transaction {n}, {i} instantanes{duree}", taille(u), taille(t))
-            } else {
-                String::from("Pas de magasin : rien n'est enregistre")
-            },
-        ];
-        for (i, ligne) in lignes.iter().enumerate() {
-            im.texte(4 * t, (4 + i as i32 * 10) * t, ligne, t, 0xFFFFFF, Some(0x202020));
-        }
-    }
-    if e.pause {
-        im.assombrir();
-        let aide = [
-            "Pause",
-            "",
-            "ZQSD ou fleches : marcher, tourner",
-            "Souris : regarder",
-            "Espace : sauter, nager   V : voler",
-            "Clic gauche ou X : casser",
-            "Clic droit ou E : poser",
-            "1 a 9, molette : bloc",
-            "+ et - : distance   F5 F6 : resolution",
-            "T : une heure de plus   F3 : infos",
-            "",
-            "Echap : reprendre",
-        ];
-        for (i, ligne) in aide.iter().enumerate() {
-            let tt = if i == 0 { 2 * t } else { t };
-            let y = h / 2 - 70 * t + i as i32 * 12 * t;
-            im.texte(cx - Image::largeur_texte(ligne, tt) / 2, y, ligne, tt, 0xFFFFFF, Some(0x202020));
-        }
-    }
 }

@@ -7,7 +7,7 @@ use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::blocs::{self, EAU, TORCHE};
+use crate::blocs::{self, EAU};
 use crate::carte::Carte;
 use crate::generation::index;
 
@@ -97,7 +97,7 @@ impl Region {
                     self.opaque[i] = opaque;
                     self.ciel[i] = ciel;
                     self.torche[i] = 0;
-                    if b == TORCHE {
+                    if blocs::lumiere(b) > 0 {
                         self.torche[i] = blocs::lumiere(b);
                         self.file.push_back(i as u32);
                     }

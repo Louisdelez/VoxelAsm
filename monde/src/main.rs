@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod enregistreur;
 mod equipe;
+mod interface;
 mod jeu;
 mod systeme;
 

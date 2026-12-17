@@ -92,12 +92,12 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
 fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrateur, branchement à chaud ;
-ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; bloc posé et cassé à la
-souris USB et au clavier PS/2 ; option `sans-monde` pour ne pas le lancer), programmes d'essai (Rust et C : fils, fautes isolées, fichiers,
-canaux, mémoire partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton
-d'alimentation qui éteint la machine, fichiers écrits
-sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran d'erreur (options `test-…`
-dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
+ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; en survie, sol creusé et
+ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
+pour ne pas le lancer), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
+partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
+la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
+d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
 Il coupe aussi le courant (QEMU tué net) pendant que le magasin écrit, et vérifie au démarrage suivant que rien
 de validé n'est perdu et que la partie est reprise (option `test-coupure`).
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal ; son disque (`build/qemu.img`)

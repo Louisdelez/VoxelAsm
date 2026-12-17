@@ -1,4 +1,5 @@
-//! Le joueur : déplacements (marche, nage, vol), collisions avec les blocs, visée (repris de la version 1).
+//! Le joueur : déplacements (marche, nage, vol), collisions avec les blocs, visée (repris de la version 1). Les
+//! créatures ont le même corps, à leur taille.
 
 use crate::blocs::{self, EAU};
 use crate::carte::Carte;
@@ -42,6 +43,16 @@ pub struct Joueur {
     pub au_sol: bool,
     pub dans_eau: bool,
     pub vol: bool,
+    /// Taille de la boîte (largeur, hauteur) et vitesse (1 : celle du joueur).
+    pub largeur: f64,
+    pub taille: f64,
+    pub vitesse: f64,
+    /// Plus haute position depuis que les pieds ont quitté le sol (ou l'eau).
+    haut_de_chute: f64,
+    /// Hauteur de la chute qui vient de finir (0 s'il ne s'en est pas fini une à cette image).
+    pub chute: f64,
+    /// Poussée reçue (un coup), en blocs par seconde ; elle s'amortit.
+    pub pousse: (f64, f64),
 }
 
 /// Le bloc visé : sa place et la place libre devant la face touchée.
@@ -76,7 +87,32 @@ impl Joueur {
             au_sol: false,
             dans_eau: false,
             vol: false,
+            largeur: LARGEUR,
+            taille: TAILLE,
+            vitesse: 1.0,
+            haut_de_chute: yeux.1 - YEUX,
+            chute: 0.0,
+            pousse: (0.0, 0.0),
         }
+    }
+
+    /// Un corps de créature : pieds en (x, y, z).
+    pub fn corps(x: f64, y: f64, z: f64, largeur: f64, taille: f64, vitesse: f64) -> Joueur {
+        Joueur { largeur, taille, vitesse, tangage: 0.0, ..Joueur::new((x, y + YEUX, z)) }
+    }
+
+    /// Place les pieds en (x, y, z), sans élan ni chute en cours.
+    pub fn teleporter(&mut self, x: f64, y: f64, z: f64) {
+        (self.x, self.y, self.z) = (x, y, z);
+        self.vy = 0.0;
+        self.haut_de_chute = y;
+        self.chute = 0.0;
+    }
+
+    /// La tête est-elle sous l'eau ?
+    pub fn tete_dans_eau(&self, carte: &Carte) -> bool {
+        let (x, y, z) = self.yeux();
+        carte.bloc(plancher64(x) as i32, plancher64(y) as i32, plancher64(z) as i32) == EAU
     }
 
     pub fn yeux(&self) -> (f64, f64, f64) {
@@ -104,9 +140,10 @@ impl Joueur {
     /// La boîte du joueur touche-t-elle un bloc solide ?
     fn heurte(&self, carte: &Carte, x: f64, y: f64, z: f64) -> bool {
         let e = 1e-6;
-        let (x0, x1) = (plancher64(x - LARGEUR / 2.0 + e), plancher64(x + LARGEUR / 2.0 - e));
-        let (y0, y1) = (plancher64(y + e), plancher64(y + TAILLE - e));
-        let (z0, z1) = (plancher64(z - LARGEUR / 2.0 + e), plancher64(z + LARGEUR / 2.0 - e));
+        let (l, t) = (self.largeur, self.taille);
+        let (x0, x1) = (plancher64(x - l / 2.0 + e), plancher64(x + l / 2.0 - e));
+        let (y0, y1) = (plancher64(y + e), plancher64(y + t - e));
+        let (z0, z1) = (plancher64(z - l / 2.0 + e), plancher64(z + l / 2.0 - e));
         for by in y0..=y1 {
             for bz in z0..=z1 {
                 for bx in x0..=x1 {
@@ -153,7 +190,9 @@ impl Joueur {
         } else {
             MARCHE
         };
-        let (vx, vz) = (ax * vitesse, az * vitesse);
+        let (vx, vz) = (ax * vitesse * self.vitesse + self.pousse.0, az * vitesse * self.vitesse + self.pousse.1);
+        let amorti = (1.0 - 6.0 * dt).max(0.0);
+        self.pousse = (self.pousse.0 * amorti, self.pousse.1 * amorti);
         if self.vol {
             self.vy = if c.saut {
                 VOL
@@ -202,13 +241,23 @@ impl Joueur {
                         self.y = plancher64(self.y) as f64;
                     }
                 } else {
-                    let haut = plancher64(self.y + TAILLE + py) as f64 - TAILLE - 1e-6;
+                    let haut = plancher64(self.y + self.taille + py) as f64 - self.taille - 1e-6;
                     if !self.heurte(carte, self.x, haut, self.z) {
                         self.y = haut;
                     }
                 }
                 self.vy = 0.0;
             }
+        }
+        // Chute : de la plus haute position en l'air jusqu'au sol (l'eau et le vol l'arrêtent).
+        self.chute = 0.0;
+        if self.vol || self.dans_eau {
+            self.haut_de_chute = self.y;
+        } else if self.au_sol {
+            self.chute = (self.haut_de_chute - self.y).max(0.0);
+            self.haut_de_chute = self.y;
+        } else {
+            self.haut_de_chute = self.haut_de_chute.max(self.y);
         }
         // Coincé dans un bloc (posé, colonne arrivée) : dégagé vers le haut.
         let mut n = 0;
@@ -222,17 +271,17 @@ impl Joueur {
 
     fn coller_x(&mut self, px: f64) {
         if px > 0.0 {
-            self.x = plancher64(self.x + LARGEUR / 2.0 + px) as f64 - LARGEUR / 2.0 - 1e-6;
+            self.x = plancher64(self.x + self.largeur / 2.0 + px) as f64 - self.largeur / 2.0 - 1e-6;
         } else if px < 0.0 {
-            self.x = plancher64(self.x - LARGEUR / 2.0 + px) as f64 + 1.0 + LARGEUR / 2.0 + 1e-6;
+            self.x = plancher64(self.x - self.largeur / 2.0 + px) as f64 + 1.0 + self.largeur / 2.0 + 1e-6;
         }
     }
 
     fn coller_z(&mut self, pz: f64) {
         if pz > 0.0 {
-            self.z = plancher64(self.z + LARGEUR / 2.0 + pz) as f64 - LARGEUR / 2.0 - 1e-6;
+            self.z = plancher64(self.z + self.largeur / 2.0 + pz) as f64 - self.largeur / 2.0 - 1e-6;
         } else if pz < 0.0 {
-            self.z = plancher64(self.z - LARGEUR / 2.0 + pz) as f64 + 1.0 + LARGEUR / 2.0 + 1e-6;
+            self.z = plancher64(self.z - self.largeur / 2.0 + pz) as f64 + 1.0 + self.largeur / 2.0 + 1e-6;
         }
     }
 
@@ -285,12 +334,12 @@ impl Joueur {
     /// Le bloc (x, y, z) est-il dans la boîte du joueur ?
     pub fn occupe(&self, x: i32, y: i32, z: i32) -> bool {
         let (x, y, z) = (x as f64, y as f64, z as f64);
-        x + 1.0 > self.x - LARGEUR / 2.0
-            && x < self.x + LARGEUR / 2.0
+        x + 1.0 > self.x - self.largeur / 2.0
+            && x < self.x + self.largeur / 2.0
             && y + 1.0 > self.y
-            && y < self.y + TAILLE
-            && z + 1.0 > self.z - LARGEUR / 2.0
-            && z < self.z + LARGEUR / 2.0
+            && y < self.y + self.taille
+            && z + 1.0 > self.z - self.largeur / 2.0
+            && z < self.z + self.largeur / 2.0
     }
 }
 
@@ -309,10 +358,14 @@ mod tests {
         let yeux = crate::generation::apparition(777);
         let mut j = Joueur::new((yeux.0, yeux.1 + 5.0, yeux.2));
         let c = Commandes::default();
+        let mut chute: f64 = 0.0;
         for _ in 0..200 {
             j.avancer(&carte, &c, 1.0 / 60.0);
+            chute = chute.max(j.chute);
         }
         assert!(j.au_sol || j.dans_eau, "{j:?}");
+        // La chute de 5 blocs est vue une fois, au sol (sauf dans l'eau).
+        assert!(j.dans_eau || (4.0..6.0).contains(&chute), "chute {chute}");
         assert!((j.y + YEUX - yeux.1).abs() < 1.01, "{j:?} {yeux:?}");
         // Marche : ne traverse pas les blocs.
         let avant = Commandes { avant: true, ..Default::default() };

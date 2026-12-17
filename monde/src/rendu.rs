@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use crate::blocs::{T_EAU, TEXTURES};
 use crate::carte::{Carte, HAUTEUR, TRONCONS};
 use crate::ciel::{self, Ambiance};
-use crate::maillage::{AXES, Quad, Troncon};
+use crate::maillage::{AXES, Forme, Quad, Troncon};
 use crate::math::{M3, V3, cos, sin, v3};
 use crate::textures::COTE;
 
@@ -72,6 +72,29 @@ struct Element<'a> {
     t: &'a Troncon,
 }
 
+/// Une boîte texturée posée dans le monde (une partie de créature…) : coins `o + x·ax + y·Y + z·az` pour x, y,
+/// z entre `min` et `max` (`o` par rapport à la caméra ; `ax`, `az` horizontaux, de longueur 1). Textures des
+/// faces : +x, −x, +y, −y, +z, −z. Lumière : (ciel, torches), de 0 à 255.
+#[derive(Clone, Copy, Debug)]
+pub struct Boite {
+    pub o: V3,
+    pub ax: V3,
+    pub az: V3,
+    pub min: V3,
+    pub max: V3,
+    pub tex: [u8; 6],
+    pub ciel: u8,
+    pub torche: u8,
+    /// Teinte rouge (créature touchée).
+    pub rouge: bool,
+}
+
+struct BoitePlacee {
+    b: Boite,
+    y0: i32,
+    y1: i32,
+}
+
 /// Tout ce qu'il faut pour dessiner une image, préparé une fois puis partagé par les bandes.
 pub struct Scene<'a> {
     textures: &'a Textures,
@@ -85,6 +108,7 @@ pub struct Scene<'a> {
     debut: f32,
     echelle: f32,
     elements: Vec<Element<'a>>,
+    boites: Vec<BoitePlacee>,
     soleil: Option<(f32, f32)>,
     lune: Option<(f32, f32)>,
     taille_astre: f32,
@@ -143,6 +167,7 @@ impl<'a> Scene<'a> {
             debut,
             echelle,
             elements: Vec::new(),
+            boites: Vec::new(),
             soleil: None,
             lune: None,
             taille_astre: h as f32 / 360.0,
@@ -177,6 +202,34 @@ impl<'a> Scene<'a> {
             }
         }
         s
+    }
+
+    /// Ajoute une boîte (créature, objet) à l'image, si elle est dans le champ.
+    pub fn ajouter(&mut self, b: Boite) {
+        let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);
+        let mut derriere = false;
+        let mut dedans = false;
+        for k in 0..8 {
+            let x = if k & 1 != 0 { b.max.x } else { b.min.x };
+            let y = if k & 2 != 0 { b.max.y } else { b.min.y };
+            let z = if k & 4 != 0 { b.max.z } else { b.min.z };
+            let p = b.o + b.ax * x + v3(0.0, y, 0.0) + b.az * z;
+            let c = self.m.fois(p);
+            let w = -c.z;
+            if w < PROCHE {
+                derriere = true;
+                continue;
+            }
+            dedans |= (self.fx * c.x).abs() <= w * 1.2 && (self.fy * c.y).abs() <= w * 1.2;
+            let sy = self.h as f32 * 0.5 - (self.fy * c.y / w) * (self.h as f32 * 0.5);
+            ymin = ymin.min(sy);
+            ymax = ymax.max(sy);
+        }
+        if derriere {
+            self.boites.push(BoitePlacee { b, y0: 0, y1: self.h as i32 });
+        } else if dedans || ymax > ymin {
+            self.boites.push(BoitePlacee { b, y0: (ymin as i32 - 1).max(0), y1: (ymax as i32 + 2).min(self.h as i32) });
+        }
     }
 
     fn astre(&self, dir: V3) -> Option<(f32, f32)> {
@@ -251,8 +304,13 @@ impl<'a> Scene<'a> {
             for q in &e.t.pleines {
                 self.quad(&mut b, e.rel, q, false);
             }
-            for t in &e.t.torches {
-                self.torche(&mut b, e.rel, t);
+            for f in &e.t.formes {
+                self.forme(&mut b, e.rel, f);
+            }
+        }
+        for p in &self.boites {
+            if p.y1 > b.y0 && p.y0 < b.y1 {
+                self.boite(&mut b, &p.b);
             }
         }
         for e in self.elements.iter().rev() {
@@ -305,8 +363,72 @@ impl<'a> Scene<'a> {
         self.polygone(b, &p, &uv, &lum, tex, eau);
     }
 
+    /// Un bloc qui n'est pas un cube.
+    fn forme(&self, b: &mut Bande, rel: V3, f: &Forme) {
+        use crate::blocs::*;
+        if f.bloc == TORCHE {
+            return self.torche(b, rel, f);
+        }
+        if porte(f.bloc) {
+            // Battant de 3/16 : au milieu du bloc fermé, contre le côté ouvert.
+            let (e0, e1) = (6.5 / 16.0, 9.5 / 16.0);
+            let le_long_x = matches!(f.bloc, PORTE_X | PORTE_X_HAUT | PORTE_Z_OUVERTE | PORTE_Z_HAUT_OUVERTE);
+            let ouverte = porte_ouverte(f.bloc);
+            let (a, z) = if ouverte { (0.0, 3.0 / 16.0) } else { (e0, e1) };
+            let (min, max) = if le_long_x { (v3(0.0, 0.0, a), v3(1.0, 1.0, z)) } else { (v3(a, 0.0, 0.0), v3(z, 1.0, 1.0)) };
+            let o = rel + v3(f32::from(f.x), f32::from(f.y), f32::from(f.z));
+            self.boite(
+                b,
+                &Boite {
+                    o,
+                    ax: v3(1.0, 0.0, 0.0),
+                    az: v3(0.0, 0.0, 1.0),
+                    min,
+                    max,
+                    tex: [T_PORTE; 6],
+                    ciel: f.ciel,
+                    torche: f.torche,
+                    rouge: false,
+                },
+            );
+        }
+    }
+
+    /// Une boîte : ses faces tournées vers la caméra, chacune avec toute sa texture.
+    fn boite(&self, b: &mut Bande, bt: &Boite) {
+        let ay = v3(0.0, 1.0, 0.0);
+        let coin = |x: f32, y: f32, z: f32| bt.o + bt.ax * x + ay * y + bt.az * z;
+        let (n, m) = (bt.min, bt.max);
+        // Coins de chaque face, dans l'ordre (haut gauche, haut droit, bas droit, bas gauche) vu de dehors.
+        let faces: [(V3, [V3; 4]); 6] = [
+            (bt.ax, [coin(m.x, m.y, m.z), coin(m.x, m.y, n.z), coin(m.x, n.y, n.z), coin(m.x, n.y, m.z)]),
+            (-bt.ax, [coin(n.x, m.y, n.z), coin(n.x, m.y, m.z), coin(n.x, n.y, m.z), coin(n.x, n.y, n.z)]),
+            (ay, [coin(n.x, m.y, n.z), coin(m.x, m.y, n.z), coin(m.x, m.y, m.z), coin(n.x, m.y, m.z)]),
+            (-ay, [coin(n.x, n.y, m.z), coin(m.x, n.y, m.z), coin(m.x, n.y, n.z), coin(n.x, n.y, n.z)]),
+            (bt.az, [coin(n.x, m.y, m.z), coin(m.x, m.y, m.z), coin(m.x, n.y, m.z), coin(n.x, n.y, m.z)]),
+            (-bt.az, [coin(m.x, m.y, n.z), coin(n.x, m.y, n.z), coin(n.x, n.y, n.z), coin(m.x, n.y, n.z)]),
+        ];
+        let uv = [[0.02, 0.02], [15.98, 0.02], [15.98, 15.98], [0.02, 15.98]];
+        for (dir, (normale, p)) in faces.iter().enumerate() {
+            if p[0].point(*normale) >= 0.0 {
+                continue;
+            }
+            let l = self.lumiere(bt.ciel, bt.torche, dir);
+            let tex = &self.textures[bt.tex[dir] as usize];
+            if bt.rouge {
+                let mut rouge = *tex;
+                for c in rouge.iter_mut() {
+                    *c = (*c & 0xFF0000).max(0xB00000) | ((*c & 0xFF00) >> 2 & 0xFF00) | ((*c & 0xFF) >> 2);
+                }
+                self.polygone(b, p, &uv, &[l; 4], &rouge, false);
+            } else {
+                self.polygone(b, p, &uv, &[l; 4], tex, false);
+            }
+        }
+    }
+
     /// Une torche : un bâton de 2 × 10 texels, quatre côtés et le dessus.
-    fn torche(&self, b: &mut Bande, rel: V3, t: &crate::maillage::Torche) {
+    fn torche(&self, b: &mut Bande, rel: V3, t: &Forme) {
         let o = rel + v3(f32::from(t.x), f32::from(t.y), f32::from(t.z));
         let (a, z) = (0.4375, 0.5625);
         let haut = 0.625;

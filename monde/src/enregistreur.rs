@@ -9,7 +9,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use monde::sauvegarde::{self, Partie, Transaction};
+use monde::inventaire::Inventaire;
+use monde::sauvegarde::{self, EtatJoueur, Partie, Transaction};
 use services::EtatMagasin;
 
 use crate::journal;
@@ -30,7 +31,9 @@ static ERREURS: AtomicU32 = AtomicU32::new(0);
 pub struct Reprise {
     pub graine: u32,
     pub partie: Option<Partie>,
+    pub joueur: Option<EtatJoueur>,
     pub colonnes: Vec<((i32, i32), Vec<(u16, u8)>)>,
+    pub coffres: Vec<((i32, i32, i32), Inventaire)>,
 }
 
 /// Lit une valeur ; `Err` sans magasin.
@@ -103,7 +106,7 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
         let r = ecrire(&t.octets);
         noter_etat();
         journal!("Monde : nouvelle partie, enregistree dans le magasin (transaction {})\n", r);
-        return Some(Reprise { graine, partie: Some(partie), colonnes: Vec::new() });
+        return Some(Reprise { graine, partie: Some(partie), joueur: None, colonnes: Vec::new(), coffres: Vec::new() });
     };
     let partie = lire(sauvegarde::CLE_PARTIE).ok().flatten().as_deref().and_then(Partie::decoder);
     let mut colonnes = Vec::new();
@@ -116,19 +119,29 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
             colonnes.push((c, m));
         }
     }
+    let joueur = lire(sauvegarde::CLE_JOUEUR).ok().flatten().as_deref().and_then(EtatJoueur::decoder);
+    let mut coffres = Vec::new();
+    let liste = cles(sauvegarde::PREFIXE_COFFRES).unwrap_or_default();
+    for cle in sauvegarde::lire_cles(&liste) {
+        let (Some(p), Ok(Some(v))) = (sauvegarde::decoder_cle_coffre(cle), lire(cle)) else { continue };
+        if let Some(inv) = Inventaire::decoder(&v, v.len() / 5) {
+            coffres.push((p, inv));
+        }
+    }
     // Un instantané à chaque démarrage (les 8 derniers restent) : on peut revenir à une partie d'avant.
     let instantane = (s().magasin_instantane)(b"demarrage".as_ptr(), 9, 8);
     noter_etat();
     journal!(
-        "Monde : partie reprise (graine {:#010x}, {} colonnes et {} blocs changes{}), instantane {}, {} ms\n",
+        "Monde : partie reprise (graine {:#010x}, {} colonnes et {} blocs changes{}, {} coffres), instantane {}, {} ms\n",
         graine,
         colonnes.len(),
         blocs,
         if partie.is_some() { ", joueur" } else { "" },
+        coffres.len(),
         instantane,
         (ns() - debut) / 1_000_000
     );
-    Some(Reprise { graine, partie, colonnes })
+    Some(Reprise { graine, partie, joueur, colonnes, coffres })
 }
 
 pub fn present() -> bool {

@@ -24,9 +24,22 @@ enum Motif {
     Plaques,
     Minerai,
     Torche,
+    /// Dessus d'établi : planches bordées, outils gravés.
+    Etabli,
+    /// Pierres avec une bouche de feu au milieu.
+    Foyer,
+    /// Planches sombres cerclées de fer, fermoir au milieu.
+    Coffre,
+    /// Couverture tissée (b) avec un oreiller clair en haut.
+    Couverture,
+    /// Planches debout, cadre et poignée.
+    Porte,
+    /// Taches, avec deux yeux (couleur b) ; `reglage2` : yeux qui luisent.
+    Visage,
 }
 use Motif::*;
 
+#[derive(Clone, Copy)]
 struct Recette {
     a: u32,
     b: u32,
@@ -60,6 +73,19 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0x8E9298, 0xD09A6C, Minerai, 30, 60, 0),   // minerai de fer
     r(0x8E9298, 0x5FD6EC, Minerai, 24, 50, 0),   // cristal
     r(0x7A5432, 0xFFB43C, Torche, 0, 0, 0),      // torche
+    r(0xB88A50, 0x5A3F24, Etabli, 22, 40, 0),    // établi (dessus)
+    r(0xB88A50, 0x5A3F24, Planches, 22, 60, 0),  // établi (côtés)
+    r(0x6C7076, 0x3E4146, Pierres, 30, 8, 31),   // fourneau
+    r(0x6C7076, 0x3E4146, Foyer, 30, 8, 31),     // fourneau (bouche)
+    r(0x7D5532, 0x9AA0A8, Coffre, 22, 40, 0),    // coffre
+    r(0xEDE6D6, 0x3F6FA8, Couverture, 16, 0, 0), // couchette (dessus)
+    r(0xB88A50, 0x3F6FA8, Couverture, 16, 1, 0), // couchette (côtés)
+    r(0x9E7344, 0x5A3F24, Porte, 20, 0, 0),      // porte
+    r(0x8A5A34, 0x6A4226, Taches, 40, 90, 0),    // sacoche (cuir)
+    r(0xD8C39A, 0x9C7A4E, Taches, 30, 80, 0),    // pelage du trotteur
+    r(0xD8C39A, 0x1C1C22, Visage, 30, 80, 0),    // tête du trotteur
+    r(0x2E2440, 0x40345A, Taches, 50, 110, 0),   // ombre du rôdeur
+    r(0x2E2440, 0x8CF5E0, Visage, 50, 110, 1),   // tête du rôdeur (yeux qui luisent)
 ];
 
 #[inline]
@@ -144,6 +170,7 @@ fn motif(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
                 (r.a, 236 - ((hasard >> 8) & 31))
             }
         }
+        Etabli | Foyer | Coffre | Couverture | Porte | Visage => motif_meuble(t, x, y, hasard, r),
         Torche => {
             if !(7..=8).contains(&x) || y < 6 {
                 (FOND_TORCHE, 256)
@@ -155,6 +182,73 @@ fn motif(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
                 (r.a, if x == 8 { 190 } else { 256 })
             }
         }
+    }
+}
+
+fn motif_meuble(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
+    let bas = hasard & 255;
+    let bord = x == 0 || y == 0 || x == 15 || y == 15;
+    match r.motif {
+        Etabli => {
+            if bord {
+                (r.b, 256)
+            } else if (y == 4 && (3..=12).contains(&x)) || (x == 11 && (5..=11).contains(&y)) || (x == 4 && (7..=12).contains(&y)) {
+                (r.b, 200)
+            } else {
+                (r.a, 256 - (h(t, y >> 2, 31) & 31))
+            }
+        }
+        Foyer => {
+            if (4..=11).contains(&x) && (6..=13).contains(&y) {
+                if y >= 11 {
+                    (if bas < 120 { 0xFF8A2A } else { 0xFFC24A }, 256)
+                } else {
+                    (0x15161A, 256)
+                }
+            } else {
+                motif(t, x, y, hasard, &Recette { motif: Pierres, ..*r })
+            }
+        }
+        Coffre => {
+            if bord || y == 6 {
+                (r.b, 230)
+            } else if (7..=8).contains(&x) && (5..=8).contains(&y) {
+                (0xD8C070, 256)
+            } else {
+                (r.a, if x & 3 == 3 { 190 } else { 256 - (h(t, x >> 2, 9) & 31) })
+            }
+        }
+        Couverture => {
+            if r.reglage == 1 {
+                // Côté : bois en bas, couverture en haut.
+                return if y >= 9 { (0xB88A50, if y == 9 { 180 } else { 240 }) } else { (r.b, if bas < 40 { 220 } else { 256 }) };
+            }
+            if y < 5 {
+                (r.a, if y == 4 { 200 } else { 256 })
+            } else {
+                (r.b, if (x + y) & 3 == 0 { 225 } else { 256 })
+            }
+        }
+        Porte => {
+            if bord || y == 7 || y == 8 {
+                (r.b, 256)
+            } else if x == 12 && (9..=11).contains(&y) {
+                (0xC9B062, 256)
+            } else {
+                (r.a, if x & 3 == 0 { 180 } else { 256 - (h(t, x >> 2, 5) & 31) })
+            }
+        }
+        Visage => {
+            let oeil = (3..=5).contains(&x) || (10..=12).contains(&x);
+            if oeil && (6..=7).contains(&y) {
+                (r.b, 256)
+            } else if r.reglage2 == 0 && (6..=9).contains(&x) && (11..=12).contains(&y) {
+                (0x4A3524, 256)
+            } else {
+                (r.a, if bas < r.reglage { 225 } else { 256 })
+            }
+        }
+        _ => motif(t, x, y, hasard, r),
     }
 }
 
@@ -172,7 +266,9 @@ pub fn creer() -> Box<[[u32; COTE * COTE]; TEXTURES]> {
             for x in 0..COTE as u32 {
                 let hasard = h(t as u32, x, y);
                 let (c, l) = motif(t as u32, x, y, hasard, r);
-                let assombri = ((hasard >> 24) * r.grain) >> 8;
+                // Les yeux qui luisent ne prennent pas de grain.
+                let luit = matches!(r.motif, Visage) && r.reglage2 != 0 && c == r.b;
+                let assombri = if luit { 0 } else { ((hasard >> 24) * r.grain) >> 8 };
                 tex[(y as usize) * COTE + x as usize] = eclairer(c, l * (256 - assombri) >> 8);
             }
         }

@@ -11,6 +11,13 @@ pub fn racine(x: f32) -> f32 {
     unsafe { _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))) }
 }
 
+/// Racine carrée d'un `f64` (`sqrtsd`).
+#[inline]
+pub fn racine64(x: f64) -> f64 {
+    use core::arch::x86_64::{_mm_cvtsd_f64, _mm_set_sd, _mm_sqrt_pd};
+    unsafe { _mm_cvtsd_f64(_mm_sqrt_pd(_mm_set_sd(x))) }
+}
+
 /// Arrondi à l'entier le plus proche, égalités vers le pair (`cvtss2si`).
 #[inline]
 pub fn arrondi(x: f32) -> i32 {

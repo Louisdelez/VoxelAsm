@@ -105,9 +105,17 @@ lancer() {
     QEMU_PID=$!
 }
 
-# poser JOURNAL : regarde vers le sol, choisit la pierre (3) et la pose (clic droit). Le monde est tiré au
-# hasard : si rien n'est posé (rien à portée, ou place prise par le joueur), un quart de tour et on recommence.
+# creation JOURNAL : passe en mode création (survie, paisible, création : F4 deux fois).
+creation() {
+    monitor "sendkey f4"; sleep 0.3; monitor "sendkey f4"
+    attendre "$1" "Monde : mode creation"
+}
+
+# poser JOURNAL : passe en création, regarde vers le sol, choisit la pierre (3) et la pose (clic droit). Le monde
+# est tiré au hasard : si rien n'est posé (rien à portée, ou place prise par le joueur), un quart de tour et on
+# recommence.
 poser() {
+    creation "$1"
     monitor "mouse_move 0 200"
     monitor "sendkey 3"; sleep 0.5
     for essai in 1 2 3 4; do
@@ -175,9 +183,13 @@ attendre "$OUT/demarrage-pc.log" "Bilan : calcul"
 monitor "sendkey q"
 monitor "mouse_move 7 4"
 attendre "$OUT/demarrage-pc.log" "Monde : [0-9]+ images/s"
-monitor "mouse_move 0 100"
-sleep 0.5
-monitor "sendkey x"
+creation "$OUT/demarrage-pc.log"
+monitor "mouse_move 0 300"; sleep 0.5
+for essai in 1 2 3 4; do
+    monitor "sendkey x"; sleep 1.5
+    LC_ALL=C grep -qE "Monde : bloc .* -> Air" "$OUT/demarrage-pc.log" && break
+    monitor "mouse_move 650 0"; sleep 0.5
+done
 attendre "$OUT/demarrage-pc.log" "Monde : bloc .* -> Air"
 capture demarrage-pc
 monitor system_powerdown
@@ -243,6 +255,11 @@ done
 # 6. Partie reprise : un bloc posé, coupure une fois enregistré (1 s), même monde au démarrage suivant.
 PERSISTANT=1 lancer partie1 partie q35 256
 attendre "$OUT/partie1.log" "Monde : [0-9]+ images/s"
+# En survie : creuser le sol à la main (bouton gardé), ce qui est creusé va dans le sac.
+monitor "mouse_move 0 300"
+monitor "mouse_button 1"; sleep 4; monitor "mouse_button 0"
+attendre "$OUT/partie1.log" "Monde : \\+[0-9]+ "
+monitor "mouse_move 0 -300"
 poser "$OUT/partie1.log"
 sleep 3
 kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
@@ -364,8 +381,13 @@ for n in 1 2 3 4 5 6; do
     verifier coupures "coupure $n : .* durable" "coupure $n : aucune transaction validée perdue"
 done
 verifier partie1 "Monde : nouvelle partie" "partie : nouvelle partie au premier démarrage"
-verifier partie2 "Monde : partie reprise \\(graine 0x[0-9a-f]+, 1 colonnes et [1-9] blocs changes, joueur\\), instantane" "partie : reprise après la coupure (bloc posé, joueur)"
+verifier partie2 "Monde : partie reprise \\(graine 0x[0-9a-f]+, 1 colonnes et [1-9] blocs changes, joueur, [0-9]+ coffres\\), instantane" "partie : reprise après la coupure (bloc posé, joueur)"
 verifier partie2 "meme graine" "partie : même monde (même graine)"
+verifier partie1 "Monde : mode survie, vie 20, satiete 20" "survie : nouvelle partie en survie (vie et satiété pleines)"
+verifier partie1 "Monde : bloc .* -> Air" "survie : bloc creusé à la main (bouton gardé)"
+verifier partie1 "Monde : \\+[0-9]+ " "survie : ce qui est creusé va dans le sac"
+verifier partie1 "Monde : [0-9]+ trotteurs, [0-9]+ rodeurs, mode" "survie : créatures suivies"
+verifier partie2 "Monde : mode creation, vie" "survie : mode de jeu repris après la coupure"
 verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
 verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"

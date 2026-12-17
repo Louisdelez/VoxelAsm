@@ -1,10 +1,10 @@
 //! Maillage d'un tronçon (16 × 16 × 16 blocs) : les faces visibles, regroupées en rectangles (maillage
 //! glouton), avec la lumière de leurs quatre coins. Deux listes : les faces pleines et la surface de l'eau ; et
-//! les torches à part. Repris de la version 1.
+//! à part les blocs qui ne sont pas des cubes (torches, portes). Repris de la version 1.
 
 use alloc::vec::Vec;
 
-use crate::blocs::{self, AIR, EAU, TORCHE};
+use crate::blocs::{self, AIR, EAU};
 use crate::carte::{Carte, TRONCONS};
 use crate::lumiere::{PAS_X, PAS_Y, PAS_Z, Region};
 
@@ -24,25 +24,28 @@ pub struct Quad {
     pub lum: [u8; 8],
 }
 
-/// Une torche : son bloc dans le tronçon et la lumière du ciel à sa place (0 à 255).
+/// Un bloc qui n'est pas un cube (torche, porte) : sa place dans le tronçon, le bloc, et la lumière (ciel,
+/// torches) à sa place (0 à 255).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Torche {
+pub struct Forme {
     pub x: u8,
     pub y: u8,
     pub z: u8,
+    pub bloc: u8,
     pub ciel: u8,
+    pub torche: u8,
 }
 
 #[derive(Default)]
 pub struct Troncon {
     pub pleines: Vec<Quad>,
     pub eau: Vec<Quad>,
-    pub torches: Vec<Torche>,
+    pub formes: Vec<Forme>,
 }
 
 impl Troncon {
     pub fn vide(&self) -> bool {
-        self.pleines.is_empty() && self.eau.is_empty() && self.torches.is_empty()
+        self.pleines.is_empty() && self.eau.is_empty() && self.formes.is_empty()
     }
 }
 
@@ -67,20 +70,23 @@ pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon
         let (ox, oy, oz) = (cx * 16, cy as i32 * 16, cz * 16);
         let base = region.index_monde(ox, oy, oz);
         let mut eau = false;
-        // Torches.
+        // Torches et portes.
         for y in 0..16 {
             for z in 0..16 {
                 for x in 0..16 {
                     let i = base + (y * PAS_Y + z * PAS_Z + x * PAS_X) as usize;
-                    match region.bloc[i] {
-                        TORCHE => t.torches.push(Torche {
+                    let b = region.bloc[i];
+                    if b == EAU {
+                        eau = true;
+                    } else if blocs::forme(b) {
+                        t.formes.push(Forme {
                             x: x as u8,
                             y: y as u8,
                             z: z as u8,
+                            bloc: b,
                             ciel: crate::lumiere::COURBE_CIEL[region.ciel[i] as usize] as u8,
-                        }),
-                        EAU => eau = true,
-                        _ => {}
+                            torche: crate::lumiere::COURBE_TORCHE[region.torche[i] as usize].min(255) as u8,
+                        });
                     }
                 }
             }
@@ -101,9 +107,9 @@ pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon
                             let devant = (i as isize + signe * pn) as usize;
                             let (b0, b1) = (region.bloc[i], region.bloc[devant]);
                             let face = if liste == 0 {
-                                b0 != AIR && b0 != EAU && b0 != TORCHE && !region.opaque[devant]
+                                b0 != AIR && b0 != EAU && !blocs::forme(b0) && !region.opaque[devant]
                             } else {
-                                b0 == EAU && (b1 == AIR || b1 == TORCHE)
+                                b0 == EAU && (b1 == AIR || blocs::forme(b1))
                             };
                             let m = (ja + jb * 16) as usize;
                             if !face {

@@ -276,9 +276,35 @@ dans QEMU, et un essai sur au moins une vraie machine.
   à faire.
 - Reporté : revenir à un instantané depuis le monde (phase H, avec l'interface), plusieurs mondes.
 
-#### Phase G — Survie ⬜
+#### Phase G — Survie ✅
 - Inventaire, fabrication (recettes originales), outils, minerais ; santé, faim ; jour et nuit ; créatures
   originales ; coffres, lit, portes ; modes survie, paisible, création ; « les données d'abord ».
+- Objets (`monde/src/objets.rs`) : les blocs, et bâton, éclat sombre, lingot de fer, éclat de cristal, viande
+  crue et grillée, fruit de cime, porte ; outils pioche, hache, pelle et lame, en bois, pierre, fer et cristal
+  (usure, vitesse, dégâts). Chaque bloc a sa dureté et son outil ; la pierre et les minerais ne donnent rien sans
+  pioche (le cristal veut une pioche de fer). Icônes dessinées par le programme, comme les textures.
+- Sac de 36 cases (les 9 premières font la barre), piles, coffres de 27 cases. Tab : le sac et la liste des
+  recettes (25, originales) ; celles de l'établi et du fourneau demandent l'un ou l'autre à moins de 4 blocs (ou
+  un clic droit dessus). Souris : prendre, poser, partager une pile ; 1 à 9 : vers la barre.
+- Casser se fait en gardant le bouton, avec une barre d'avancement ; ce qui est cassé va droit dans le sac.
+- Vie (20), satiété (20, baisse avec l'effort ; à 16 et plus la vie revient), air sous l'eau (12 s) ; chute
+  au-delà de 3,5 blocs, noyade, faim, coups. À terre : tout ce qu'on porte reste sur place dans une sacoche
+  (bloc qu'on ouvre comme un coffre et qui s'en va une fois vidée) ; on revient à sa couchette ou au départ.
+  « Les données d'abord » : un coffre plein ne se casse pas.
+- Créatures (`monde/src/creatures.rs`) : le trotteur (paisible, sur l'herbe, donne de la viande) et le rôdeur
+  (la nuit et dans le noir loin des torches, poursuit et frappe, se dissipe au soleil, donne parfois un éclat
+  sombre). Corps de boîtes texturées, dessinées par le tramage comme les portes ; pas enregistrées.
+- Couchette (point de retour ; la nuit passe), portes à deux blocs qui s'ouvrent au clic droit, établi,
+  fourneau, coffre.
+- Modes (F4) : survie ; paisible (pas de faim ni de rôdeurs, la vie revient vite) ; création (rien ne s'use ni
+  ne se consomme, on casse d'un coup, on vole, catalogue de tous les objets à la place des recettes).
+- Magasin : `monde/joueur` (mode, couchette, vie, sac) et `monde/coffres/X,Y,Z`, dans les mêmes transactions
+  que les blocs.
+- `make qemu-test` : 161/161 (5 vérifications nouvelles : partie neuve en survie, sol creusé à la main et
+  ramassé, créatures suivies, mode repris après une coupure ; les essais de blocs passent en création).
+  Récolte, fabrication (planches, bâtons, établi), pose d'un établi, nuit, rôdeurs, mort et sacoche vérifiés
+  à la main dans QEMU. Vraie machine : à faire.
+- Reporté : objets lâchés par terre, cultures, combats plus riches (armure, arcs), sons (phase I).
 
 #### Phase H — Le monde devient le bureau ⬜
 - Documents en objets (carnet, toile, cristal sonore, bobine, boîte scellée) ; coffres-dossiers étiquetés et
