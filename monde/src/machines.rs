@@ -1,0 +1,193 @@
+//! Les demandes des programmes au monde (appel `MONDE`) : les documents du coffre posé contre leur machine.
+//! Lister se fait tout de suite ; lire et écrire passent par la tâche des travaux (le magasin), qui répond.
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use monde::blocs::COFFRE;
+use monde::documents::{Doc, Genre, Jete, Position};
+use monde::inventaire::Pile;
+use services::appels::monde as m;
+use services::appels::{EDROIT, EINTROUVABLE, EINVALIDE, EPLEIN, ETROP};
+
+use crate::bureau;
+use crate::jeu::{Etat, ascii};
+use crate::journal;
+use crate::systeme::s;
+use crate::travaux::{self, Travail};
+
+/// Au plus tant de demandes traitées par machine et par image.
+const PAR_IMAGE: usize = 16;
+
+/// Le coffre posé contre la machine `p` (côtés, puis dessous, puis dessus).
+pub fn coffre_voisin(e: &Etat, p: Position) -> Option<Position> {
+    [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0), (0, 1, 0)]
+        .into_iter()
+        .map(|(dx, dy, dz)| (p.0 + dx, p.1 + dy, p.2 + dz))
+        .find(|q| e.carte.bloc(q.0, q.1, q.2) == COFFRE)
+}
+
+pub fn repondre(pid: u64, id: u64, r: Result<&[u8], i64>) {
+    match r {
+        Ok(o) => (s().programme_repondre)(pid, id, 0, o.as_ptr(), o.len()),
+        Err(x) => (s().programme_repondre)(pid, id, -x.abs(), core::ptr::null(), 0),
+    };
+}
+
+/// Prend les demandes des programmes des machines.
+pub fn demandes(e: &mut Etat) {
+    let liste: Vec<(Position, u64)> = e.b.machines.iter().filter_map(|(&p, x)| x.pid.map(|pid| (p, pid))).collect();
+    let mut tampon = vec![0u8; 4096];
+    for (p, pid) in liste {
+        for _ in 0..PAR_IMAGE {
+            let mut id = 0u64;
+            let n = (s().programme_demande)(pid, tampon.as_mut_ptr(), tampon.len(), &mut id);
+            if n < 0 {
+                break;
+            }
+            if n as usize > tampon.len() {
+                tampon.resize(n as usize, 0);
+                continue;
+            }
+            let d = tampon[..n as usize].to_vec();
+            traiter(e, p, pid, id, &d);
+        }
+    }
+}
+
+/// Les documents du coffre, dans l'ordre de ses cases.
+fn documents(e: &Etat, c: Position) -> Vec<Doc> {
+    let Some(inv) = e.coffres.get(&c) else { return Vec::new() };
+    inv.cases.iter().flatten().filter_map(|p| e.b.docs.get(&p.doc)).cloned().collect()
+}
+
+fn u32_(d: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(i..i + 4)?.try_into().ok()?))
+}
+
+fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
+    let Some(c) = coffre_voisin(e, p) else {
+        repondre(pid, id, Err(EINTROUVABLE));
+        return;
+    };
+    match d[0] {
+        m::DOC_LISTE => {
+            let docs = documents(e, c);
+            let mut r = Vec::new();
+            r.extend_from_slice(&(docs.len() as u32).to_le_bytes());
+            for x in &docs {
+                r.extend_from_slice(&x.id.to_le_bytes());
+                r.push(x.genre.code());
+                r.extend_from_slice(&x.taille.to_le_bytes());
+                r.extend_from_slice(&x.modifie.to_le_bytes());
+                let nom = &x.nom.as_bytes()[..x.nom.len().min(1024)];
+                r.extend_from_slice(&(nom.len() as u16).to_le_bytes());
+                r.extend_from_slice(nom);
+            }
+            repondre(pid, id, Ok(&r));
+        }
+        m::DOC_LIRE => {
+            let (Some(doc), Some(decalage), Some(longueur)) =
+                (u32_(d, 1), d.get(5..13).map(|x| u64::from_le_bytes(x.try_into().unwrap())), u32_(d, 13))
+            else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            match documents(e, c).into_iter().find(|x| x.id == doc) {
+                // Un carnet est lu dans le monde (il peut y avoir été écrit et pas encore enregistré).
+                Some(doc) if e.b.textes.contains_key(&doc.id) => {
+                    let t = e.b.textes[&doc.id].as_bytes();
+                    let debut = (decalage as usize).min(t.len());
+                    let fin = debut.saturating_add(longueur.min(m::LIRE_MAX) as usize).min(t.len());
+                    repondre(pid, id, Ok(&t[debut..fin]));
+                }
+                Some(doc) => travaux::confier(Travail::Lire { pid, req: id, doc, decalage, longueur: longueur.min(m::LIRE_MAX) }),
+                None => repondre(pid, id, Err(EINTROUVABLE)),
+            }
+        }
+        m::DOC_ECRIRE => {
+            let (Some(doc), Some(n)) = (u32_(d, 1), d.get(5..7).map(|x| usize::from(u16::from_le_bytes([x[0], x[1]])))) else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            let Some(nom) = d.get(7..7 + n).and_then(|x| core::str::from_utf8(x).ok()) else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            let nom: String = nom.trim().chars().filter(|c| !c.is_control() && *c != '/').take(80).collect();
+            let contenu = d[7 + n..].to_vec();
+            if contenu.len() as u64 > monde::documents::TAILLE_MAX {
+                repondre(pid, id, Err(ETROP));
+                return;
+            }
+            let maintenant = bureau::date();
+            let doc = if doc == 0 {
+                if nom.is_empty() {
+                    repondre(pid, id, Err(EINVALIDE));
+                    return;
+                }
+                // Un coffre jamais ouvert n'a pas encore d'inventaire : il est vide.
+                if !e.coffres.get(&c).is_none_or(|inv| inv.cases.iter().any(Option::is_none)) {
+                    repondre(pid, id, Err(EPLEIN));
+                    return;
+                }
+                let n = bureau::nouveau(e);
+                Doc { id: n, genre: Genre::de_nom(&nom), nom, taille: contenu.len() as u64, cree: maintenant, modifie: maintenant }
+            } else {
+                // Seul un carnet du coffre se réécrit : les autres documents ne sont jamais écrasés.
+                let Some(mut x) = documents(e, c).into_iter().find(|x| x.id == doc) else {
+                    repondre(pid, id, Err(EINTROUVABLE));
+                    return;
+                };
+                if x.genre != Genre::Carnet {
+                    repondre(pid, id, Err(EDROIT));
+                    return;
+                }
+                if !nom.is_empty() {
+                    x.nom = nom;
+                }
+                x.taille = contenu.len() as u64;
+                x.modifie = maintenant;
+                x
+            };
+            travaux::confier(Travail::Ecrire { pid, req: id, coffre: c, doc, contenu });
+        }
+        _ => repondre(pid, id, Err(EINVALIDE)),
+    }
+}
+
+/// Un document écrit par un programme : il entre dans le monde (dans le coffre, ou à défaut le sac).
+pub fn ecrit(e: &mut Etat, pid: u64, req: u64, coffre: Position, doc: Doc, texte: Option<String>, r: Result<(), String>) {
+    if let Err(x) = r {
+        journal!("Monde : ecriture d'un programme refusee ({})\n", ascii(&x));
+        repondre(pid, req, Err(EPLEIN));
+        return;
+    }
+    let nouveau = !e.b.docs.contains_key(&doc.id);
+    journal!(
+        "Monde : programme {} : {} {} ({} octets, document {})\n",
+        pid,
+        if nouveau { "cree" } else { "reecrit" },
+        ascii(&doc.nom),
+        doc.taille,
+        doc.id
+    );
+    match texte {
+        Some(t) => e.b.textes.insert(doc.id, t),
+        None => e.b.textes.remove(&doc.id),
+    };
+    let id = doc.id;
+    let pile = Pile::document(doc.genre.objet(), id);
+    e.b.docs.insert(id, doc);
+    if nouveau {
+        let reste = if e.carte.bloc(coffre.0, coffre.1, coffre.2) == COFFRE { e.coffre(coffre).ajouter_pile(pile) } else { Some(pile) };
+        if reste.is_none() {
+            e.coffre_change(coffre);
+        } else if let Some(reste) = reste.and_then(|p| e.sac.ajouter_pile(p)) {
+            e.b.corbeille.push(Jete { pile: reste, date: bureau::date() });
+            e.b.corbeille_changee = true;
+        }
+    }
+    repondre(pid, req, Ok(&id.to_le_bytes()));
+}

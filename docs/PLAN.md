@@ -377,12 +377,27 @@ dans QEMU, et un essai sur au moins une vraie machine.
   qui le font sont hors du projet), toile accrochée au mur, autres formats vidéo, entrée micro, son
   dans les écouteurs USB.
 
-#### Phase J — Machines (applications) ⬜
+#### Phase J — Machines (applications) ✅
 - Une machine = un programme (natif ou WebAssembly) lié à un bloc : on la fabrique, on la pose, elle s'allume.
 - Kit de développement, exemples en Rust et en C ; API : écran dans le monde, documents d'un coffre, son,
   réseau, clavier et souris.
 - Machines livrées : console (interpréteur de commandes), pupitre d'écriture (éditeur), calculateur,
   chevalet (dessin), visionneuse, phonographe, projecteur (vidéo).
+- Sept blocs machines (`monde/src/blocs.rs`), chacun avec son programme, sa recette à l'établi (un écran et ce
+  qui fait son métier) et son emblème ; posée, la machine lance son programme sur sa face, relancé au
+  démarrage suivant ; l'écran garde la liste des programmes (les vôtres compris).
+- Documents : appel système `MONDE` (droit `DROIT_DOCUMENTS`, donné aux programmes des machines) ; le
+  programme liste, lit et écrit les documents du **coffre posé contre sa machine** (`monde/src/machines.rs`) ;
+  écriture en une transaction du magasin, un carnet réécrit, les autres documents jamais écrasés.
+- Programmes (`programmes/console` … `projecteur`, en Rust) ; la visionneuse, le phonographe et le projecteur
+  lisent leurs médias avec la caisse `medias`. Bibliothèque Rust : `documents`, `calcul`, `png`, `lecteur`
+  (son sans attente), touches, cadre et image dans `ecran`. Bibliothèque C : écran, entrées, dessin et texte
+  (police du système), son, documents ; exemple `programmes/c/registre.c`. Guide : `docs/KIT.md`.
+- Reporté : programmes WebAssembly (un interpréteur viendra quand un programme en aura besoin), réseau dans
+  l'API (phase L).
+- `make qemu-test` : 208/208 (16 vérifications nouvelles ; huit machines posées sur leurs coffres et utilisées au clavier et à la souris :
+  console, carnet écrit et relu, calculs, carnet du pupitre, toile peinte rangée en PNG, toile JPEG, cristal
+  FLAC et bobine AVI joués depuis le coffre, exemple C ; tout repris au démarrage suivant). Vraie machine : à faire.
 
 #### Phase K — Circuits ⬜
 - Énergie et logique dans le jeu, avec nos propres blocs : conducteurs, portes logiques, mémoires, horloges,

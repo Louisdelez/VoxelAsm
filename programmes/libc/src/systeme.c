@@ -12,6 +12,7 @@
 int __erreur(int64_t r) {
     static const int correspondance[] = {
         0, ENOSYS, EINVAL, EACCES, ENOENT, ENOMEM, EBADF, ENOEXEC, EAGAIN, EPIPE, EIO, ESRCH, EEXIST, EFBIG, ENOTEMPTY,
+        ENOSPC,
     };
     int64_t e = -r;
     errno = e > 0 && e < (int64_t)(sizeof correspondance / sizeof *correspondance) ? correspondance[e] : EINVAL;

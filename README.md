@@ -21,7 +21,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | G | Survie : sac, recettes, outils, vie et faim, créatures, coffres, couchette, portes, trois modes | ✅ |
 | H | Le monde devient le bureau : documents, coffres-dossiers, index, incinérateur, quai USB, écrans | ✅ |
 | I | Son et médias : Intel HD Audio et virtio-sound, sons du jeu en 3D, PNG, JPEG, WAV, FLAC, vidéo AVI | ✅ |
-| J – Q | Machines, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+| J | Machines : console, pupitre, calculateur, chevalet, visionneuse, phonographe, projecteur ; kit Rust et C | ✅ |
+| K – Q | Circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+
+![Phase J : les machines, chacune sur son coffre](docs/images/phase-j.png)
 
 ![Phase I : une toile (image JPEG d'une clé USB) ouverte dans le monde](docs/images/phase-i.png)
 
@@ -116,7 +119,7 @@ ancien, pas de Mac Apple Silicon.
 | `services/` | le contrat entre le noyau et le moteur du monde (services du noyau, écran, entrées) |
 | `monde/` | le moteur du monde (`MONDE.ELF`) : génération, lumière, maillage, rendu logiciel, joueur, interface |
 | `appels/` | le contrat entre le noyau et les programmes (numéros des appels système, erreurs, signaux) |
-| `programmes/` | bibliothèque Rust (`voxel`), bibliothèque C (`libc`) et programmes d'essai |
+| `programmes/` | bibliothèque Rust (`voxel`), bibliothèque C (`libc`), programmes des machines et d'essai (écrire le vôtre : [`docs/KIT.md`](docs/KIT.md)) |
 | `v1/` | la version 1 en assembleur : le jeu, son mode système, son banc d'essai macOS, ses tests |
 | `tools/` | scripts : Rust, QEMU et NASM installés dans le projet, test QEMU |
 | `docs/` | feuille de route, démarrage, installation, captures |

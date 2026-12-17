@@ -447,6 +447,7 @@ pub fn jouer() -> ! {
             jouer_image(&mut e, &actions, dt);
         }
         bureau::mettre_a_jour_ecrans(&mut e);
+        crate::machines::demandes(&mut e);
         bureau::guide_atteint(&mut e);
         audio::oreille(e.joueur.yeux(), e.joueur.lacet);
         let ecrans: Vec<(u64, sons::Position)> =
@@ -968,7 +969,7 @@ fn casser(e: &mut Etat, x: i32, y: i32, z: i32) {
         e.coffre_change((x, y, z));
         bureau::coffre_casse(e, (x, y, z));
     }
-    if b == blocs::ECRAN {
+    if blocs::a_ecran(b) {
         bureau::ecran_casse(e, (x, y, z));
     }
     if e.mode == Mode::Creation {
@@ -1010,7 +1011,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
             e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
             e.defilement = 0;
             match b {
-                blocs::ECRAN => bureau::utiliser_ecran(e, (x, y, z), l, h),
+                _ if blocs::a_ecran(b) => bureau::utiliser_ecran(e, (x, y, z), l, h),
                 blocs::INDEX => {
                     e.b.saisie.clear();
                     bureau::chercher(e);
@@ -1100,7 +1101,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         }
         changer(e, x, y, z, b);
         audio::jouer_bloc(Bruit::Pose(sons::matiere(b)), (x, y, z), 0.9);
-        if b == blocs::ECRAN {
+        if blocs::a_ecran(b) {
             bureau::ecran_pose(e, (x, y, z));
             let (l, h) = dimensions(e.hauteur);
             e.curseur = (l as f32 / 2.0, h as f32 / 2.0);

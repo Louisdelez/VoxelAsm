@@ -147,6 +147,7 @@ pub fn durete(b: u8) -> f32 {
         TORCHE | COUCHETTE => 0.05,
         INDEX => 2.0,
         ECRAN | QUAI | INCINERATEUR => 3.0,
+        _ if blocs::programme(b).is_some() => 3.0,
         FEUILLAGE | NEIGE => 0.3,
         SACOCHE => 0.4,
         TERRE | SABLE => 0.6,
@@ -168,6 +169,7 @@ pub fn outil_du_bloc(b: u8) -> (Option<u8>, Option<u8>) {
     match b {
         PIERRE | PAVES | BRIQUES | MINERAI_SOMBRE | FOURNEAU => (Some(PIOCHE), Some(0)),
         ECRAN | QUAI | INCINERATEUR => (Some(PIOCHE), None),
+        _ if blocs::programme(b).is_some() => (Some(PIOCHE), None),
         INDEX => (Some(HACHE), None),
         MINERAI_FER => (Some(PIOCHE), Some(1)),
         CRISTAL => (Some(PIOCHE), Some(2)),

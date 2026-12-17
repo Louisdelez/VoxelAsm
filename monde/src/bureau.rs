@@ -75,7 +75,7 @@ pub struct Bureau {
     pub etiquettes: BTreeMap<Position, Etiquette>,
     etiquettes_changees: BTreeSet<Position>,
     pub corbeille: Vec<Jete>,
-    corbeille_changee: bool,
+    pub corbeille_changee: bool,
     pub machines: BTreeMap<Position, Machine>,
     machines_changees: BTreeSet<Position>,
     /// Coffre que l'index montre (chemin affiché).
@@ -180,7 +180,7 @@ pub fn date() -> i64 {
 }
 
 /// Un nouveau numéro de document.
-fn nouveau(e: &mut Etat) -> u32 {
+pub fn nouveau(e: &mut Etat) -> u32 {
     let mut n = e.b.prochain + 1;
     // Les numéros déjà portés par des objets (un document entré mais pas encore relu) sont sautés.
     let pris: BTreeSet<u32> = e.sac.documents().chain(e.coffres.values().flat_map(|c| c.documents().collect::<Vec<_>>())).collect();
@@ -621,6 +621,8 @@ pub fn recevoir_travaux(e: &mut Etat) {
                 e.dire(format!("Copié sur la clé : {chemin}"));
                 lister_quai(e);
             }
+            Fini::Rien => {}
+            Fini::Ecrit { pid, req, coffre, doc, texte, r } => crate::machines::ecrit(e, pid, req, coffre, doc, texte, r),
             Fini::Exporte(Err(x)) => {
                 journal!("Monde : export refuse ({})\n", ascii(&x));
                 e.dire(format!("Pas copié : {x}"));
@@ -657,7 +659,11 @@ pub fn ecran_pose(e: &mut Etat, p: Position) {
     let face = face_vers(e.joueur.regard());
     e.b.machines.insert(p, Machine::new(face, String::new()));
     e.b.machines_changees.insert(p);
-    ouvrir_programmes(e, p);
+    // Une machine allume son programme ; un écran propose les programmes.
+    match monde::blocs::programme(e.carte.bloc(p.0, p.1, p.2)) {
+        Some(nom) => lancer(e, p, nom),
+        None => ouvrir_programmes(e, p),
+    }
 }
 
 pub fn ecran_casse(e: &mut Etat, p: Position) {
@@ -682,7 +688,7 @@ pub fn lancer(e: &mut Etat, p: Position, nom: &str) {
     if let Some(pid) = m.pid.take() {
         (s().programme_arreter)(pid);
     }
-    let droits = services::appels::DROIT_LIRE | services::appels::DROIT_ECRIRE;
+    let droits = services::appels::DROIT_LIRE | services::appels::DROIT_ECRIRE | services::appels::DROIT_DOCUMENTS;
     let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), core::ptr::null(), 0, droits);
     m.chemin = chemin;
     m.numero = 0;
@@ -712,6 +718,9 @@ pub fn utiliser_ecran(e: &mut Etat, p: Position, l: usize, h: usize) {
         e.ecran = Ecran::Machine(p);
         let _ = (l, h);
         journal!("Monde : ecran pris en main ({})\n", m.nom().to_lowercase());
+    } else if let Some(nom) = monde::blocs::programme(e.carte.bloc(p.0, p.1, p.2)) {
+        // Une machine arrêtée repart.
+        lancer(e, p, nom);
     } else {
         ouvrir_programmes(e, p);
     }
@@ -978,6 +987,70 @@ pub fn essai_commencer(e: &mut Etat) {
     journal!("Monde : essai du bureau\n");
 }
 
+/// Les machines de l'essai, de gauche à droite, et le document posé dans le coffre de chacune.
+const MACHINES: [(u8, Option<&str>); 7] = [
+    (monde::blocs::CONSOLE, None),
+    (monde::blocs::PUPITRE, None),
+    (monde::blocs::CALCULATEUR, None),
+    (monde::blocs::CHEVALET, None),
+    (monde::blocs::VISIONNEUSE, Some("vue.jpg")),
+    (monde::blocs::PHONOGRAPHE, Some("chant.flac")),
+    (monde::blocs::PROJECTEUR, Some("film.avi")),
+];
+
+/// La `k`-ième machine : une rangée derrière le joueur (il se retourne pour la voir).
+fn machine_essai(s_: &Essai, k: usize) -> Position {
+    (s_.ecran.0 - 3 + k as i32, s_.ecran.1, s_.ecran.2 + 9)
+}
+
+/// Pose les machines, chacune sur un coffre (les médias de la clé dans ceux qui les montrent).
+fn essai_machines(e: &mut Etat, s_: &Essai) {
+    e.joueur.lacet = core::f32::consts::PI;
+    e.joueur.tangage = -0.1;
+    let (x0, y, z) = machine_essai(s_, 0);
+    // Le passage dégagé entre le joueur et la rangée.
+    for x in x0 - 1..=x0 + 7 {
+        for dz in 1..=6 {
+            for dy in 0..=1 {
+                if e.carte.bloc(x, y + dy, z - dz) != monde::blocs::AIR {
+                    changer(e, x, y + dy, z - dz, monde::blocs::AIR);
+                }
+            }
+        }
+    }
+    for (k, (b, doc)) in MACHINES.iter().enumerate() {
+        let p = machine_essai(s_, k);
+        changer(e, p.0, p.1 - 1, p.2, COFFRE);
+        let c = (p.0, p.1 - 1, p.2);
+        let _ = e.coffre(c);
+        if let Some(id) = doc.and_then(|n| doc_nomme(e, n))
+            && let Some(i) = e.sac.cases.iter().position(|x| x.is_some_and(|x| x.doc == id))
+        {
+            let pile = e.sac.cases[i].take();
+            e.coffre(c).cases[0] = pile;
+        }
+        e.coffre_change(c);
+        changer(e, p.0, p.1, p.2, *b);
+        ecran_pose(e, p);
+    }
+    // Au bout de la rangée, un écran : le registre, l'exemple écrit en C.
+    let p = machine_essai(s_, MACHINES.len());
+    changer(e, p.0, p.1 - 1, p.2, COFFRE);
+    changer(e, p.0, p.1, p.2, ECRAN);
+    e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
+    lancer(e, p, "REGISTRE.ELF");
+    journal!("Monde : essai : {} machines posees\n", MACHINES.len() + 1);
+}
+
+/// Tape un texte sur une machine (`\n` : la touche Entrée).
+fn taper(e: &mut Etat, p: Position, texte: &str) {
+    for c in texte.chars() {
+        let (u, c) = if c == '\n' { (0x28, '\r') } else { (0x04, c) };
+        touche_machine(e, p, u, true, c as u32);
+        touche_machine(e, p, u, false, 0);
+    }
+}
+
 /// Une étape de l'essai.
 pub fn essai_avancer(e: &mut Etat) {
     let Some(mut s_) = e.b.essai.take() else { return };
@@ -1146,6 +1219,50 @@ pub fn essai_avancer(e: &mut Etat) {
                 false
             } else {
                 e.ecran = Ecran::Jeu;
+                essai_machines(e, &s_);
+                true
+            }
+        }
+        14 => {
+            // Les sept machines allumées (leur image reçue), on s'en sert.
+            let allumees = (0..=MACHINES.len()).filter(|&k| e.b.machines.get(&machine_essai(&s_, k)).is_some_and(|m| m.l > 0)).count();
+            if allumees <= MACHINES.len() && s_.attente < 1200 {
+                false
+            } else {
+                journal!("Monde : essai : {} machines allumees\n", allumees);
+                let p = machine_essai(&s_, 0);
+                taper(e, p, "ecrire essai Bonjour des machines\nliste\ncalc 6*7\nlire essai\n");
+                let p = machine_essai(&s_, 1);
+                taper(e, p, "Journal de bord\nPremiere page");
+                touche_machine(e, p, 0x3B, true, 0);
+                touche_machine(e, p, 0x3B, false, 0);
+                taper(e, machine_essai(&s_, 2), "12*(3+4)\n");
+                // Le chevalet : un trait de pinceau, puis la toile rangée dans le coffre.
+                let p = machine_essai(&s_, 3);
+                e.b.curseur = (40.0, 60.0);
+                souris_machine(e, p, 0, 0, 0, 1, 1.0);
+                for _ in 0..30 {
+                    souris_machine(e, p, 6, 3, 0, 1, 1.0);
+                }
+                souris_machine(e, p, 0, 0, 0, 0, 1.0);
+                touche_machine(e, p, 0x3B, true, 0);
+                touche_machine(e, p, 0x3B, false, 0);
+                taper(e, machine_essai(&s_, MACHINES.len()), "\n");
+                true
+            }
+        }
+        15 => {
+            if s_.attente < 300 {
+                false
+            } else {
+                journal!("Monde : essai : machines montrees\n");
+                true
+            }
+        }
+        16 => {
+            if s_.attente < 120 {
+                false
+            } else {
                 journal!("Monde : essai du bureau fini ({} documents)\n", e.b.docs.len());
                 return;
             }

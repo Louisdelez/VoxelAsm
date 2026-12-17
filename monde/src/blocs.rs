@@ -42,13 +42,22 @@ pub const INDEX: u8 = 31;
 pub const INCINERATEUR: u8 = 32;
 /// Un quai d'échange : la clé USB branchée y devient un coffre, ses fichiers des documents.
 pub const QUAI: u8 = 33;
-pub const NOMBRE: usize = 34;
+// Machines (phase J) : chacune fait tourner son programme, son image sur sa face avant.
+pub const CONSOLE: u8 = 34;
+pub const PUPITRE: u8 = 35;
+pub const CALCULATEUR: u8 = 36;
+pub const CHEVALET: u8 = 37;
+pub const VISIONNEUSE: u8 = 38;
+pub const PHONOGRAPHE: u8 = 39;
+pub const PROJECTEUR: u8 = 40;
+pub const NOMBRE: usize = 41;
 
 pub const NOMS: [&str; NOMBRE] = [
     "Air", "Herbe", "Terre", "Pierre", "Sable", "Tronc", "Feuillage", "Planches", "Pavés", "Briques", "Eau", "Neige",
     "Gravier", "Minerai sombre", "Minerai de fer", "Cristal", "Torche", "Établi", "Fourneau", "Coffre", "Couchette",
     "Sacoche", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Écran", "Index", "Incinérateur",
-    "Quai d'échange",
+    "Quai d'échange", "Console", "Pupitre d'écriture", "Calculateur", "Chevalet", "Visionneuse", "Phonographe",
+    "Projecteur",
 ];
 
 // Textures.
@@ -91,7 +100,9 @@ pub const T_ECRAN_FACE: u8 = 33;
 pub const T_INDEX: u8 = 34;
 pub const T_INCINERATEUR: u8 = 35;
 pub const T_QUAI: u8 = 36;
-pub const TEXTURES: usize = 37;
+/// Côtés des machines (phase J), dans l'ordre des blocs.
+pub const T_CONSOLE: u8 = 37;
+pub const TEXTURES: usize = 44;
 
 /// Textures de chaque bloc : dessus, côtés, dessous.
 pub const FACES: [[u8; 3]; NOMBRE] = [
@@ -129,6 +140,13 @@ pub const FACES: [[u8; 3]; NOMBRE] = [
     [T_INDEX, T_PLANCHES, T_PLANCHES],
     [T_MACHINE, T_INCINERATEUR, T_PAVES],
     [T_MACHINE, T_QUAI, T_MACHINE],
+    [T_MACHINE, T_CONSOLE, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 1, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 2, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 3, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 4, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 5, T_MACHINE],
+    [T_MACHINE, T_CONSOLE + 6, T_MACHINE],
 ];
 
 #[inline]
@@ -158,10 +176,30 @@ pub fn forme(b: u8) -> bool {
     b == TORCHE || porte(b)
 }
 
-/// Une machine du bureau (écran, index, incinérateur, quai).
+/// Une machine (écran, index, incinérateur, quai, et les machines à programme).
 #[inline]
 pub fn machine(b: u8) -> bool {
-    (ECRAN..=QUAI).contains(&b)
+    (ECRAN..=PROJECTEUR).contains(&b)
+}
+
+/// Le programme d'une machine (`\VOXELASM\PROGRAMMES\…`), s'il est fixé par le bloc.
+pub fn programme(b: u8) -> Option<&'static str> {
+    Some(match b {
+        CONSOLE => "CONSOLE.ELF",
+        PUPITRE => "PUPITRE.ELF",
+        CALCULATEUR => "CALCULATEUR.ELF",
+        CHEVALET => "CHEVALET.ELF",
+        VISIONNEUSE => "VISIONNEUSE.ELF",
+        PHONOGRAPHE => "PHONOGRAPHE.ELF",
+        PROJECTEUR => "PROJECTEUR.ELF",
+        _ => return None,
+    })
+}
+
+/// Un bloc qui montre l'image d'un programme : l'écran, et les machines à programme.
+#[inline]
+pub fn a_ecran(b: u8) -> bool {
+    b == ECRAN || programme(b).is_some()
 }
 
 /// Garde des objets (coffre, sacoche).

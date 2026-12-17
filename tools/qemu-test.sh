@@ -293,6 +293,8 @@ CLEB="$SON -device qemu-xhci,id=xhci -drive if=none,id=cleb,file=$OUT/cleb.img,f
 PERSISTANT=1 lancer bureau1 bureau q35 256 $CLEB
 attendre "$OUT/bureau1.log" "Monde : essai : toile montree"
 capture toile
+attendre "$OUT/bureau1.log" "Monde : essai : machines montrees"
+capture machines
 attendre "$OUT/bureau1.log" "Monde : essai du bureau fini"
 sleep 2
 capture bureau1
@@ -399,7 +401,7 @@ verifier demarrage-pc "Souris : 7 4 0 0" "pc : mouvement de la souris PS/2"
 verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
 # Programmes (phase D), au démarrage q35 et avec 6 Gio.
 P=demarrage
-verifier $P "Processus [0-9]+ : fils lanc.+, droits 0xf, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
+verifier $P "Processus [0-9]+ : fils lanc.+, droits 0x1f, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
 verifier $P "\\[fils\\] 4 fils : 148933 nombres premiers sous 2000000" "programmes : 4 fils d'exécution sur les cœurs, résultat juste"
 verifier $P "plante : exception 14 \\(d.+faut de page\\) .* adresse 0xffffffff80000000" "programmes : lecture du noyau refusée (défaut de page)"
 verifier $P "plante : exception 13 \\(protection g.+n.+rale\\)" "programmes : instruction privilégiée refusée"
@@ -474,9 +476,24 @@ verifier bureau1 "Monde : cristal chant.flac fini \\(2400[01] trames jouees" "m�
 verifier bureau1 "\\[ardoise\\] prete, image 320x200" "écran : programme lancé, son image dans le monde"
 verifier bureau1 "\\[ardoise\\] texte : hola" "écran : clavier donné au programme"
 verifier bureau1 "\\[ardoise\\] premier trait en 60 100" "écran : souris donnée au programme"
-verifier bureau2 "Monde : partie reprise .* 8 documents, 1 ecrans\\)" "bureau : documents et écran repris au démarrage"
-verifier bureau2 "Monde : bureau, 8 documents, 2 coffres nommes, 1 ecrans" "bureau : coffres nommés repris"
+verifier bureau2 "Monde : partie reprise .* 12 documents, 9 ecrans\\)" "bureau : documents et écrans repris au démarrage"
+verifier bureau2 "Monde : bureau, 12 documents, 2 coffres nommes, 9 ecrans" "bureau : coffres nommés repris"
 verifier bureau2 "Monde : ecran [-0-9]+,[0-9]+,[-0-9]+ : ardoise lance" "écran : programme relancé au démarrage"
+verifier bureau1 "Monde : essai : 8 machines allumees" "machines : sept machines et un écran posés, leur programme allumé"
+verifier bureau1 "\\[console\\] console prete, 0 document" "machines : console, coffre voisin lu"
+verifier bureau1 "Monde : programme [0-9]+ : cree essai.txt \\(20 octets" "machines : console, carnet écrit dans le coffre"
+verifier bureau1 "\\[console\\] liste : 1 document" "machines : console, liste du coffre"
+verifier bureau1 "\\[console\\] calcul : 6\\*7 = 42" "machines : console, calcul"
+verifier bureau1 "\\[console\\] lire : essai.txt \\(20 octets\\)" "machines : console, carnet relu"
+verifier bureau1 "Monde : programme [0-9]+ : cree journal de bord.txt \\(29 octets" "machines : pupitre, carnet écrit (nom tiré de sa première ligne)"
+verifier bureau1 "\\[calculateur\\] calculateur : 12\\*\\(3\\+4\\) = 84" "machines : calculateur"
+verifier bureau1 "\\[chevalet\\] chevalet : peinture-1.png enregistree \\([0-9]+ octets" "machines : chevalet, toile peinte rangée en PNG"
+verifier bureau1 "\\[visionneuse\\] visionneuse : VUE.JPG \\(150x101\\)" "machines : visionneuse, toile du coffre décodée"
+verifier bureau1 "\\[phonographe\\] phonographe : fin de CHANT.FLAC \\(2400[01] trames\\)" "machines : phonographe, cristal joué en entier"
+verifier bureau1 "\\[projecteur\\] projecteur : fin de FILM.AVI \\(6 images, 0 mauvaises\\)" "machines : projecteur, bobine passée"
+verifier bureau1 "\\[registre\\] registre ecrit : document [0-9]+, 19 octets" "machines : exemple en C (liste et écriture de documents)"
+verifier bureau2 "Monde : ecran [-0-9]+,[0-9]+,[-0-9]+ : projecteur lance" "machines : relancées au démarrage"
+verifier bureau2 "\\[pupitre\\] pupitre pret, 1 carnet" "machines : leurs documents repris au démarrage"
 verifier son "Son : Intel HD Audio, codec [0-9a-f]+:[0-9a-f]+, ligne [0-9]+ -> convertisseur [0-9]+" "son : carte Intel HD Audio, sortie réglée"
 verifier son "WAV : son de 1\\.0[0-4] s, (43[5-9]|44[0-5]) Hz" "son : ton de 440 Hz pendant 1 s, mesuré dans l'enregistrement"
 verifier sonv "Son : virtio-sound, flux [0-9]+ sur [0-9]+, 48 kHz" "son : carte virtio-sound, flux de sortie réglé"
@@ -493,7 +510,7 @@ verifier panique "essai de l" "test-panique : message de la panique"
 verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
 verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
 verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
-for c in demarrage demarrage-pc demarrage-6g partie2 bureau1 panne panique ecriture pile; do
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

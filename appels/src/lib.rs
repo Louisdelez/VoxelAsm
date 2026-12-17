@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -106,6 +106,31 @@ pub const SON: u64 = 36;
 /// Fréquence du son des programmes, et ce qu'il peut attendre d'être joué (une demi-seconde).
 pub const SON_FREQUENCE: u32 = 48_000;
 pub const SON_TRAMES_MAX: u64 = 24_000;
+/// `monde(requete, longueur, reponse, capacite, delai_ms)` → taille de la réponse : une demande au monde (voir
+/// [`monde`]), pour un programme qui tourne sur une machine posée dans le monde (droit [`DROIT_DOCUMENTS`]). La
+/// réponse est écrite à `reponse` (au plus `capacite` octets : une taille rendue plus grande dit qu'elle est
+/// coupée). Erreurs du monde en négatif ; [`EVIDE`] si le monde n'a pas répondu dans le délai.
+pub const MONDE: u64 = 37;
+pub const MONDE_REQUETE_MAX: u64 = 8 << 20;
+
+/// Les demandes au monde (appel [`MONDE`]) : le premier octet dit laquelle, les nombres sont en petit-boutiste.
+/// Les documents sont ceux du coffre posé contre la machine.
+pub mod monde {
+    /// `[DOC_LISTE]` → `n: u32`, puis `n` fiches : `id: u32, genre: u8, taille: u64, modifie: i64, nom: u16 + octets`.
+    pub const DOC_LISTE: u8 = 1;
+    /// `[DOC_LIRE, id: u32, decalage: u64, longueur: u32]` → les octets (au plus [`LIRE_MAX`]).
+    pub const DOC_LIRE: u8 = 2;
+    /// `[DOC_ECRIRE, id: u32, nom: u16 + octets, contenu…]` → `id: u32`. `id` 0 : un nouveau document, rangé
+    /// dans le coffre ; sinon le contenu d'un carnet du coffre est remplacé (le nom aussi, s'il n'est pas vide).
+    pub const DOC_ECRIRE: u8 = 3;
+    pub const LIRE_MAX: u32 = 1 << 20;
+    /// Genres de document.
+    pub const CARNET: u8 = 0;
+    pub const TOILE: u8 = 1;
+    pub const CRISTAL: u8 = 2;
+    pub const BOBINE: u8 = 3;
+    pub const BOITE: u8 = 4;
+}
 
 pub const ECRAN_LARGEUR_MAX: u64 = 1280;
 pub const ECRAN_HAUTEUR_MAX: u64 = 800;
@@ -170,6 +195,8 @@ pub const EEXISTE: i64 = 12;
 pub const ETROP: i64 = 13;
 /// Dossier non vide.
 pub const ENONVIDE: i64 = 14;
+/// Plus de place (coffre plein, magasin plein).
+pub const EPLEIN: i64 = 15;
 
 pub fn nom_erreur(e: i64) -> &'static str {
     match e.unsigned_abs() as i64 {
@@ -187,6 +214,7 @@ pub fn nom_erreur(e: i64) -> &'static str {
         EEXISTE => "existe déjà",
         ETROP => "trop grand",
         ENONVIDE => "dossier non vide",
+        EPLEIN => "plus de place",
         _ => "erreur inconnue",
     }
 }
@@ -201,7 +229,9 @@ pub const DROIT_ECRIRE: u32 = 2;
 pub const DROIT_LANCER: u32 = 4;
 /// Envoyer des signaux à d'autres processus que ses enfants.
 pub const DROIT_SIGNAUX: u32 = 8;
-pub const DROITS_TOUS: u32 = 0xF;
+/// Lire et écrire les documents du coffre de sa machine (appel [`MONDE`]).
+pub const DROIT_DOCUMENTS: u32 = 16;
+pub const DROITS_TOUS: u32 = 0x1F;
 
 // --- Signaux ----------------------------------------------------------------------------------------------------
 

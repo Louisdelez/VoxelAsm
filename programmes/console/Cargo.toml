@@ -1,0 +1,13 @@
+[package]
+name = "console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "console"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }

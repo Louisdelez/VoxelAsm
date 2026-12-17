@@ -3,7 +3,8 @@
 # l'espace d'adressage), donnés par le Makefile.
 [workspace]
 resolver = "3"
-members = ["voxel", "bonjour", "fils", "plante", "messager", "echo", "gardien", "ardoise"]
+members = ["voxel", "bonjour", "fils", "plante", "messager", "echo", "gardien", "ardoise", "console", "pupitre", "calculateur",
+    "chevalet", "visionneuse", "phonographe", "projecteur"]
 
 [workspace.package]
 version = "0.1.0"

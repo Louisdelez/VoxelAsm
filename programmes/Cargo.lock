@@ -21,6 +21,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "calculateur"
+version = "0.1.0"
+dependencies = [
+ "voxel",
+]
+
+[[package]]
+name = "chevalet"
+version = "0.1.0"
+dependencies = [
+ "medias",
+ "voxel",
+]
+
+[[package]]
+name = "console"
+version = "0.1.0"
+dependencies = [
+ "voxel",
+]
+
+[[package]]
 name = "echo"
 version = "0.1.0"
 dependencies = [
@@ -42,6 +64,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "medias"
+version = "0.1.0"
+
+[[package]]
 name = "messager"
 version = "0.1.0"
 dependencies = [
@@ -49,9 +75,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "phonographe"
+version = "0.1.0"
+dependencies = [
+ "medias",
+ "voxel",
+]
+
+[[package]]
 name = "plante"
 version = "0.1.0"
 dependencies = [
+ "voxel",
+]
+
+[[package]]
+name = "projecteur"
+version = "0.1.0"
+dependencies = [
+ "medias",
+ "voxel",
+]
+
+[[package]]
+name = "pupitre"
+version = "0.1.0"
+dependencies = [
+ "voxel",
+]
+
+[[package]]
+name = "visionneuse"
+version = "0.1.0"
+dependencies = [
+ "medias",
  "voxel",
 ]
 

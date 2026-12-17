@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use monde::documents::{self, Doc, Genre};
+use monde::documents::{self, Doc, Genre, Position};
 use monde::sauvegarde::Transaction;
 
 use crate::systeme::s;
@@ -20,12 +20,20 @@ pub enum Travail {
     Exporter { doc: Doc, chemin: String },
     /// Les entrées d'un dossier d'un volume : (nom, dossier, taille).
     Lister { chemin: String },
+    /// Un morceau d'un document, pour un programme (réponse directe à sa demande `req`).
+    Lire { pid: u64, req: u64, doc: Doc, decalage: u64, longueur: u32 },
+    /// Écrit un document pour un programme (son contenu, puis sa fiche) ; il ira dans `coffre`.
+    Ecrire { pid: u64, req: u64, coffre: Position, doc: Doc, contenu: Vec<u8> },
 }
 
 pub enum Fini {
     Importe(Result<Doc, String>),
     Exporte(Result<String, String>),
     Liste(String, Result<Vec<(String, bool, u64)>, String>),
+    /// Rien à reprendre (la réponse est partie).
+    Rien,
+    /// Document écrit pour un programme, avec son texte si c'est un carnet assez court.
+    Ecrit { pid: u64, req: u64, coffre: Position, doc: Doc, texte: Option<String>, r: Result<(), String> },
 }
 
 /// Un verrou qui tourne (gardé un instant seulement).
@@ -99,7 +107,71 @@ fn faire(t: Travail) -> Fini {
             let r = lister(&chemin);
             Fini::Liste(chemin, r)
         }
+        Travail::Lire { pid, req, doc, decalage, longueur } => {
+            match lire_morceau(&doc, decalage, longueur) {
+                Ok(o) => crate::machines::repondre(pid, req, Ok(&o)),
+                Err(_) => crate::machines::repondre(pid, req, Err(services::appels::EDISQUE)),
+            }
+            Fini::Rien
+        }
+        Travail::Ecrire { pid, req, coffre, doc, contenu } => {
+            let ancien = (s().magasin_lire)(documents::cle_doc(doc.id).as_ptr(), documents::cle_doc(doc.id).len(), core::ptr::null_mut(), 0);
+            let r = ecrire_document(&doc, &contenu, ancien >= 0);
+            let texte = (doc.genre == Genre::Carnet && contenu.len() <= documents::CARNET_MAX)
+                .then(|| String::from_utf8(contenu).ok())
+                .flatten();
+            Fini::Ecrit { pid, req, coffre, doc, texte, r }
+        }
     }
+}
+
+/// `longueur` octets du document depuis `decalage` (moins à la fin).
+fn lire_morceau(doc: &Doc, decalage: u64, longueur: u32) -> Result<Vec<u8>, String> {
+    let fin = (decalage + u64::from(longueur)).min(doc.taille);
+    let mut r = Vec::new();
+    let mut p = decalage;
+    let mut m = vec![0u8; documents::MORCEAU];
+    while p < fin {
+        let k = (p / documents::MORCEAU as u64) as u32;
+        let cle = documents::cle_morceau(doc.id, k);
+        let n = (s().magasin_lire)(cle.as_ptr(), cle.len(), m.as_mut_ptr(), m.len());
+        if n < 0 || n as usize > m.len() {
+            return Err(String::from("morceau illisible"));
+        }
+        let debut = (p % documents::MORCEAU as u64) as usize;
+        let jusqu_a = ((fin - (p - debut as u64)) as usize).min(n as usize);
+        if jusqu_a <= debut {
+            break;
+        }
+        r.extend_from_slice(&m[debut..jusqu_a]);
+        p += (jusqu_a - debut) as u64;
+    }
+    Ok(r)
+}
+
+/// Le contenu morceau par morceau, puis la fiche (et l'effacement des morceaux en trop d'une version plus
+/// longue) dans une seule transaction : un document réécrit est l'ancien ou le nouveau, jamais un mélange.
+fn ecrire_document(doc: &Doc, contenu: &[u8], existait: bool) -> Result<(), String> {
+    let morceaux: Vec<&[u8]> = if contenu.is_empty() { vec![&[][..]] } else { contenu.chunks(documents::MORCEAU).collect() };
+    let mut fin = Transaction::default();
+    for (k, m) in morceaux.iter().enumerate() {
+        let cle = documents::cle_morceau(doc.id, k as u32);
+        if existait {
+            // Les morceaux d'un document qui existe changent avec sa fiche.
+            fin.poser(cle.as_bytes(), m);
+        } else {
+            let mut t = Transaction::default();
+            t.poser(cle.as_bytes(), m);
+            ecrire_transaction(&t)?;
+        }
+    }
+    if existait {
+        for k in morceaux.len() as u32..morceaux.len() as u32 + 64 {
+            fin.supprimer(documents::cle_morceau(doc.id, k).as_bytes());
+        }
+    }
+    fin.poser(documents::cle_doc(doc.id).as_bytes(), &doc.coder());
+    ecrire_transaction(&fin)
 }
 
 fn erreur(e: i64) -> String {

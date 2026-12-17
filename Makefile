@@ -58,7 +58,8 @@ systeme: | $(BUILD)
 # (programmes/programme.ld), sans code relogeable.
 LLD        := tools/rust/lib/rustlib/x86_64-apple-darwin/bin/rust-lld
 PROG_CARGO := $(CURDIR)/$(BUILD)/cargo-programmes
-PROG_RUST  := bonjour fils plante messager echo gardien ardoise
+PROG_RUST  := bonjour fils plante messager echo gardien ardoise console pupitre calculateur chevalet visionneuse \
+              phonographe projecteur
 PROG_C     := $(basename $(notdir $(wildcard programmes/c/*.c)))
 PROG_ESP   := $(ESP)/VOXELASM/PROGRAMMES
 CFLAGS_PROG := -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlibinc \

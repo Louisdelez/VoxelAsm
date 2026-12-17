@@ -48,10 +48,12 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
   - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
-    signaux, contexte donné aux gestionnaires de signaux ;
+    signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` : documents
+    du coffre voisin d'une machine) ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
-    options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son ; son du monde),
+    options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
+    réponses ; son du monde),
     marque `MAGIE` à changer quand elle change ;
   - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
     `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
@@ -79,6 +81,10 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `-target x86_64-unknown-none-elf`, et liée par le `rust-lld` fourni avec Rust). `make` les copie dans
   `VOXELASM/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
   au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
+  Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,
+  `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`) avec le droit `DROIT_DOCUMENTS` ; l'écran
+  lance celui qu'on choisit. Guide pour en écrire : `docs/KIT.md`. La police de la bibliothèque C
+  (`programmes/libc/src/police.h`) est produite par `tools/police-c.py` depuis `noyau/src/police.rs`.
 - Assembleur : dans Rust (`asm!`, `naked_asm!`, `global_asm!`), seulement là où c'est obligatoire (entrées des
   exceptions et interruptions, registres de contrôle, ports, changement de pile).
 - Conventions d'appel : le chargeur suit celle de l'UEFI (`extern "efiapi"`) ; le noyau est appelé en
@@ -103,7 +109,8 @@ fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrate
 ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; en survie, sol creusé et
 ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
 pour ne pas le lancer ; le bureau : documents, coffres-dossiers, index, incinérateur, quai d'échange avec une
-clé USB, programme sur un écran du monde, toile, bobine et cristal sonore ouverts, option `test-bureau`), son
+clé USB, programme sur un écran du monde, toile, bobine et cristal sonore ouverts, sept machines et l'exemple C
+posés sur leurs coffres et utilisés, option `test-bureau`), son
 (carte Intel HD Audio enregistrée par QEMU dans un WAV puis mesurée : ton de 440 Hz, sons du monde et d'un
 programme ; option `test-son`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
@@ -123,12 +130,12 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 
 - `demarrage/`, `chargeur/`, `noyau/`, `appels/`, `services/`, `monde/`, `magasin/` — le système (voir plus haut) ;
   `Cargo.toml`, `Cargo.lock`, `.cargo/`
-- `programmes/` — bibliothèques Rust et C pour les programmes, programmes d'essai
+- `programmes/` — bibliothèques Rust et C pour les programmes, programmes des machines, programmes d'essai
 - `v1/` — la version 1 en assembleur NASM, avec son Makefile, son banc d'essai macOS et ses tests ; ses règles
   propres (PE32+ écrit à la main, code indépendant de la position, convention Microsoft x64, contexte par cœur
   dans `rbp`…) sont décrites dans l'historique de ce fichier (étiquette `v1-assembleur`)
 - `assets/` — ressources originales du jeu
-- `docs/` — feuille de route (`PLAN.md`), démarrage, installation ; `docs/historique/` : plan de la version 1
+- `docs/` — feuille de route (`PLAN.md`), démarrage, installation, kit de développement (`KIT.md`) ; `docs/historique/` : plan de la version 1
 - `tools/` — scripts du projet ; `tools/rust/`, `tools/qemu/`, `tools/nasm/` construits par les scripts (ignorés)
 - `build/` — sorties : `cargo/`, `esp/` (arborescence de la partition EFI), `voxelasm.img`, `qemu/` (ignoré par git)
 

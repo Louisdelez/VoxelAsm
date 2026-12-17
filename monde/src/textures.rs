@@ -94,6 +94,31 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0x8A6238, 0x7CE0C8, Machine, 18, 1, 0),    // index (lentille)
     r(0x55585E, 0xFF8A2A, Machine, 24, 2, 0),    // incinérateur (grille)
     r(0x4A505A, 0xF2D25A, Machine, 16, 3, 0),    // quai (fente)
+    r(0x3A4048, 0x7CF07C, Machine, 14, 5, 0),    // console : invite et curseur
+    r(0x8A6238, 0xEFE6CC, Machine, 18, 5, 1),    // pupitre : page écrite
+    r(0x4A505A, 0xF2D25A, Machine, 16, 5, 2),    // calculateur : touches
+    r(0x9E7344, 0xE05A4A, Machine, 20, 5, 3),    // chevalet : toile et couleurs
+    r(0x4A505A, 0x8AC8F0, Machine, 16, 5, 4),    // visionneuse : cadre et montagnes
+    r(0x7D5532, 0xD8B060, Machine, 18, 5, 5),    // phonographe : pavillon
+    r(0x3A4048, 0xFFF0B0, Machine, 14, 5, 6),    // projecteur : lentille et faisceau
+];
+
+/// Emblèmes des machines (10 × 10, un bit par pixel, ligne par ligne du haut ; bit 9 à gauche).
+const EMBLEMES: [[u16; 10]; 7] = [
+    // console : « >_ »
+    [0, 0b1000000000, 0b0100000000, 0b0010000000, 0b0100000000, 0b1000000000, 0, 0, 0b0000111111, 0],
+    // pupitre : lignes de texte
+    [0b1111111110, 0, 0b1111111000, 0, 0b1111111110, 0, 0b1111110000, 0, 0b1111111100, 0],
+    // calculateur : touches
+    [0b1101101100, 0b1101101100, 0, 0b1101101100, 0b1101101100, 0, 0b1101101100, 0b1101101100, 0, 0b1111111100],
+    // chevalet : pinceau en travers
+    [0b0000000011, 0b0000000111, 0b0000001110, 0b0000011100, 0b0000111000, 0b0001110000, 0b0011100000, 0b0111000000, 0b1110000000, 0b1100000000],
+    // visionneuse : cadre et montagne
+    [0b1111111111, 0b1000000001, 0b1000001101, 0b1000001101, 0b1001000001, 0b1011100001, 0b1111110001, 0b1111111101, 0b1111111111, 0],
+    // phonographe : pavillon
+    [0b0000001111, 0b0000011111, 0b0000111111, 0b0001110000, 0b0011100000, 0b0011000000, 0b0110000000, 0b1111111000, 0b1111111000, 0],
+    // projecteur : lentille et faisceau
+    [0, 0b0000000011, 0b0111000110, 0b1111101100, 0b1111111000, 0b1111111000, 0b1111101100, 0b0111000110, 0b0000000011, 0],
 ];
 
 #[inline]
@@ -280,6 +305,10 @@ fn motif_meuble(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) 
                 }
                 3 if (3..=12).contains(&x) && (7..=8).contains(&y) => (0x101216, 256),
                 3 if (11..=12).contains(&x) && (3..=4).contains(&y) => (r.b, 256),
+                5 if (3..=12).contains(&x) && (3..=12).contains(&y) => {
+                    let ligne = EMBLEMES[r.reglage2 as usize][(y - 3) as usize];
+                    if ligne >> (12 - x) & 1 == 1 { (r.b, 256) } else { (0x15181E, 256) }
+                }
                 _ => (r.a, if bas < 30 { 220 } else { 256 }),
             }
         }

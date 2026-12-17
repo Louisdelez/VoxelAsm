@@ -149,6 +149,8 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         programme_son: s_programme_son,
         son_place: s_son_place,
         son_ecrire: s_son_ecrire,
+        programme_demande: s_programme_demande,
+        programme_repondre: s_programme_repondre,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -426,6 +428,24 @@ extern "sysv64" fn s_programme_entree(pid: u64, x: *const Entree) -> bool {
 extern "sysv64" fn s_programme_son(pid: u64, t: *mut [i16; 2], capacite: usize) -> i64 {
     let tampon: &mut [[i16; 2]] = if t.is_null() || capacite == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(t, capacite) } };
     crate::processus::prendre_son(pid, tampon).map_or(-1, |n| n as i64)
+}
+
+extern "sysv64" fn s_programme_demande(pid: u64, t: *mut u8, capacite: usize, id: *mut u64) -> i64 {
+    let tampon: &mut [u8] = if t.is_null() || capacite == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(t, capacite) } };
+    match crate::processus::prendre_demande(pid, tampon) {
+        Some((n, i)) => {
+            if !id.is_null() {
+                unsafe { id.write(i) };
+            }
+            n as i64
+        }
+        None => -1,
+    }
+}
+
+extern "sysv64" fn s_programme_repondre(pid: u64, id: u64, statut: i64, o: *const u8, n: usize) -> bool {
+    let octets: &[u8] = if o.is_null() || n == 0 { &[] } else { unsafe { core::slice::from_raw_parts(o, n) } };
+    crate::processus::repondre(pid, id, statut, octets)
 }
 
 extern "sysv64" fn s_son_place() -> usize {

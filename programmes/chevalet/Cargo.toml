@@ -1,0 +1,14 @@
+[package]
+name = "chevalet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chevalet"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }
+medias = { path = "../../medias" }

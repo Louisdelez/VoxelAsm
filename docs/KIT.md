@@ -1,0 +1,152 @@
+# Kit de développement : écrire une machine
+
+Une **machine** est un bloc du monde qui fait tourner un programme. On la fabrique à l'établi, on la pose, elle
+s'allume : son programme démarre, et son image apparaît sur la face du bloc tournée vers le joueur. Un clic
+droit la prend en main : le clavier et la souris vont au programme. Échap la lâche.
+
+Le système livre sept machines, chacune avec son bloc et sa recette (un écran et ce qui fait son métier) :
+
+| Machine | Programme | Ce qu'elle fait |
+|---|---|---|
+| Console | `CONSOLE.ELF` | interpréteur de commandes : documents du coffre, calcul, heure, programmes |
+| Pupitre d'écriture | `PUPITRE.ELF` | éditeur de texte pour les carnets du coffre |
+| Calculateur | `CALCULATEUR.ELF` | touches à cliquer ou clavier, derniers calculs |
+| Chevalet | `CHEVALET.ELF` | peinture (pinceau, gomme, pot), toile rangée en PNG |
+| Visionneuse | `VISIONNEUSE.ELF` | toiles du coffre (PNG, JPEG, PPM), défilement |
+| Phonographe | `PHONOGRAPHE.ELF` | cristaux sonores du coffre (WAV, FLAC) |
+| Projecteur | `PROJECTEUR.ELF` | bobines du coffre (AVI en JPEG animé ou RVB, avec son) |
+
+L'**écran** est la machine à tout faire : posé, il propose les programmes de `\VOXELASM\PROGRAMMES` (ceux du
+système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a écrit.
+
+## Ce qu'une machine peut faire
+
+| Quoi | Rust (`voxel`) | C (`voxel.h`) |
+|---|---|---|
+| Son image dans le monde (au plus 1280 × 800) | `ecran::ouvrir(l, h)`, `Ecran::montrer` | `voxel_ecran`, `voxel_montrer` |
+| Dessin | `Ecran::rectangle`, `texte`, `trait_`, `image`, `cadre` | `voxel_rectangle`, `voxel_texte` |
+| Clavier et souris (quand elle est prise en main) | `ecran::entree(delai_ms)`, `ecran::touches` | `voxel_entree`, `V_TOUCHE_…` |
+| Son (48 kHz, stéréo, entendu depuis la machine) | `son::donner`, `son::jouer`, `lecteur::Sortie` | `voxel_son` |
+| Documents du coffre posé contre elle | `documents::liste`, `lire`, `lire_tout`, `ecrire` | `voxel_documents`, `voxel_document_lire`, `voxel_document_ecrire` |
+| Images, sons et vidéos | caisse `medias` (`image`, `son`, `avi`) | — |
+| Écrire une toile | `png::coder` | — |
+| Calcul d'une expression | `calcul::evaluer` | — |
+| Fichiers, fils, canaux, signaux, autres programmes | `fichier`, `fil`, `canal`, `signal`, `processus` | `stdio.h`, `pthread.h`, `signal.h`, `unistd.h` |
+
+Le réseau viendra avec la phase L.
+
+### Les documents du coffre
+
+Les documents d'une machine sont ceux du **coffre posé contre elle** : sur un côté, dessous ou dessus. Ranger
+des toiles dans le coffre d'une visionneuse, c'est les lui donner. Un programme peut :
+
+- **lister** les documents du coffre, dans l'ordre de ses cases (numéro, genre, taille, date, nom) ;
+- **lire** un document, par morceaux d'au plus 1 Mio ;
+- **écrire** un nouveau document : il entre dans le coffre (le nom dit son genre : `.txt` donne un carnet,
+  `.png` une toile, `.flac` un cristal…) ;
+- **réécrire un carnet** du coffre (les autres documents ne sont jamais écrasés ; une nouvelle version est un
+  nouveau document).
+
+Une écriture est faite en une transaction du magasin : une coupure de courant laisse l'ancien document ou le
+nouveau, jamais un mélange. Ce droit (`DROIT_DOCUMENTS`) n'est donné qu'aux programmes des machines.
+
+## Une machine en Rust
+
+Un programme est un paquet de l'espace de travail `programmes/` (ajoutez-le à `members` dans
+`programmes/Cargo.toml` et à `PROG_RUST` dans le `Makefile`) :
+
+```toml
+# programmes/horloge/Cargo.toml
+[package]
+name = "horloge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "horloge"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }
+```
+
+```rust
+// programmes/horloge/src/main.rs
+#![no_std]
+#![no_main]
+
+use voxel::ecran::{self, ENTREE_TOUCHE};
+use voxel::{documents, format, temps};
+
+voxel::principal!(principal);
+
+fn principal() -> i32 {
+    let Ok(mut e) = ecran::ouvrir(200, 80) else { return 1 };
+    loop {
+        let d = temps::date() % 86400;
+        e.cadre("HORLOGE", "ENTREE : noter l'heure", 0x182028, 0x30485A);
+        e.texte(20, 30, &format!("{:02}:{:02}:{:02}", d / 3600, d / 60 % 60, d % 60), 3, 0xF0E0A0);
+        e.montrer();
+        if let Some(x) = ecran::entree(500)
+            && x.genre == ENTREE_TOUCHE
+            && x.appuyee != 0
+            && x.usage == ecran::touches::ENTREE
+        {
+            let _ = documents::ecrire(0, "heure.txt", format!("{:02}:{:02}\n", d / 3600, d / 60 % 60).as_bytes());
+        }
+    }
+}
+```
+
+Les sept machines du système sont des exemples complets (`programmes/console`, `pupitre`, `calculateur`,
+`chevalet`, `visionneuse`, `phonographe`, `projecteur`). Pour lire des médias, ajoutez
+`medias = { path = "../../medias" }` aux dépendances.
+
+## Une machine en C
+
+Tout fichier `programmes/c/*.c` devient un programme (`NOM.ELF`), compilé par le `clang` de Xcode avec la
+bibliothèque C du système. Exemple complet : `programmes/c/registre.c`, qui montre les documents du coffre et en
+écrit la liste dans un carnet.
+
+```c
+#include <stdio.h>
+#include <voxel.h>
+
+int main(void) {
+    uint32_t *im = voxel_ecran(200, 60);
+    struct voxel_document d[16];
+    for (;;) {
+        int n = voxel_documents(d, 16);
+        voxel_rectangle(im, 200, 60, 0, 0, 200, 60, 0x202830);
+        char t[32];
+        snprintf(t, sizeof t, "%d documents", n);
+        voxel_texte(im, 200, 60, 8, 24, t, 2, 0xFFFFFF);
+        voxel_montrer();
+        struct voxel_entree e;
+        voxel_entree(&e, 1000);
+    }
+}
+```
+
+## Construire et essayer
+
+```bash
+make            # construit tout ; les programmes vont dans build/esp/VOXELASM/PROGRAMMES
+make qemu       # démarre le système dans une fenêtre
+```
+
+Dans le monde : fabriquez un écran (ou mode création), posez-le, choisissez votre programme dans la liste. Ce
+que le programme écrit (`println!`, `printf`) va au journal du système, sur le port série.
+
+Pour une vraie machine : copiez le `.ELF` dans `\VOXELASM\PROGRAMMES` de la clé de démarrage.
+
+## Sous le capot
+
+- Appel système `MONDE` (`appels::MONDE`, 37) : le programme envoie une demande (`appels::monde`), le noyau la
+  garde et l'endort ; le monde la prend à l'image suivante (`services::programme_demande`), y répond tout de
+  suite (liste) ou après un travail de fond dans le magasin (lecture, écriture), et le noyau réveille le
+  programme (`services::programme_repondre`). Délai d'attente : 10 s.
+- Une machine est isolée comme tout programme : sa mémoire est à elle, une faute ne touche qu'elle, et elle
+  ne voit que le coffre posé contre elle.

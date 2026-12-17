@@ -254,7 +254,7 @@ const OUTILS_1: [Recette; 4] = outils!(1);
 const OUTILS_2: [Recette; 4] = outils!(2);
 const OUTILS_3: [Recette; 4] = outils!(3);
 
-const AUTRES: [Recette; 19] = [
+const AUTRES: [Recette; 26] = [
     r(PL, 4, &[(TRONC as Objet, 1)], Poste::Aucun),
     r(BATON, 4, &[(PL, 2)], Poste::Aucun),
     r(ETABLI as Objet, 1, &[(PL, 4)], Poste::Aucun),
@@ -275,6 +275,14 @@ const AUTRES: [Recette; 19] = [
     r(INCINERATEUR as Objet, 1, &[(PV, 6), (LINGOT_FER, 2)], Poste::Etabli),
     r(QUAI as Objet, 1, &[(LINGOT_FER, 4), (ECLAT_SOMBRE, 2)], Poste::Etabli),
     r(ECRAN as Objet, 1, &[(LINGOT_FER, 4), (ECLAT_CRISTAL, 1), (ECLAT_SOMBRE, 2)], Poste::Etabli),
+    // Les machines (phase J) : un écran et ce qui fait leur métier.
+    r(CONSOLE as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_SOMBRE, 2)], Poste::Etabli),
+    r(PUPITRE as Objet, 1, &[(ECRAN as Objet, 1), (PL, 3), (CARNET, 1)], Poste::Etabli),
+    r(CALCULATEUR as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 1), (PV, 2)], Poste::Etabli),
+    r(CHEVALET as Objet, 1, &[(ECRAN as Objet, 1), (PL, 3), (BATON, 3)], Poste::Etabli),
+    r(VISIONNEUSE as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 2)], Poste::Etabli),
+    r(PHONOGRAPHE as Objet, 1, &[(ECRAN as Objet, 1), (LINGOT_FER, 2), (PL, 2)], Poste::Etabli),
+    r(PROJECTEUR as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 2), (LINGOT_FER, 2)], Poste::Etabli),
 ];
 
 /// Toutes les recettes, dans l'ordre où on les montre.
@@ -320,6 +328,30 @@ mod tests {
 
     fn recette(o: Objet) -> &'static Recette {
         recettes().find(|r| r.resultat == o).unwrap()
+    }
+
+    #[test]
+    fn machines() {
+        // Chaque machine (phase J) : une recette à l'établi (un écran et ce qui fait son métier), un programme,
+        // une face à elle, une dureté et la pioche pour la casser ; on la fabrique, on la pose, elle s'allume.
+        for b in CONSOLE..=PROJECTEUR {
+            let r = recette(b as Objet);
+            assert_eq!(r.poste, Poste::Etabli, "{}", NOMS[b as usize]);
+            assert!(r.ingredients.iter().any(|&(o, _)| o == ECRAN as Objet));
+            assert!(machine(b) && a_ecran(b) && programme(b).is_some_and(|p| p.ends_with(".ELF")));
+            assert!(FACES[b as usize][1] >= T_CONSOLE && (FACES[b as usize][1] as usize) < TEXTURES);
+            assert!(objets::durete(b).is_finite());
+            assert_eq!(objets::outil_du_bloc(b).0, Some(PIOCHE));
+            let mut sac = Inventaire::new(SAC);
+            for &(o, n) in r.ingredients {
+                sac.ajouter(o, n);
+            }
+            assert!(r.faire(&mut sac, (true, false)) && sac.compter(b as Objet) == 1);
+        }
+        // Les noms des programmes sont distincts ; l'écran nu n'en a pas (on le choisit).
+        let noms: Vec<_> = (CONSOLE..=PROJECTEUR).filter_map(programme).collect();
+        assert!(noms.iter().enumerate().all(|(k, n)| !noms[..k].contains(n)));
+        assert!(programme(ECRAN).is_none() && a_ecran(ECRAN) && !a_ecran(INDEX));
     }
 
     #[test]

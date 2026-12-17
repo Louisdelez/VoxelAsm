@@ -19,6 +19,25 @@ mod police;
 
 pub use appels::{ENTREE_SOURIS, ENTREE_TOUCHE};
 
+/// Touches (usages USB) : `Entree::usage`.
+pub mod touches {
+    pub const ENTREE: u32 = 0x28;
+    pub const ENTREE_PAVE: u32 = 0x58;
+    pub const EFFACER: u32 = 0x2A;
+    pub const TAB: u32 = 0x2B;
+    pub const ESPACE: u32 = 0x2C;
+    pub const F1: u32 = 0x3A;
+    pub const F2: u32 = 0x3B;
+    pub const F3: u32 = 0x3C;
+    pub const SUPPRIMER: u32 = 0x4C;
+    pub const DEBUT: u32 = 0x4A;
+    pub const FIN: u32 = 0x4D;
+    pub const DROITE: u32 = 0x4F;
+    pub const GAUCHE: u32 = 0x50;
+    pub const BAS: u32 = 0x51;
+    pub const HAUT: u32 = 0x52;
+}
+
 /// L'image du programme (pixels `0x00RRVVBB`, ligne par ligne).
 pub struct Ecran {
     pixels: &'static mut [u32],
@@ -88,6 +107,39 @@ impl Ecran {
                 y0 += sy;
             }
         }
+    }
+
+    /// Cadre d'une machine : fond, bandeau de titre, ligne d'aide en bas.
+    pub fn cadre(&mut self, titre: &str, aide: &str, fond: u32, bandeau: u32) {
+        self.effacer(fond);
+        let (l, h) = (self.largeur as i32, self.hauteur as i32);
+        self.rectangle(0, 0, l, 13, bandeau);
+        self.texte(4, 3, titre, 1, 0xF4F0E6);
+        self.rectangle(0, h - 11, l, 11, bandeau);
+        self.texte(4, h - 9, aide, 1, 0xD8D4CA);
+    }
+
+    /// Une image (`0xAARRVVBB`, alpha 0 : transparent) réduite ou agrandie pour tenir dans le rectangle
+    /// (x, y, l, h), proportions gardées, centrée ; rend la place prise (x, y, l, h).
+    pub fn image(&mut self, x: i32, y: i32, l: i32, h: i32, src: &[u32], sl: usize, sh: usize) -> (i32, i32, i32, i32) {
+        if sl == 0 || sh == 0 || src.len() < sl * sh || l <= 0 || h <= 0 {
+            return (x, y, 0, 0);
+        }
+        let k = (i64::from(l) * 4096 / sl as i64).min(i64::from(h) * 4096 / sh as i64);
+        let (dl, dh) = (((sl as i64 * k) >> 12).max(1) as i32, ((sh as i64 * k) >> 12).max(1) as i32);
+        let (x0, y0) = (x + (l - dl) / 2, y + (h - dh) / 2);
+        for yy in 0..dh {
+            let sy = yy as usize * sh / dh as usize;
+            for xx in 0..dl {
+                let sx = xx as usize * sl / dl as usize;
+                let c = src[sy * sl + sx];
+                let a = c >> 24;
+                if a >= 128 {
+                    self.point(x0 + xx, y0 + yy, c & 0xFF_FFFF);
+                }
+            }
+        }
+        (x0, y0, dl, dh)
     }
 
     /// Écrit un texte (police 5 × 7 du système, en capitales), `taille` fois plus grand ; rend sa largeur.

@@ -1,0 +1,13 @@
+[package]
+name = "pupitre"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "pupitre"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }

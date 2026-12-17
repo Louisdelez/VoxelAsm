@@ -116,6 +116,11 @@ pub struct Processus {
     /// Son du programme, pris par le monde ([`prendre_son`]).
     son: Verrou<VecDeque<[i16; 2]>>,
     signal_son: Signal,
+    /// Demandes au monde (appel `MONDE`) : (numéro, octets), et réponses (numéro → statut, octets).
+    demandes: Verrou<VecDeque<(u64, Vec<u8>)>>,
+    reponses: Verrou<BTreeMap<u64, (i64, Vec<u8>)>>,
+    signal_reponses: Signal,
+    prochaine_demande: AtomicU64,
 }
 
 impl Processus {
@@ -306,6 +311,10 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         signal_entrees: Signal::new(),
         son: Verrou::new(VecDeque::new()),
         signal_son: Signal::new(),
+        demandes: Verrou::new(VecDeque::new()),
+        reponses: Verrou::new(BTreeMap::new()),
+        signal_reponses: Signal::new(),
+        prochaine_demande: AtomicU64::new(1),
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
@@ -382,6 +391,28 @@ pub fn donner_entree(pid: u64, x: Entree) -> bool {
     f.push_back(x);
     drop(f);
     p.signal_entrees.signaler();
+    true
+}
+
+/// La plus ancienne demande au monde d'un programme : copiée si elle tient dans `tampon` (et retirée). Rend
+/// (taille, numéro) ; `None` s'il n'y en a pas.
+pub fn prendre_demande(pid: u64, tampon: &mut [u8]) -> Option<(usize, u64)> {
+    let p = chercher(pid).filter(|c| !c.fini.load(Ordering::Acquire))?;
+    let mut f = p.demandes.prendre();
+    let (id, d) = f.front()?;
+    let r = (d.len(), *id);
+    if d.len() <= tampon.len() {
+        tampon[..d.len()].copy_from_slice(d);
+        f.pop_front();
+    }
+    Some(r)
+}
+
+/// La réponse du monde à la demande `id`.
+pub fn repondre(pid: u64, id: u64, statut: i64, octets: &[u8]) -> bool {
+    let Some(p) = chercher(pid).filter(|c| !c.fini.load(Ordering::Acquire)) else { return false };
+    p.reponses.prendre().insert(id, (statut, octets.to_vec()));
+    p.signal_reponses.signaler();
     true
 }
 
@@ -1022,6 +1053,37 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                 f.push_back([i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]])]);
             }
             Ok(n as i64)
+        }
+        MONDE => {
+            if p.droits & DROIT_DOCUMENTS == 0 {
+                return Err(-EDROIT);
+            }
+            if a[1] == 0 || a[1] > MONDE_REQUETE_MAX {
+                return Err(-EINVALIDE);
+            }
+            let mut d = alloc::vec![0u8; a[1] as usize];
+            if !e.lire(a[0], &mut d) {
+                return Err(-EINVALIDE);
+            }
+            let id = p.prochaine_demande.fetch_add(1, Ordering::Relaxed);
+            // Les réponses venues après leur délai ne sont plus attendues par personne.
+            p.reponses.prendre().retain(|&k, _| k + 1024 > id);
+            p.demandes.prendre().push_back((id, d));
+            let pret = || p.reponses.prendre().contains_key(&id);
+            if !attendre_sur(&p, &p.signal_reponses, a[4], pret)? {
+                // Pas de réponse à temps : la demande est oubliée (sa réponse, si elle vient, aussi).
+                p.demandes.prendre().retain(|x| x.0 != id);
+                return Err(-EVIDE);
+            }
+            let Some((statut, r)) = p.reponses.prendre().remove(&id) else { return Err(-EVIDE) };
+            if statut < 0 {
+                return Err(statut);
+            }
+            let n = r.len().min(a[3] as usize);
+            if n > 0 && !e.ecrire(a[2], &r[..n]) {
+                return Err(-EINVALIDE);
+            }
+            Ok(r.len() as i64)
         }
         _ => Err(-EINCONNU),
     }

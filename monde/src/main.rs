@@ -13,6 +13,7 @@ mod equipe;
 mod interface;
 mod jeu;
 mod lecture;
+mod machines;
 mod systeme;
 mod travaux;
 
