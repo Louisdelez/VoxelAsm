@@ -113,6 +113,11 @@ impl V3 {
     pub fn point(self, o: V3) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
+    /// Produit vectoriel.
+    #[inline]
+    pub fn croix(self, o: V3) -> V3 {
+        v3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    }
     #[inline]
     pub fn longueur(self) -> f32 {
         racine(self.point(self))

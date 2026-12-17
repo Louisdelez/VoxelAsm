@@ -13,8 +13,10 @@ use monde::inventaire::Inventaire;
 use monde::sauvegarde::{self, EtatJoueur, Partie, Transaction};
 use services::EtatMagasin;
 
+use crate::bureau::{self, RepriseBureau};
 use crate::journal;
 use crate::systeme::{ns, s};
+use monde::documents::{self, Doc, Etiquette, Genre};
 
 /// Transaction confiée à l'enregistreur (nulle : il est libre).
 static CONFIEE: AtomicPtr<Vec<u8>> = AtomicPtr::new(core::ptr::null_mut());
@@ -34,6 +36,7 @@ pub struct Reprise {
     pub joueur: Option<EtatJoueur>,
     pub colonnes: Vec<((i32, i32), Vec<(u16, u8)>)>,
     pub coffres: Vec<((i32, i32, i32), Inventaire)>,
+    pub bureau: RepriseBureau,
 }
 
 /// Lit une valeur ; `Err` sans magasin.
@@ -106,7 +109,7 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
         let r = ecrire(&t.octets);
         noter_etat();
         journal!("Monde : nouvelle partie, enregistree dans le magasin (transaction {})\n", r);
-        return Some(Reprise { graine, partie: Some(partie), joueur: None, colonnes: Vec::new(), coffres: Vec::new() });
+        return Some(Reprise { graine, partie: Some(partie), joueur: None, colonnes: Vec::new(), coffres: Vec::new(), bureau: RepriseBureau::default() });
     };
     let partie = lire(sauvegarde::CLE_PARTIE).ok().flatten().as_deref().and_then(Partie::decoder);
     let mut colonnes = Vec::new();
@@ -124,24 +127,61 @@ pub fn reprendre(nouvelle: impl FnOnce() -> (u32, Partie)) -> Option<Reprise> {
     let liste = cles(sauvegarde::PREFIXE_COFFRES).unwrap_or_default();
     for cle in sauvegarde::lire_cles(&liste) {
         let (Some(p), Ok(Some(v))) = (sauvegarde::decoder_cle_coffre(cle), lire(cle)) else { continue };
-        if let Some(inv) = Inventaire::decoder(&v, v.len() / 5) {
+        if let Some(inv) = Inventaire::relire(&v) {
             coffres.push((p, inv));
         }
     }
+    let bureau = reprendre_bureau();
     // Un instantané à chaque démarrage (les 8 derniers restent) : on peut revenir à une partie d'avant.
     let instantane = (s().magasin_instantane)(b"demarrage".as_ptr(), 9, 8);
     noter_etat();
     journal!(
-        "Monde : partie reprise (graine {:#010x}, {} colonnes et {} blocs changes{}, {} coffres), instantane {}, {} ms\n",
+        "Monde : partie reprise (graine {:#010x}, {} colonnes et {} blocs changes{}, {} coffres, {} documents, {} ecrans), instantane {}, {} ms\n",
         graine,
         colonnes.len(),
         blocs,
         if partie.is_some() { ", joueur" } else { "" },
         coffres.len(),
+        bureau.docs.len(),
+        bureau.ecrans.len(),
         instantane,
         (ns() - debut) / 1_000_000
     );
-    Some(Reprise { graine, partie, joueur, colonnes, coffres })
+    Some(Reprise { graine, partie, joueur, colonnes, coffres, bureau })
+}
+
+/// Le bureau : fiches des documents (et texte des petits carnets), étiquettes des coffres, incinérateurs,
+/// écrans.
+fn reprendre_bureau() -> RepriseBureau {
+    let mut r = RepriseBureau::default();
+    let liste = cles(b"docs/").unwrap_or_default();
+    for cle in sauvegarde::lire_cles(&liste) {
+        let Some(id) = documents::decoder_cle_doc(cle) else { continue };
+        let Some(d) = lire(cle).ok().flatten().and_then(|v| Doc::decoder(id, &v)) else { continue };
+        if d.genre == Genre::Carnet && d.taille <= 64 * 1024 {
+            let texte = lire(documents::cle_morceau(id, 0).as_bytes()).ok().flatten().unwrap_or_default();
+            if let Ok(t) = alloc::string::String::from_utf8(texte) {
+                r.textes.push((id, t));
+            }
+        }
+        r.docs.push(d);
+    }
+    let liste = cles(documents::PREFIXE_ETIQUETTES).unwrap_or_default();
+    for cle in sauvegarde::lire_cles(&liste) {
+        let Some(p) = documents::decoder_position(cle, documents::PREFIXE_ETIQUETTES) else { continue };
+        if let Some(e) = lire(cle).ok().flatten().and_then(|v| Etiquette::decoder(&v)) {
+            r.etiquettes.push((p, e));
+        }
+    }
+    r.corbeille = lire(documents::CLE_CORBEILLE).ok().flatten().map(|v| documents::decoder_corbeille(&v)).unwrap_or_default();
+    let liste = cles(bureau::PREFIXE_ECRANS).unwrap_or_default();
+    for cle in sauvegarde::lire_cles(&liste) {
+        let Some(p) = documents::decoder_position(cle, bureau::PREFIXE_ECRANS) else { continue };
+        if let Some((face, chemin)) = lire(cle).ok().flatten().and_then(|v| bureau::decoder_ecran(&v)) {
+            r.ecrans.push((p, face, chemin));
+        }
+    }
+    r
 }
 
 pub fn present() -> bool {

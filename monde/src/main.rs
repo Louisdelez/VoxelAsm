@@ -6,11 +6,13 @@
 
 extern crate alloc;
 
+mod bureau;
 mod enregistreur;
 mod equipe;
 mod interface;
 mod jeu;
 mod systeme;
+mod travaux;
 
 use services::Services;
 

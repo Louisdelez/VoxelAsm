@@ -306,11 +306,45 @@ dans QEMU, et un essai sur au moins une vraie machine.
   à la main dans QEMU. Vraie machine : à faire.
 - Reporté : objets lâchés par terre, cultures, combats plus riches (armure, arcs), sons (phase I).
 
-#### Phase H — Le monde devient le bureau ⬜
+#### Phase H — Le monde devient le bureau ✅
 - Documents en objets (carnet, toile, cristal sonore, bobine, boîte scellée) ; coffres-dossiers étiquetés et
   reliés ; index, incinérateur, quai d'échange (clé USB ↔ coffre).
 - Écrans dans le monde : une machine affiche son image sur un bloc ; on s'en approche et clavier et souris vont
   au programme.
+- Documents (`monde/src/documents.rs`, `monde/src/bureau.rs`) : un document est un objet unique (une pile porte
+  son numéro) ; sa fiche (`docs/N` : genre, nom, taille, dates) et son contenu (`docs/N/K`, morceaux de 512 Kio,
+  écrits avant la fiche) sont dans le magasin. Le genre vient de l'extension : texte → carnet, image → toile,
+  son → cristal sonore, vidéo → bobine, le reste → boîte scellée. Carnets (recette : feuillage et planches) :
+  clic droit en main pour les écrire (16 Kio, enregistrés avec le reste à la fermeture ; leur nom est leur
+  première ligne).
+- Coffres-dossiers : clic sur le titre d'un coffre pour le nommer ; une ficelle (recette : feuillage) relie un
+  coffre au coffre qui le contient, et le chemin s'affiche (`/Projets/Notes`) ; pas de boucle possible
+  (`monde/etiquettes/X,Y,Z`).
+- Index (bloc) : recherche dans les noms et le texte des carnets, sans casse ni accents ; un résultat montre son
+  coffre : contour à travers les murs et distance, jusqu'à ce qu'on y soit.
+- Incinérateur (bloc) : ce qu'on y met brûle, sauf un document, gardé 30 jours (date de la machine) et qu'on
+  peut reprendre ; ensuite il est effacé du magasin (`monde/corbeille`).
+- Quai d'échange (bloc) : la première clé branchée (pas celle de démarrage), ses dossiers et fichiers ; un clic
+  fait entrer une copie d'un fichier dans le monde (jusqu'à 32 Mio) ; un document posé dessus part en copie sur
+  la clé. Lectures, écritures et listes par une tâche à part (`monde/src/travaux.rs`) : la boucle du jeu
+  n'attend jamais un disque.
+- Écrans (bloc, `monde/src/bureau.rs`) : posé, il propose les programmes de `\VOXELASM\PROGRAMMES` ; le
+  programme demande une image (appel `ECRAN`, mémoire partagée avec le monde, jusqu'à 1280×800), la montre
+  (`MONTRER`) et lit clavier et souris (`ENTREE`, avec délai). L'image va sur la face tournée vers celui qui a
+  posé l'écran (tramée comme un panneau texturé, tuiles de 16×16) ; clic droit : l'écran est pris en main, son
+  image en grand et un curseur, clavier et souris vont au programme, Échap le lâche. Casser l'écran arrête le
+  programme ; au démarrage, chaque écran relance le sien (`monde/ecrans/X,Y,Z`). Premier programme : l'ardoise
+  (`programmes/ardoise`, texte au clavier, craies à la souris, heure de la machine), avec `voxel::ecran`.
+- « Les données d'abord » : à terre, les documents restent dans le sac ; le reste part dans la sacoche.
+- Services du monde (`VOXMOND3`) : options, date, volumes, dossiers et fichiers, programmes (lancer, arrêter,
+  état, image, entrée). Appels (version 2) : `ECRAN`, `MONTRER`, `ENTREE`.
+- `make qemu-test` : 179/179 (18 vérifications nouvelles, option `test-bureau` sur une clé USB de quatre
+  fichiers : carnet écrit, coffres nommés et reliés, index, incinérateur, texte, image et gros fichier entrés,
+  carnet copié sur la clé et relu par `tools/fat-lire.py` puis `fsck_msdos`, ardoise lancée sur un écran, clavier
+  et souris donnés, tout repris au démarrage suivant et le programme relancé). Quai, éditeur de carnet et écran
+  pris en main vérifiés à la main dans QEMU. Vraie machine : à faire.
+- Reporté : revenir à un instantané depuis le monde, ouvrir une toile ou un cristal sonore dans un programme
+  (phase I), plusieurs écrans pour un programme, son des programmes.
 
 ### Les programmes
 

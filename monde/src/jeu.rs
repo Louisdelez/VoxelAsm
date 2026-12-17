@@ -28,6 +28,7 @@ use services::{Evenement, SOURIS, TOUCHE};
 
 use crate::journal;
 use crate::systeme::{ns, s};
+use crate::bureau::{self, Bureau};
 use crate::{enregistreur, equipe, interface};
 
 /// Hauteurs possibles de l'image calculée (sa largeur suit la forme de l'écran) ; 0 = celle de l'écran.
@@ -78,6 +79,9 @@ const T_PLUS: u32 = 0x2E;
 const T_MOINS_PAVE: u32 = 0x56;
 const T_PLUS_PAVE: u32 = 0x57;
 const T_MAJ: u32 = 0xE1;
+const T_ENTREE: u32 = 0x28;
+const T_EFFACER: u32 = 0x2A;
+const T_ENTREE_PAVE: u32 = 0x58;
 
 /// Cases de travail partagées par l'équipe : chaque participant n'écrit que la sienne.
 struct Cases<T>(Vec<UnsafeCell<T>>);
@@ -102,6 +106,23 @@ pub enum Ecran {
     Coffre((i32, i32, i32)),
     /// À terre : en attendant de revenir.
     Mort(Cause),
+    /// Un carnet du sac (sa case), ouvert pour l'écrire.
+    Carnet(usize),
+    /// L'index (recherche), l'incinérateur, le quai d'échange, et le sac.
+    Index,
+    Incinerateur,
+    Quai,
+    /// Choix du programme d'un écran.
+    Programmes((i32, i32, i32)),
+    /// Un écran pris en main : clavier et souris vont à son programme.
+    Machine((i32, i32, i32)),
+}
+
+impl Ecran {
+    /// Le sac est montré, avec la souris (sac, coffre, index, incinérateur, quai, programmes).
+    pub fn sac_ouvert(self) -> bool {
+        matches!(self, Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_))
+    }
 }
 
 pub struct Etat {
@@ -147,6 +168,8 @@ pub struct Etat {
     partie_ecrite: Vec<u8>,
     joueur_ecrit: Vec<u8>,
     enregistre: u64,
+    /// Le bureau : documents, coffres-dossiers, écrans.
+    pub b: Bureau,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -251,6 +274,7 @@ impl Etat {
             self.coffre_change(c);
             changer(self, c.0, c.1, c.2, AIR);
         }
+        self.b.edition = false;
         self.ecran = Ecran::Jeu;
         true
     }
@@ -328,6 +352,7 @@ pub fn jouer() -> ! {
         partie_ecrite: Vec::new(),
         joueur_ecrit: Vec::new(),
         enregistre: 0,
+        b: Bureau::default(),
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
@@ -346,6 +371,7 @@ pub fn jouer() -> ! {
             (e.mode, e.lit, e.vital, e.sac) = (j.mode, j.lit, j.vital, j.sac);
         }
         e.coffres = r.coffres.into_iter().collect();
+        e.b.reprendre(r.bureau);
         enregistreur::lancer();
     }
     if e.mode != Mode::Creation {
@@ -368,6 +394,14 @@ pub fn jouer() -> ! {
     if e.vital.vie <= 0.0 {
         revenir(&mut e);
     }
+    // Le bureau : ce qui a passé 30 jours dans un incinérateur brûle ; les écrans se rallument.
+    bureau::preparer(&mut e);
+    bureau::bruler_vieux(&mut e);
+    bureau::rallumer(&mut e);
+    journal!("Monde : bureau, {} documents, {} coffres nommes, {} ecrans\n", e.b.docs.len(), e.b.etiquettes.len(), e.b.machines.len());
+    if s().option("test-bureau") && e.b.docs.is_empty() {
+        bureau::essai_commencer(&mut e);
+    }
 
     let mut avant = ns();
     let mut bilan = (avant, 0u32, 0u64, 0u64);
@@ -384,9 +418,15 @@ pub fn jouer() -> ! {
         while (s().evenement)(&mut ev) {
             commande(&mut e, &ev, &mut actions, trame.l, trame.h);
         }
+        bureau::recevoir_travaux(&mut e);
+        if e.b.essai.is_some() {
+            bureau::essai_avancer(&mut e);
+        }
         if e.ecran != Ecran::Pause {
             jouer_image(&mut e, &actions, dt);
         }
+        bureau::mettre_a_jour_ecrans(&mut e);
+        bureau::guide_atteint(&mut e);
         if let Some((_, t)) = &mut e.message {
             *t -= dt as f32;
             if *t <= 0.0 {
@@ -460,6 +500,7 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
             None => t.supprimer(cle.as_bytes()),
         }
     }
+    e.b.enregistrer(&mut t);
     let p = Partie::de(&e.joueur, e.temps, e.choix, e.distance, e.hauteur).coder();
     // Le joueur et l'heure : seulement s'il a bougé (l'heure seule ne compte pas, elle avance toujours).
     let bouge = e.partie_ecrite.len() != p.len() || e.partie_ecrite[1..33] != p[1..33] || e.partie_ecrite[37..] != p[37..];
@@ -484,7 +525,38 @@ struct Actions {
 }
 
 fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
-    let sac_ouvert = matches!(e.ecran, Ecran::Sac | Ecran::Coffre(_));
+    // Un écran pris en main : tout va à son programme, sauf Échap qui le lâche.
+    if let Ecran::Machine(p) = e.ecran {
+        if ev.genre == SOURIS {
+            e.boutons = ev.boutons;
+            let k = l as f32 / s().ecran.largeur.max(1) as f32;
+            let echelle = e.b.machines.get(&p).map_or(1.0, |m| {
+                let (_, _, ml, _) = bureau::cadre_machine(m, l, h);
+                k * m.l as f32 / ml.max(1) as f32
+            });
+            bureau::souris_machine(e, p, ev.dx, ev.dy, ev.molette, ev.boutons, echelle);
+        } else if ev.genre == TOUCHE && ev.usage <= 255 {
+            let deja = e.touches[ev.usage as usize];
+            e.touches[ev.usage as usize] = ev.appuyee;
+            if ev.usage == T_ECHAP {
+                if ev.appuyee && !deja {
+                    e.ecran = Ecran::Jeu;
+                    journal!("Monde : ecran lache\n");
+                }
+            } else {
+                bureau::touche_machine(e, p, ev.usage, ev.appuyee, ev.caractere);
+            }
+        }
+        return;
+    }
+    // Du texte : carnet, recherche de l'index, nom d'un coffre.
+    let saisie = matches!(e.ecran, Ecran::Carnet(_) | Ecran::Index) || (matches!(e.ecran, Ecran::Coffre(_)) && e.b.edition);
+    if saisie && ev.genre == TOUCHE && ev.appuyee && ev.usage <= 255 {
+        e.touches[ev.usage as usize] = true;
+        texte(e, ev.usage, ev.caractere);
+        return;
+    }
+    let sac_ouvert = e.ecran.sac_ouvert();
     if ev.genre == SOURIS {
         let nouveaux = ev.boutons & !e.boutons;
         e.boutons = ev.boutons;
@@ -535,6 +607,7 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         T_ECHAP if sac_ouvert => {
             e.fermer();
         }
+        _ if matches!(e.ecran, Ecran::Carnet(_) | Ecran::Machine(_)) => {}
         T_ECHAP => e.ecran = if e.ecran == Ecran::Pause { Ecran::Jeu } else { Ecran::Pause },
         T_TAB if sac_ouvert => {
             e.fermer();
@@ -573,6 +646,44 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         T_PLUS | T_PLUS_PAVE => e.distance = (e.distance + 1).min(12),
         _ if (T_UN..T_UN + 9).contains(&u) => e.choix = (u - T_UN) as usize,
         _ => {}
+    }
+}
+
+/// Une touche dans un écran où l'on écrit.
+fn texte(e: &mut Etat, u: u32, caractere: u32) {
+    let max = match e.ecran {
+        Ecran::Carnet(_) => monde::documents::CARNET_MAX,
+        Ecran::Index => 40,
+        _ => 32,
+    };
+    match (u, e.ecran) {
+        (T_ECHAP, Ecran::Carnet(i)) => bureau::fermer_carnet(e, i),
+        (T_ECHAP, Ecran::Coffre(_)) => e.b.edition = false,
+        (T_ECHAP | T_TAB, Ecran::Index) => {
+            e.fermer();
+        }
+        (T_ENTREE | T_ENTREE_PAVE, Ecran::Carnet(_)) if e.b.saisie.len() < max => e.b.saisie.push('\n'),
+        (T_ENTREE | T_ENTREE_PAVE, Ecran::Coffre(p)) => {
+            let nom = core::mem::take(&mut e.b.saisie);
+            bureau::nommer_coffre(e, p, &nom);
+            e.b.edition = false;
+        }
+        (T_ENTREE | T_ENTREE_PAVE, Ecran::Index) => bureau::montrer_trouve(e, 0),
+        (T_EFFACER, _) => {
+            e.b.saisie.pop();
+            if e.ecran == Ecran::Index {
+                bureau::chercher(e);
+            }
+        }
+        _ => {
+            let Some(c) = char::from_u32(caractere).filter(|c| !c.is_control()) else { return };
+            if e.b.saisie.len() + c.len_utf8() <= max {
+                e.b.saisie.push(c);
+                if e.ecran == Ecran::Index {
+                    bureau::chercher(e);
+                }
+            }
+        }
     }
 }
 
@@ -760,6 +871,10 @@ fn casser(e: &mut Etat, x: i32, y: i32, z: i32) {
     if blocs::contenant(b) {
         e.coffres.remove(&(x, y, z));
         e.coffre_change((x, y, z));
+        bureau::coffre_casse(e, (x, y, z));
+    }
+    if b == blocs::ECRAN {
+        bureau::ecran_casse(e, (x, y, z));
     }
     if e.mode == Mode::Creation {
         return;
@@ -782,7 +897,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
     if let Some(v) = visee {
         let (x, y, z) = v.bloc;
         let b = e.carte.bloc(x, y, z);
-        let meuble = blocs::contenant(b) || blocs::porte(b) || matches!(b, blocs::ETABLI | blocs::FOURNEAU | blocs::COUCHETTE);
+        let meuble = blocs::contenant(b) || blocs::porte(b) || blocs::machine(b) || matches!(b, blocs::ETABLI | blocs::FOURNEAU | blocs::COUCHETTE);
         if meuble && !nouveau {
             return;
         }
@@ -790,7 +905,34 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
     if let Some(v) = visee {
         let (x, y, z) = v.bloc;
         let b = e.carte.bloc(x, y, z);
+        // Une ficelle relie un coffre à celui qui le contient (dossiers).
+        if b == blocs::COFFRE && e.en_main() == Some(objets::FICELLE) {
+            bureau::ficelle(e, (x, y, z));
+            return;
+        }
+        if blocs::machine(b) {
+            let (l, h) = dimensions(e.hauteur);
+            e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
+            e.defilement = 0;
+            match b {
+                blocs::ECRAN => bureau::utiliser_ecran(e, (x, y, z), l, h),
+                blocs::INDEX => {
+                    e.b.saisie.clear();
+                    bureau::chercher(e);
+                    e.ecran = Ecran::Index;
+                    journal!("Monde : index ouvert ({} documents)\n", e.b.docs.len());
+                }
+                blocs::INCINERATEUR => {
+                    bureau::bruler_vieux(e);
+                    e.ecran = Ecran::Incinerateur;
+                    journal!("Monde : incinerateur ouvert ({} gardes)\n", e.b.corbeille.len());
+                }
+                _ => bureau::ouvrir_quai(e),
+            }
+            return;
+        }
         if blocs::contenant(b) {
+            e.b.edition = false;
             e.coffre((x, y, z));
             e.ecran = Ecran::Coffre((x, y, z));
             let (l, h) = dimensions(e.hauteur);
@@ -819,6 +961,18 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         }
     }
     let Some(o) = e.en_main() else { return };
+    // Un document : un carnet s'ouvre, les autres disent ce qu'ils sont.
+    if objets::document(o) {
+        if nouveau {
+            if o == objets::CARNET {
+                bureau::ouvrir_carnet(e, e.choix);
+            } else if let Some(p) = e.sac.cases[e.choix] {
+                let d = bureau::decrire(e, &p);
+                e.dire(if d.is_empty() { String::from(objets::nom(o)) } else { d });
+            }
+        }
+        return;
+    }
     // Manger.
     if let Some(valeur) = objets::nourriture(o) {
         if nouveau && e.mode != Mode::Creation && e.vital.manger(valeur) {
@@ -844,6 +998,11 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
             return;
         }
         changer(e, x, y, z, b);
+        if b == blocs::ECRAN {
+            bureau::ecran_pose(e, (x, y, z));
+            let (l, h) = dimensions(e.hauteur);
+            e.curseur = (l as f32 / 2.0, h as f32 / 2.0);
+        }
     } else {
         return;
     }
@@ -874,15 +1033,19 @@ fn dormir(e: &mut Etat, p: (i32, i32, i32)) {
 fn mourir(e: &mut Etat, cause: Cause) {
     journal!("Monde : a terre ({})\n", ascii(cause.texte()));
     e.casse = None;
+    // Les données d'abord : les documents restent dans le sac ; le reste va dans la sacoche.
+    let mut laisses = bureau::hors_documents(&mut e.sac);
     if let Some(p) = e.main.take() {
-        e.sac.ajouter_pile(p);
+        if let Some(r) = if p.doc != 0 { e.sac.ajouter_pile(p) } else { Some(p) } {
+            laisses.push(r);
+        }
     }
-    if !e.sac.vide() {
+    if !laisses.is_empty() {
         let (x, y, z) = (plancher64(e.joueur.x) as i32, plancher64(e.joueur.y) as i32, plancher64(e.joueur.z) as i32);
         let place = (0..8).map(|k| (x, (y + k).clamp(0, 63), z)).find(|&(x, y, z)| matches!(e.carte.bloc(x, y, z), AIR | EAU));
         if let Some(p) = place {
             let mut sacoche = Inventaire::new(SAC);
-            for pile in e.sac.vider() {
+            for pile in laisses {
                 sacoche.ajouter_pile(pile);
             }
             changer(e, p.0, p.1, p.2, blocs::SACOCHE);
@@ -1089,6 +1252,7 @@ fn dessiner(e: &mut Etat, trame: &mut Trame, colonnes: &mut Vec<u16>, fps: u32, 
     for b in boites {
         scene.ajouter(b);
     }
+    bureau::panneaux(&e.b, &mut scene, (x, y, z));
     let lignes = Lignes::de(trame);
     let bandes = (equipe::participants() * 2).clamp(1, 32).min(h);
     equipe::executer(bandes, &|i, _| scene.bande(lignes, i * h / bandes, (i + 1) * h / bandes));
@@ -1105,6 +1269,9 @@ fn dessiner(e: &mut Etat, trame: &mut Trame, colonnes: &mut Vec<u16>, fps: u32, 
                 im.ligne(p.0 as i32, p.1 as i32, q.0 as i32, q.1 as i32, 0x0E1116);
             }
         }
+    }
+    if e.ecran == Ecran::Jeu {
+        bureau::dessiner_guide(e, &scene, &mut im);
     }
     interface::dessiner(e, &mut im, fps, faces, temps_image);
     montrer(trame, colonnes);

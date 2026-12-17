@@ -95,6 +95,41 @@ struct BoitePlacee {
     y1: i32,
 }
 
+/// Une image posée dans le monde (l'écran d'un programme), `l` × `h` pixels découpés en tuiles de 16 × 16
+/// (rangées de gauche à droite, puis de haut en bas : voir [`tuiles`]). Coins par rapport à la caméra : haut
+/// gauche, haut droit, bas droit, bas gauche. Elle luit : la nuit ne l'assombrit pas.
+#[derive(Clone, Copy)]
+pub struct Panneau<'a> {
+    pub coins: [V3; 4],
+    pub tuiles: &'a [[u32; 256]],
+    pub l: usize,
+    pub h: usize,
+}
+
+struct PanneauPlace<'a> {
+    p: Panneau<'a>,
+    y0: i32,
+    y1: i32,
+}
+
+/// Découpe une image (`l` × `h`, ligne par ligne) en tuiles de 16 × 16 pour un [`Panneau`] ; les bords qui
+/// dépassent sont noirs.
+pub fn tuiles(pixels: &[u32], l: usize, h: usize, sortie: &mut Vec<[u32; 256]>) {
+    let (tl, th) = (l.div_ceil(16), h.div_ceil(16));
+    sortie.resize(tl * th, [0; 256]);
+    for ty in 0..th {
+        for tx in 0..tl {
+            let t = &mut sortie[ty * tl + tx];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let (px, py) = (tx * 16 + x, ty * 16 + y);
+                    t[y * 16 + x] = if px < l && py < h { pixels[py * l + px] & 0xFFFFFF } else { 0 };
+                }
+            }
+        }
+    }
+}
+
 /// Tout ce qu'il faut pour dessiner une image, préparé une fois puis partagé par les bandes.
 pub struct Scene<'a> {
     textures: &'a Textures,
@@ -109,6 +144,7 @@ pub struct Scene<'a> {
     echelle: f32,
     elements: Vec<Element<'a>>,
     boites: Vec<BoitePlacee>,
+    panneaux: Vec<PanneauPlace<'a>>,
     soleil: Option<(f32, f32)>,
     lune: Option<(f32, f32)>,
     taille_astre: f32,
@@ -168,6 +204,7 @@ impl<'a> Scene<'a> {
             echelle,
             elements: Vec::new(),
             boites: Vec::new(),
+            panneaux: Vec::new(),
             soleil: None,
             lune: None,
             taille_astre: h as f32 / 360.0,
@@ -202,6 +239,30 @@ impl<'a> Scene<'a> {
             }
         }
         s
+    }
+
+    /// Ajoute une image posée dans le monde, si elle est devant la caméra.
+    pub fn ajouter_panneau(&mut self, p: Panneau<'a>) {
+        // Vue de dos : rien (la normale sort du côté de l'image).
+        let normale = (p.coins[3] - p.coins[0]).croix(p.coins[1] - p.coins[0]);
+        if p.coins[0].point(normale) >= 0.0 {
+            return;
+        }
+        let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);
+        for c in p.coins {
+            let c = self.m.fois(c);
+            let w = -c.z;
+            if w < PROCHE {
+                self.panneaux.push(PanneauPlace { p, y0: 0, y1: self.h as i32 });
+                return;
+            }
+            let sy = self.h as f32 * 0.5 - (self.fy * c.y / w) * (self.h as f32 * 0.5);
+            ymin = ymin.min(sy);
+            ymax = ymax.max(sy);
+        }
+        if ymax >= 0.0 && ymin <= self.h as f32 {
+            self.panneaux.push(PanneauPlace { p, y0: (ymin as i32 - 1).max(0), y1: (ymax as i32 + 2).min(self.h as i32) });
+        }
     }
 
     /// Ajoute une boîte (créature, objet) à l'image, si elle est dans le champ.
@@ -311,6 +372,11 @@ impl<'a> Scene<'a> {
         for p in &self.boites {
             if p.y1 > b.y0 && p.y0 < b.y1 {
                 self.boite(&mut b, &p.b);
+            }
+        }
+        for p in &self.panneaux {
+            if p.y1 > b.y0 && p.y0 < b.y1 {
+                self.panneau(&mut b, &p.p);
             }
         }
         for e in self.elements.iter().rev() {
@@ -423,6 +489,24 @@ impl<'a> Scene<'a> {
                 self.polygone(b, p, &uv, &[l; 4], &rouge, false);
             } else {
                 self.polygone(b, p, &uv, &[l; 4], tex, false);
+            }
+        }
+    }
+
+    /// Une image posée : chaque tuile est un quadrilatère texturé, à pleine lumière.
+    fn panneau(&self, b: &mut Bande, p: &Panneau) {
+        let (tl, th) = (p.l.div_ceil(16), p.h.div_ceil(16));
+        let [hg, hd, _, bg] = p.coins;
+        let (u, v) = (hd - hg, bg - hg);
+        let point = |px: f32, py: f32| hg + u * (px / p.l as f32) + v * (py / p.h as f32);
+        for ty in 0..th {
+            for tx in 0..tl {
+                let (x0, y0) = ((tx * 16) as f32, (ty * 16) as f32);
+                let (x1, y1) = (((tx + 1) * 16).min(p.l) as f32, ((ty + 1) * 16).min(p.h) as f32);
+                let coins = [point(x0, y0), point(x1, y0), point(x1, y1), point(x0, y1)];
+                let (du, dv) = (x1 - x0 - 0.02, y1 - y0 - 0.02);
+                let uv = [[0.01, 0.01], [du, 0.01], [du, dv], [0.01, dv]];
+                self.polygone(b, &coins, &uv, &[256.0; 4], &p.tuiles[ty * tl + tx], false);
             }
         }
     }

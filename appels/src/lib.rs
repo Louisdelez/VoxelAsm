@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -89,6 +89,41 @@ pub const TAILLE: u64 = 30;
 pub const POSITIONNER: u64 = 31;
 /// `date()` → secondes depuis le 1er janvier 1970 (heure de l'horloge de la machine).
 pub const DATE: u64 = 32;
+/// `ecran(largeur, hauteur)` → adresse de l'image du programme : `largeur × hauteur` pixels de 32 bits
+/// (`0x00RRVVBB`), ligne par ligne. Le monde la montre sur l'écran posé où tourne le programme. Au plus
+/// [`ECRAN_LARGEUR_MAX`] × [`ECRAN_HAUTEUR_MAX`] ; un nouvel appel remplace l'image précédente.
+pub const ECRAN: u64 = 33;
+/// `montrer()` : l'image est prête, le monde peut la prendre.
+pub const MONTRER: u64 = 34;
+/// `entree(adresse, delai_ms)` → 1 : une [`Entree`] (clavier ou souris) est écrite à `adresse` ; [`EVIDE`] si
+/// rien n'est arrivé dans le délai (`u64::MAX` : sans limite). Le programme ne reçoit clavier et souris que
+/// quand le joueur a pris en main son écran.
+pub const ENTREE: u64 = 35;
+
+pub const ECRAN_LARGEUR_MAX: u64 = 1280;
+pub const ECRAN_HAUTEUR_MAX: u64 = 800;
+
+/// Genre d'une [`Entree`].
+pub const ENTREE_TOUCHE: u32 = 1;
+pub const ENTREE_SOURIS: u32 = 2;
+
+/// Une entrée donnée au programme dont l'écran est pris en main.
+///
+/// - [`ENTREE_TOUCHE`] : `usage` (place de la touche, usage USB), `appuyee`, `caractere` (0 si aucun) ;
+/// - [`ENTREE_SOURIS`] : `x`, `y` (position sur l'image du programme), `boutons` (bit 0 gauche, 1 droit,
+///   2 milieu), `molette` (vers soi : positive).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Entree {
+    pub genre: u32,
+    pub usage: u32,
+    pub appuyee: u32,
+    pub caractere: u32,
+    pub x: i32,
+    pub y: i32,
+    pub boutons: u32,
+    pub molette: i32,
+}
 
 // Modes d'ouverture.
 pub const LECTURE: u64 = 0;

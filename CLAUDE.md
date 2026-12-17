@@ -50,8 +50,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
     signaux, contexte donné aux gestionnaires de signaux ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
-    `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin),
-    marque `MAGIE` à changer quand elle change ;
+    `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
+    options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée), marque `MAGIE` à
+    changer quand elle change ;
   - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
     `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
     4096 octets avec sommes de contrôle (CRC-32C), deux entêtes alternés, instantanés, nettoyage qui recopie le
@@ -94,7 +95,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrateur, branchement à chaud ;
 ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; en survie, sol creusé et
 ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
-pour ne pas le lancer), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
+pour ne pas le lancer ; le bureau : documents, coffres-dossiers, index, incinérateur, quai d'échange avec une
+clé USB, programme sur un écran du monde, option `test-bureau`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
 la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.

@@ -8,7 +8,9 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND2");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND3");
+
+pub use appels::{self, Entree};
 
 /// Adresse où le moteur du monde est placé (dans le dernier Gio, au-dessus du noyau : modèle de code `kernel`).
 pub const MONDE_VIRTUEL: u64 = 0xFFFF_FFFF_C000_0000;
@@ -92,6 +94,21 @@ pub fn lire_op<'a>(d: &mut &'a [u8]) -> Option<OpLue<'a>> {
     Some(op)
 }
 
+/// L'image d'un programme (voir [`Services::programme_image`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImageProgramme {
+    pub largeur: u32,
+    pub hauteur: u32,
+    /// Numéro de la dernière image montrée par le programme (0 : aucune encore).
+    pub numero: u64,
+}
+
+/// État d'un programme (voir [`Services::programme_etat`]).
+pub const PROGRAMME_INCONNU: u32 = 0;
+pub const PROGRAMME_EN_MARCHE: u32 = 1;
+pub const PROGRAMME_FINI: u32 = 2;
+
 /// Les services du noyau.
 #[repr(C)]
 pub struct Services {
@@ -134,6 +151,55 @@ pub struct Services {
     pub magasin_instantane: extern "sysv64" fn(nom: *const u8, longueur: usize, garder: u32) -> i64,
     /// État du magasin ; faux s'il n'y en a pas.
     pub magasin_etat: extern "sysv64" fn(sortie: *mut EtatMagasin) -> bool,
+    /// Texte des options du démarrage (`\VOXELASM\OPTIONS.TXT`).
+    pub options: *const u8,
+    pub options_taille: usize,
+    /// Date de l'horloge de la machine, en secondes depuis le 1er janvier 1970 ; -1 si elle est inconnue.
+    pub date: extern "sysv64" fn() -> i64,
+    /// Volumes FAT32 montés, un par ligne : `NOM\tdisque\tdemarrage` (`demarrage` : 1 pour le volume de
+    /// démarrage) ; rend la longueur entière.
+    pub volumes: extern "sysv64" fn(tampon: *mut u8, capacite: usize) -> i64,
+    /// Fichiers des volumes. Chemins : `NOM:/chemin` (volume nommé) ou `/chemin` (volume de démarrage). Erreurs :
+    /// négatifs des codes de `appels` (`-EINTROUVABLE`…).
+    ///
+    /// Un dossier : une ligne par entrée, `nom\ttaille`, `/` à la fin du nom d'un dossier ; rend la longueur
+    /// entière.
+    pub dossier: extern "sysv64" fn(chemin: *const u8, longueur: usize, tampon: *mut u8, capacite: usize) -> i64,
+    /// Un fichier entier, copié dans le tampon ; rend sa longueur entière.
+    pub fichier_lire: extern "sysv64" fn(chemin: *const u8, longueur: usize, tampon: *mut u8, capacite: usize) -> i64,
+    /// Écrit (crée ou remplace) un fichier ; rend 0.
+    pub fichier_ecrire: extern "sysv64" fn(chemin: *const u8, longueur: usize, donnees: *const u8, taille: usize) -> i64,
+    /// Lance un programme (ELF) avec ces arguments et ces droits (`appels::DROIT_…`) ; rend son numéro.
+    pub programme_lancer:
+        extern "sysv64" fn(chemin: *const u8, longueur: usize, arguments: *const u8, taille: usize, droits: u32) -> i64,
+    /// Arrête un programme ; faux s'il n'est pas en marche.
+    pub programme_arreter: extern "sysv64" fn(numero: u64) -> bool,
+    /// [`PROGRAMME_INCONNU`], [`PROGRAMME_EN_MARCHE`] ou [`PROGRAMME_FINI`] (son code est écrit dans `code`, et
+    /// il est oublié).
+    pub programme_etat: extern "sysv64" fn(numero: u64, code: *mut i64) -> u32,
+    /// L'image d'un programme : ses dimensions et son numéro ; les pixels (`0x00RRVVBB`) sont copiés dans
+    /// `pixels` (au moins largeur × hauteur, sinon rien n'est copié) seulement si le numéro n'est pas `deja`.
+    /// Faux s'il n'a pas d'image.
+    pub programme_image:
+        extern "sysv64" fn(numero: u64, deja: u64, pixels: *mut u32, capacite: usize, sortie: *mut ImageProgramme) -> bool,
+    /// Donne une entrée (clavier, souris) à un programme ; faux s'il n'est pas en marche.
+    pub programme_entree: extern "sysv64" fn(numero: u64, entree: *const Entree) -> bool,
+}
+
+impl Services {
+    /// Le texte des options du démarrage.
+    pub fn options(&self) -> &str {
+        if self.options.is_null() {
+            return "";
+        }
+        let o = unsafe { core::slice::from_raw_parts(self.options, self.options_taille) };
+        core::str::from_utf8(o).unwrap_or("")
+    }
+
+    /// Vrai si le mot `mot` figure dans les options.
+    pub fn option(&self, mot: &str) -> bool {
+        self.options().split_ascii_whitespace().any(|m| m == mot)
+    }
 }
 
 unsafe impl Sync for Services {}

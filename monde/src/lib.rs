@@ -13,6 +13,7 @@ pub mod bruit;
 pub mod carte;
 pub mod ciel;
 pub mod creatures;
+pub mod documents;
 pub mod dessin;
 pub mod generation;
 pub mod inventaire;

@@ -13,9 +13,36 @@ pub const VIANDE_CRUE: Objet = 260;
 pub const VIANDE_GRILLEE: Objet = 261;
 pub const FRUIT: Objet = 262;
 pub const PORTE: Objet = 263;
-const DIVERS: usize = 8;
-const NOMS_DIVERS: [&str; DIVERS] =
-    ["Bâton", "Éclat sombre", "Lingot de fer", "Éclat de cristal", "Viande crue", "Viande grillée", "Fruit de cime", "Porte"];
+// Documents (phase H) : un carnet sans numéro de document est vierge ; les autres en ont toujours un.
+pub const CARNET: Objet = 264;
+pub const TOILE: Objet = 265;
+pub const CRISTAL_SONORE: Objet = 266;
+pub const BOBINE: Objet = 267;
+pub const BOITE: Objet = 268;
+/// Relie un coffre à un autre (le coffre devient un dossier de l'autre).
+pub const FICELLE: Objet = 269;
+const DIVERS: usize = 14;
+const NOMS_DIVERS: [&str; DIVERS] = [
+    "Bâton",
+    "Éclat sombre",
+    "Lingot de fer",
+    "Éclat de cristal",
+    "Viande crue",
+    "Viande grillée",
+    "Fruit de cime",
+    "Porte",
+    "Carnet",
+    "Toile",
+    "Cristal sonore",
+    "Bobine",
+    "Boîte scellée",
+    "Ficelle",
+];
+
+/// Un document (carnet, toile, cristal sonore, bobine, boîte scellée).
+pub fn document(o: Objet) -> bool {
+    (CARNET..=BOITE).contains(&o)
+}
 
 /// Outils : `OUTILS + genre × 4 + niveau`.
 pub const OUTILS: Objet = 272;
@@ -72,9 +99,9 @@ pub fn nom(o: Objet) -> &'static str {
 
 /// Combien en tient une case.
 pub fn pile_max(o: Objet) -> u8 {
-    if est_outil(o).is_some() {
+    if est_outil(o).is_some() || (TOILE..=BOITE).contains(&o) {
         1
-    } else if nourriture(o).is_some() || o == PORTE {
+    } else if nourriture(o).is_some() || o == PORTE || o == CARNET {
         16
     } else {
         64
@@ -118,6 +145,8 @@ pub fn bloc_pose(o: Objet) -> Option<u8> {
 pub fn durete(b: u8) -> f32 {
     match b {
         TORCHE | COUCHETTE => 0.05,
+        INDEX => 2.0,
+        ECRAN | QUAI | INCINERATEUR => 3.0,
         FEUILLAGE | NEIGE => 0.3,
         SACOCHE => 0.4,
         TERRE | SABLE => 0.6,
@@ -138,6 +167,8 @@ pub fn durete(b: u8) -> f32 {
 pub fn outil_du_bloc(b: u8) -> (Option<u8>, Option<u8>) {
     match b {
         PIERRE | PAVES | BRIQUES | MINERAI_SOMBRE | FOURNEAU => (Some(PIOCHE), Some(0)),
+        ECRAN | QUAI | INCINERATEUR => (Some(PIOCHE), None),
+        INDEX => (Some(HACHE), None),
         MINERAI_FER => (Some(PIOCHE), Some(1)),
         CRISTAL => (Some(PIOCHE), Some(2)),
         TERRE | HERBE | SABLE | GRAVIER | NEIGE => (Some(PELLE), None),
@@ -272,6 +303,75 @@ pub fn icone(o: Objet) -> Option<[u32; 256]> {
             disque(&mut p, 8, 9, 5, 0xE0662E);
             disque(&mut p, 6, 7, 1, 0xF7A45A);
             tracer(&mut p, &[(8, 3), (8, 4), (9, 2), (10, 2), (11, 3)], 0x438F35);
+        }
+        CARNET => {
+            for y in 2..14 {
+                for x in 3..13 {
+                    let c = if x == 3 || x == 4 { 0x6A4226 } else if y == 2 || y == 13 || x == 12 { 0xD8CDB0 } else { 0xEFE6CC };
+                    tracer(&mut p, &[(x, y)], c);
+                }
+            }
+            for y in [5, 7, 9, 11] {
+                for x in 6..11 {
+                    tracer(&mut p, &[(x, y)], 0x8C8678);
+                }
+            }
+        }
+        TOILE => {
+            for y in 2..14 {
+                for x in 2..14 {
+                    let bord = x == 2 || x == 13 || y == 2 || y == 13;
+                    let c = if bord {
+                        0x9E7344
+                    } else if y > 9 - (x as i32 - 7).abs() / 2 {
+                        0x4C8F40
+                    } else {
+                        0x8EC8EE
+                    };
+                    tracer(&mut p, &[(x, y)], c);
+                }
+            }
+            disque(&mut p, 10, 5, 1, 0xF6E27A);
+        }
+        CRISTAL_SONORE => {
+            for y in 3..14 {
+                let l = 4 - (y - 8i32).abs() / 2;
+                for x in 7 - l..7 + l {
+                    tracer(&mut p, &[(x, y)], 0xB07AE8);
+                }
+            }
+            tracer(&mut p, &[(5, 6), (5, 7), (6, 5)], 0xE6D0FF);
+            tracer(&mut p, &[(12, 3), (12, 4), (12, 5), (12, 6), (12, 7), (11, 8), (10, 8), (11, 7), (13, 3), (14, 4)], 0xF2F2EA);
+        }
+        BOBINE => {
+            disque(&mut p, 8, 8, 6, 0x3A3F48);
+            disque(&mut p, 8, 8, 1, 0xB8BEC6);
+            for (cx, cy) in [(8, 4), (12, 8), (8, 12), (4, 8)] {
+                disque(&mut p, cx, cy, 1, 0x161A20);
+            }
+            tracer(&mut p, &[(13, 13), (14, 13), (14, 14), (15, 14)], 0x3A3F48);
+        }
+        BOITE => {
+            for y in 4..14 {
+                for x in 2..14 {
+                    let c = if y == 4 || y == 13 || x == 2 || x == 13 { 0x6A4226 } else { 0xB88A50 };
+                    tracer(&mut p, &[(x, y)], c);
+                }
+            }
+            for x in 2..14 {
+                tracer(&mut p, &[(x, 7)], 0x5A3F24);
+            }
+            disque(&mut p, 8, 8, 1, 0xC8303A);
+        }
+        FICELLE => {
+            for k in 0..3 {
+                let r = 5 - k;
+                for a in 0..24 {
+                    let (s, c) = (crate::math::sin(a as f32 * 0.2618), crate::math::cos(a as f32 * 0.2618));
+                    tracer(&mut p, &[(8 + (c * r as f32) as i32, 8 + (s * r as f32) as i32)], if k == 1 { 0xC9B27A } else { 0xE6D4A0 });
+                }
+            }
+            tracer(&mut p, &[(13, 9), (14, 10), (14, 11), (15, 12)], 0xE6D4A0);
         }
         PORTE => {
             for y in 1..15 {

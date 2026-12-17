@@ -7,6 +7,13 @@ name = "appels"
 version = "0.1.0"
 
 [[package]]
+name = "ardoise"
+version = "0.1.0"
+dependencies = [
+ "voxel",
+]
+
+[[package]]
 name = "bonjour"
 version = "0.1.0"
 dependencies = [

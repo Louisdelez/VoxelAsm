@@ -33,12 +33,22 @@ pub const PORTE_X_OUVERTE: u8 = 26;
 pub const PORTE_X_HAUT_OUVERTE: u8 = 27;
 pub const PORTE_Z_OUVERTE: u8 = 28;
 pub const PORTE_Z_HAUT_OUVERTE: u8 = 29;
-pub const NOMBRE: usize = 30;
+// Machines du bureau (phase H).
+/// Un écran : un programme y tourne, son image sur la face tournée vers celui qui l'a posé.
+pub const ECRAN: u8 = 30;
+/// Un index : trouve un document par son nom ou son contenu, et montre son coffre.
+pub const INDEX: u8 = 31;
+/// Un incinérateur : ce qu'on y jette brûle ; les documents y sont gardés 30 jours.
+pub const INCINERATEUR: u8 = 32;
+/// Un quai d'échange : la clé USB branchée y devient un coffre, ses fichiers des documents.
+pub const QUAI: u8 = 33;
+pub const NOMBRE: usize = 34;
 
 pub const NOMS: [&str; NOMBRE] = [
     "Air", "Herbe", "Terre", "Pierre", "Sable", "Tronc", "Feuillage", "Planches", "Pavés", "Briques", "Eau", "Neige",
     "Gravier", "Minerai sombre", "Minerai de fer", "Cristal", "Torche", "Établi", "Fourneau", "Coffre", "Couchette",
-    "Sacoche", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte",
+    "Sacoche", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Écran", "Index", "Incinérateur",
+    "Quai d'échange",
 ];
 
 // Textures.
@@ -75,7 +85,13 @@ pub const T_PELAGE: u8 = 28;
 pub const T_TROTTEUR_TETE: u8 = 29;
 pub const T_OMBRE: u8 = 30;
 pub const T_OMBRE_TETE: u8 = 31;
-pub const TEXTURES: usize = 32;
+// Machines.
+pub const T_MACHINE: u8 = 32;
+pub const T_ECRAN_FACE: u8 = 33;
+pub const T_INDEX: u8 = 34;
+pub const T_INCINERATEUR: u8 = 35;
+pub const T_QUAI: u8 = 36;
+pub const TEXTURES: usize = 37;
 
 /// Textures de chaque bloc : dessus, côtés, dessous.
 pub const FACES: [[u8; 3]; NOMBRE] = [
@@ -109,6 +125,10 @@ pub const FACES: [[u8; 3]; NOMBRE] = [
     [T_PORTE; 3],
     [T_PORTE; 3],
     [T_PORTE; 3],
+    [T_MACHINE; 3],
+    [T_INDEX, T_PLANCHES, T_PLANCHES],
+    [T_MACHINE, T_INCINERATEUR, T_PAVES],
+    [T_MACHINE, T_QUAI, T_MACHINE],
 ];
 
 #[inline]
@@ -136,6 +156,12 @@ pub fn basculer_porte(b: u8) -> u8 {
 #[inline]
 pub fn forme(b: u8) -> bool {
     b == TORCHE || porte(b)
+}
+
+/// Une machine du bureau (écran, index, incinérateur, quai).
+#[inline]
+pub fn machine(b: u8) -> bool {
+    (ECRAN..=QUAI).contains(&b)
 }
 
 /// Garde des objets (coffre, sacoche).

@@ -19,11 +19,23 @@ pub struct Pile {
     pub nombre: u8,
     /// Usages déjà faits (outils).
     pub usure: u16,
+    /// Numéro du document (carnet écrit, toile…), 0 sinon.
+    pub doc: u32,
 }
 
 impl Pile {
     pub fn new(objet: Objet, nombre: u8) -> Pile {
-        Pile { objet, nombre, usure: 0 }
+        Pile { objet, nombre, usure: 0, doc: 0 }
+    }
+
+    /// Un document.
+    pub fn document(objet: Objet, doc: u32) -> Pile {
+        Pile { objet, nombre: 1, usure: 0, doc }
+    }
+
+    /// Seule dans sa case (outil usé, document).
+    pub fn unique(&self) -> bool {
+        self.usure != 0 || self.doc != 0
     }
 }
 
@@ -42,7 +54,7 @@ impl Inventaire {
     }
 
     pub fn compter(&self, o: Objet) -> u32 {
-        self.cases.iter().flatten().filter(|p| p.objet == o).map(|p| u32::from(p.nombre)).sum()
+        self.cases.iter().flatten().filter(|p| p.objet == o && p.doc == 0).map(|p| u32::from(p.nombre)).sum()
     }
 
     /// Ajoute `n` objets (sur les piles déjà là, puis dans les cases vides) ; rend ce qui n'a pas tenu.
@@ -52,7 +64,7 @@ impl Inventaire {
             if n == 0 {
                 return 0;
             }
-            if p.objet == o && p.nombre < max {
+            if p.objet == o && p.doc == 0 && p.usure == 0 && p.nombre < max {
                 let k = n.min(max - p.nombre);
                 p.nombre += k;
                 n -= k;
@@ -73,7 +85,7 @@ impl Inventaire {
 
     /// Ajoute une pile entière (garde l'usure d'un outil) ; rend ce qui n'a pas tenu.
     pub fn ajouter_pile(&mut self, p: Pile) -> Option<Pile> {
-        if p.usure != 0 {
+        if p.unique() {
             let c = self.cases.iter_mut().find(|c| c.is_none())?;
             *c = Some(p);
             return None;
@@ -94,6 +106,7 @@ impl Inventaire {
             }
             if let Some(p) = c
                 && p.objet == o
+                && p.doc == 0
             {
                 let k = n.min(u32::from(p.nombre));
                 p.nombre -= k as u8;
@@ -138,35 +151,66 @@ impl Inventaire {
         self.cases.iter_mut().filter_map(Option::take).collect()
     }
 
-    /// Codage : par case, objet (u16, 0 = vide), nombre (u8), usure (u16).
+    /// Numéros des documents qu'il contient.
+    pub fn documents(&self) -> impl Iterator<Item = u32> + '_ {
+        self.cases.iter().flatten().filter(|p| p.doc != 0).map(|p| p.doc)
+    }
+
+    /// Codage : [`VERSION_CASES`], puis par case objet (u16, 0 = vide), nombre (u8), usure (u16), document (u32).
     pub fn coder(&self) -> Vec<u8> {
-        let mut d = Vec::with_capacity(self.cases.len() * 5);
+        let mut d = Vec::with_capacity(1 + self.cases.len() * 9);
+        d.push(VERSION_CASES);
         for c in &self.cases {
-            let p = c.unwrap_or(Pile { objet: 0, nombre: 0, usure: 0 });
+            let p = c.unwrap_or(Pile { objet: 0, nombre: 0, usure: 0, doc: 0 });
             d.extend_from_slice(&p.objet.to_le_bytes());
             d.push(p.nombre);
             d.extend_from_slice(&p.usure.to_le_bytes());
+            d.extend_from_slice(&p.doc.to_le_bytes());
         }
         d
     }
 
+    /// Nombre de cases d'un inventaire codé (aussi de l'ancien codage, 5 octets par case, sans documents).
+    pub fn cases_codees(d: &[u8]) -> Option<usize> {
+        if d.first() == Some(&VERSION_CASES) && (d.len() - 1) % 9 == 0 {
+            Some((d.len() - 1) / 9)
+        } else {
+            (d.len() % 5 == 0).then_some(d.len() / 5)
+        }
+    }
+
     /// Relit un inventaire de `n` cases ; ce qui est inconnu ou abîmé est laissé vide.
     pub fn decoder(d: &[u8], n: usize) -> Option<Inventaire> {
-        if d.len() != n * 5 {
+        let (corps, pas) = if d.first() == Some(&VERSION_CASES) && d.len() == 1 + n * 9 {
+            (&d[1..], 9)
+        } else if d.len() == n * 5 {
+            (d, 5)
+        } else {
             return None;
-        }
+        };
         let mut inv = Inventaire::new(n);
-        for (i, c) in d.chunks(5).enumerate() {
+        for (i, c) in corps.chunks(pas).enumerate() {
             let o = u16::from_le_bytes([c[0], c[1]]);
             let nombre = c[2];
             let usure = u16::from_le_bytes([c[3], c[4]]);
-            if o != 0 && objets::existe(o) && nombre > 0 && nombre <= objets::pile_max(o) {
-                inv.cases[i] = Some(Pile { objet: o, nombre, usure: usure.min(objets::usure_max(o).saturating_sub(1)) });
+            let doc = if pas == 9 { u32::from_le_bytes([c[5], c[6], c[7], c[8]]) } else { 0 };
+            let doc = if objets::document(o) { doc } else { 0 };
+            if o != 0 && objets::existe(o) && nombre > 0 && nombre <= objets::pile_max(o) && (doc == 0 || nombre == 1) {
+                inv.cases[i] = Some(Pile { objet: o, nombre, usure: usure.min(objets::usure_max(o).saturating_sub(1)), doc });
             }
         }
         Some(inv)
     }
+
+    /// Relit un inventaire codé, quel que soit son nombre de cases.
+    pub fn relire(d: &[u8]) -> Option<Inventaire> {
+        Inventaire::decoder(d, Inventaire::cases_codees(d)?)
+    }
 }
+
+/// Premier octet du codage des inventaires (avec les numéros de documents). L'ancien codage commence par le
+/// numéro d'un objet, dont l'octet bas n'est jamais celui-ci.
+pub const VERSION_CASES: u8 = 0xD2;
 
 // --- Recettes -----------------------------------------------------------------------------------------------------
 
@@ -210,7 +254,7 @@ const OUTILS_1: [Recette; 4] = outils!(1);
 const OUTILS_2: [Recette; 4] = outils!(2);
 const OUTILS_3: [Recette; 4] = outils!(3);
 
-const AUTRES: [Recette; 13] = [
+const AUTRES: [Recette; 19] = [
     r(PL, 4, &[(TRONC as Objet, 1)], Poste::Aucun),
     r(BATON, 4, &[(PL, 2)], Poste::Aucun),
     r(ETABLI as Objet, 1, &[(PL, 4)], Poste::Aucun),
@@ -224,6 +268,13 @@ const AUTRES: [Recette; 13] = [
     r(VIANDE_GRILLEE, 1, &[(VIANDE_CRUE, 1)], Poste::Fourneau),
     r(PIERRE as Objet, 1, &[(PV, 1)], Poste::Fourneau),
     r(SABLE as Objet, 1, &[(GRAVIER as Objet, 1)], Poste::Fourneau),
+    // Le bureau (phase H).
+    r(CARNET, 2, &[(FEUILLAGE as Objet, 3), (PL, 1)], Poste::Aucun),
+    r(FICELLE, 3, &[(FEUILLAGE as Objet, 2)], Poste::Aucun),
+    r(INDEX as Objet, 1, &[(PL, 4), (ECLAT_CRISTAL, 1)], Poste::Etabli),
+    r(INCINERATEUR as Objet, 1, &[(PV, 6), (LINGOT_FER, 2)], Poste::Etabli),
+    r(QUAI as Objet, 1, &[(LINGOT_FER, 4), (ECLAT_SOMBRE, 2)], Poste::Etabli),
+    r(ECRAN as Objet, 1, &[(LINGOT_FER, 4), (ECLAT_CRISTAL, 1), (ECLAT_SOMBRE, 2)], Poste::Etabli),
 ];
 
 /// Toutes les recettes, dans l'ordre où on les montre.
@@ -292,15 +343,33 @@ mod tests {
         let mut petit = Inventaire::new(2);
         assert_eq!(petit.ajouter(PIERRE as Objet, 200), 72);
         // Codage.
-        s.cases[5] = Some(Pile { objet: outil(LAME, 2), nombre: 1, usure: 17 });
+        s.cases[5] = Some(Pile { objet: outil(LAME, 2), nombre: 1, usure: 17, doc: 0 });
+        s.cases[6] = Some(Pile::document(TOILE, 77));
         let d = s.coder();
         assert_eq!(Inventaire::decoder(&d, SAC), Some(s.clone()));
         assert_eq!(Inventaire::decoder(&d[1..], SAC), None);
+        assert_eq!(Inventaire::relire(&d), Some(s.clone()));
         let mut abime = d.clone();
-        abime[0] = 0xFF;
         abime[1] = 0xFF;
+        abime[2] = 0xFF;
         let relu = Inventaire::decoder(&abime, SAC).unwrap();
         assert!(relu.cases[0].is_none());
+        // L'ancien codage (5 octets par case, sans documents) se relit.
+        let mut ancien = Vec::new();
+        for c in &s.cases {
+            let p = c.filter(|p| p.doc == 0).unwrap_or(Pile { objet: 0, nombre: 0, usure: 0, doc: 0 });
+            ancien.extend_from_slice(&p.objet.to_le_bytes());
+            ancien.push(p.nombre);
+            ancien.extend_from_slice(&p.usure.to_le_bytes());
+        }
+        let mut sans_doc = s.clone();
+        sans_doc.cases[6] = None;
+        assert_eq!(Inventaire::relire(&ancien), Some(sans_doc));
+        // Un document ne s'empile pas, et ne compte pas dans les ingrédients.
+        s.ajouter(CARNET, 2);
+        assert!(s.ajouter_pile(Pile::document(CARNET, 5)).is_none());
+        assert_eq!(s.compter(CARNET), 2);
+        assert_eq!(s.documents().collect::<Vec<_>>(), [5, 77]);
     }
 
     #[test]

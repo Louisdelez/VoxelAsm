@@ -107,6 +107,12 @@ pub struct Processus {
     fin: Signal,
     ligne: Verrou<String>,
     pub pages: AtomicU64,
+    /// Image du programme (appel `ecran`) : mémoire, largeur, hauteur ; et le numéro de la dernière montrée.
+    ecran: Verrou<Option<(Arc<Partage>, u32, u32)>>,
+    images: AtomicU64,
+    /// Entrées données par le monde (écran pris en main).
+    entrees: Verrou<VecDeque<Entree>>,
+    signal_entrees: Signal,
 }
 
 impl Processus {
@@ -178,7 +184,7 @@ fn processus_courant() -> Arc<Processus> {
 // --- Lancement --------------------------------------------------------------------------------------------------
 
 /// Volume et chemin : `NOM:/chemin` (volume nommé) ou `/chemin` (volume de démarrage).
-fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
+pub fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
     if let Some((nom, reste)) = chemin.split_once(':')
         && !nom.contains('/')
     {
@@ -188,7 +194,7 @@ fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
     Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, String::from(chemin)))
 }
 
-fn erreur_fat(e: fat::Erreur) -> i64 {
+pub fn erreur_fat(e: fat::Erreur) -> i64 {
     -match e {
         fat::Erreur::Introuvable => EINTROUVABLE,
         fat::Erreur::Existe => EEXISTE,
@@ -291,6 +297,10 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         fin: Signal::new(),
         ligne: Verrou::new(String::new()),
         pages: AtomicU64::new(0),
+        ecran: Verrou::new(None),
+        images: AtomicU64::new(0),
+        entrees: Verrou::new(VecDeque::new()),
+        signal_entrees: Signal::new(),
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
@@ -310,6 +320,64 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
 /// Lancé par le noyau (parent 0).
 pub fn lancer_programme(chemin: &str, arguments: &str, droits: u32) -> Result<u64, i64> {
     lancer(chemin, arguments, droits, 0, Vec::new()).map(|p| p as u64)
+}
+
+/// État d'un processus lancé par le noyau (ou par le monde) : `None` s'il est inconnu, `Some(None)` en marche,
+/// `Some(Some(code))` fini (il est alors oublié).
+pub fn etat(pid: u64) -> Option<Option<i64>> {
+    let p = chercher(pid)?;
+    if !p.fini.load(Ordering::Acquire) {
+        return Some(None);
+    }
+    PROCESSUS.prendre().remove(&pid);
+    Some(Some(p.code.load(Ordering::Acquire)))
+}
+
+/// Arrête un processus (signal « tuer »).
+pub fn arreter(pid: u64) -> bool {
+    match chercher(pid).filter(|c| !c.fini.load(Ordering::Acquire)) {
+        Some(c) => {
+            envoyer_signal(&c, SIGNAL_TUER);
+            true
+        }
+        None => false,
+    }
+}
+
+/// L'image d'un programme : (largeur, hauteur, numéro de la dernière montrée). Les pixels sont copiés dans
+/// `sortie` (au moins largeur × hauteur) seulement si ce numéro n'est pas `deja`.
+pub fn image(pid: u64, deja: u64, sortie: &mut [u32]) -> Option<(u32, u32, u64)> {
+    let p = chercher(pid)?;
+    let e = p.ecran.prendre();
+    let (m, l, h) = e.as_ref()?;
+    let numero = p.images.load(Ordering::Acquire);
+    let n = (*l as usize) * (*h as usize);
+    if numero != deja && sortie.len() >= n {
+        let par_page = (PAGE / 4) as usize;
+        for (i, &c) in m.cadres.iter().enumerate() {
+            let debut = i * par_page;
+            if debut >= n {
+                break;
+            }
+            let k = par_page.min(n - debut);
+            let source = memoire::ptr::<u32>(c);
+            unsafe { core::ptr::copy_nonoverlapping(source, sortie[debut..].as_mut_ptr(), k) };
+        }
+    }
+    Some((*l, *h, numero))
+}
+
+/// Donne une entrée (clavier, souris) à un programme.
+pub fn donner_entree(pid: u64, x: Entree) -> bool {
+    let Some(p) = chercher(pid).filter(|c| !c.fini.load(Ordering::Acquire)) else { return false };
+    let mut f = p.entrees.prendre();
+    if f.len() >= 256 {
+        f.pop_front();
+    }
+    f.push_back(x);
+    drop(f);
+    p.signal_entrees.signaler();
+    true
 }
 
 /// Attend la fin d'un processus lancé par le noyau ; rend son code.
@@ -723,10 +791,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             Ok(0)
         }
         TEMPS => Ok(horloge::ns() as i64),
-        DATE => {
-            let d = rtc::maintenant().ok_or(-EINCONNU)?;
-            Ok(secondes_unix(d.annee, d.mois, d.jour) + i64::from(d.heure * 3600 + d.minute * 60 + d.seconde))
-        }
+        DATE => date_unix().ok_or(-EINCONNU),
         PROJETER => {
             let v = e.reserver(a[0], None).ok_or(-EMEMOIRE)?;
             p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -889,6 +954,34 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             }
             _ => Err(-EOBJET),
         },
+        ECRAN => {
+            let (l, h) = (a[0], a[1]);
+            if l == 0 || h == 0 || l > ECRAN_LARGEUR_MAX || h > ECRAN_HAUTEUR_MAX {
+                return Err(-EINVALIDE);
+            }
+            let pages = (l * h * 4).div_ceil(PAGE);
+            let m = Partage::new(pages).ok_or(-EMEMOIRE)?;
+            let v = e.reserver(pages, Some(m.clone())).ok_or(-EMEMOIRE)?;
+            p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+            *p.ecran.prendre() = Some((m, l as u32, h as u32));
+            Ok(v as i64)
+        }
+        MONTRER => {
+            p.images.fetch_add(1, Ordering::AcqRel);
+            Ok(0)
+        }
+        ENTREE => {
+            let pret = || !p.entrees.prendre().is_empty();
+            if !attendre_sur(&p, &p.signal_entrees, a[1], pret)? {
+                return Err(-EVIDE);
+            }
+            let Some(x) = p.entrees.prendre().pop_front() else { return Err(-EVIDE) };
+            let o = unsafe { core::slice::from_raw_parts((&raw const x).cast::<u8>(), core::mem::size_of::<Entree>()) };
+            if !e.ecrire(a[0], o) {
+                return Err(-EINVALIDE);
+            }
+            Ok(1)
+        }
         _ => Err(-EINCONNU),
     }
 }
@@ -918,6 +1011,12 @@ fn recevoir(p: &Processus, e: &Espace, b: &Bout, adresse: u64, n: usize, delai_m
         return Err(-EINVALIDE);
     }
     Ok(m.len() as i64)
+}
+
+/// Date de l'horloge de la machine, en secondes depuis le 1er janvier 1970.
+pub fn date_unix() -> Option<i64> {
+    let d = rtc::maintenant()?;
+    Some(secondes_unix(d.annee, d.mois, d.jour) + i64::from(d.heure * 3600 + d.minute * 60 + d.seconde))
 }
 
 /// Jours depuis le 1er janvier 1970 (calendrier grégorien), en secondes.

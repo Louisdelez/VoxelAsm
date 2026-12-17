@@ -13,6 +13,9 @@
 #   - magasin du monde (partition 2 de la clé de démarrage) : coupures de courant (QEMU tué net) pendant des
 #     écritures sans fin (test-coupure), puis vérification au démarrage suivant que rien de validé n'est perdu et
 #     que tout est cohérent ; partie reprise après une coupure (même graine, bloc posé toujours là).
+#   - le bureau (option test-bureau) : carnet écrit, coffres nommés et reliés, index, incinérateur, fichiers d'une
+#     clé USB entrés dans le monde et carnet copié sur la clé (relu par macOS), programme sur un écran du monde
+#     (clavier et souris donnés au programme) ; tout est repris au démarrage suivant, le programme relancé.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -137,17 +140,24 @@ essai() {
     esac
 }
 
-mkdir -p "$OUT/contenu/nvme/DOCS" "$OUT/contenu/cle"
+mkdir -p "$OUT/contenu/nvme/DOCS" "$OUT/contenu/cle" "$OUT/contenu/bureau/Photos"
 printf 'Bonjour depuis un disque NVMe\n' > "$OUT/contenu/nvme/LISEZMOI.TXT"
 printf 'un fichier au nom long\n' > "$OUT/contenu/nvme/DOCS/Un nom de fichier long.txt"
 printf 'Bonjour depuis une cle USB\n' > "$OUT/contenu/cle/CLE.TXT"
 volume nvme DONNEES GPTSPUD 100m "$OUT/contenu/nvme"
 volume cle CLEUSB MBRSPUD 40m "$OUT/contenu/cle"
 cp "$OUT/cle.img" "$OUT/cle2.img"
+# La clé du bureau : un texte (carnet), une image (toile), un fichier quelconque (boîte scellée), un dossier.
+printf 'Liste des courses\npain, pommes, fromage\n' > "$OUT/contenu/bureau/COURSES.TXT"
+/usr/bin/python3 -I -c 'import sys; open(sys.argv[1], "wb").write(b"P6\n64 48\n255\n" + bytes(v for y in range(48) for x in range(64) for v in (x * 4 % 256, y * 5 % 256, 128)))' "$OUT/contenu/bureau/PHOTO.PPM"
+/usr/bin/python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes(i % 251 for i in range(1500000)))' "$OUT/contenu/bureau/ARCHIVE.BIN"
+printf 'dans un dossier\n' > "$OUT/contenu/bureau/Photos/LEGENDE.TXT"
+volume cleb CLEUSB MBRSPUD 40m "$OUT/contenu/bureau"
 rm -rf "$OUT/contenu"
 image normal
 for o in fichiers extinction redemarrage panne panique ecriture pile coupure; do image "$o" "test-$o"; done
 image partie sans-programmes
+image bureau "test-bureau sans-programmes"
 
 NVME="-drive file=$OUT/nvme.img,if=none,id=nv,format=raw,snapshot=on -device nvme,serial=voxel,drive=nv"
 USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2
@@ -271,6 +281,25 @@ g1=$(LC_ALL=C grep -aoE "Monde : graine 0x[0-9a-f]+" "$OUT/partie1.log" | head -
 g2=$(LC_ALL=C grep -aoE "Monde : graine 0x[0-9a-f]+" "$OUT/partie2.log" | head -1)
 [ -n "$g1" ] && [ "$g1" = "$g2" ] && echo "meme graine : $g1" >> "$OUT/partie2.log"
 
+# 7. Le bureau : carnet écrit, coffres nommés et reliés, index, incinérateur, fichiers de la clé entrés dans le
+# monde et carnet copié sur la clé, programme sur un écran du monde ; puis tout est repris au démarrage suivant.
+CLEB="-device qemu-xhci,id=xhci -drive if=none,id=cleb,file=$OUT/cleb.img,format=raw -device usb-storage,bus=xhci.0,drive=cleb,port=3"
+PERSISTANT=1 lancer bureau1 bureau q35 256 $CLEB
+attendre "$OUT/bureau1.log" "Monde : essai du bureau fini"
+sleep 2
+capture bureau1
+kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
+PERSISTANT=1 lancer bureau2 bureau q35 256 $CLEB
+attendre "$OUT/bureau2.log" "Monde : ecran : image [0-9]+x[0-9]+ recue"
+arreter
+# La copie relue sur la clé (sans la monter), puis fsck_msdos sur sa partition.
+if /usr/bin/python3 -I tools/fat-lire.py "$OUT/cleb.img" "/essai du bureau.txt" | grep -q "Bonjour du monde"; then
+    echo "carnet copie sur la cle" >> "$OUT/bureau2.log"
+fi
+/usr/bin/python3 -I -c 'import struct, sys; d = open(sys.argv[1], "rb").read(); a, n = struct.unpack("<II", d[454:462]); open(sys.argv[2], "wb").write(d[a * 512:(a + n) * 512])' "$OUT/cleb.img" "$OUT/cleb-partition.img"
+if fsck_msdos -n "$OUT/cleb-partition.img" > "$OUT/fsck-cleb.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-cleb.log"; fi
+rm -f "$OUT/cleb-partition.img"
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -381,13 +410,30 @@ for n in 1 2 3 4 5 6; do
     verifier coupures "coupure $n : .* durable" "coupure $n : aucune transaction validée perdue"
 done
 verifier partie1 "Monde : nouvelle partie" "partie : nouvelle partie au premier démarrage"
-verifier partie2 "Monde : partie reprise \\(graine 0x[0-9a-f]+, 1 colonnes et [1-9] blocs changes, joueur, [0-9]+ coffres\\), instantane" "partie : reprise après la coupure (bloc posé, joueur)"
+verifier partie2 "Monde : partie reprise \\(graine 0x[0-9a-f]+, 1 colonnes et [1-9] blocs changes, joueur, [0-9]+ coffres, 0 documents, 0 ecrans\\), instantane" "partie : reprise après la coupure (bloc posé, joueur)"
 verifier partie2 "meme graine" "partie : même monde (même graine)"
 verifier partie1 "Monde : mode survie, vie 20, satiete 20" "survie : nouvelle partie en survie (vie et satiété pleines)"
 verifier partie1 "Monde : bloc .* -> Air" "survie : bloc creusé à la main (bouton gardé)"
 verifier partie1 "Monde : \\+[0-9]+ " "survie : ce qui est creusé va dans le sac"
 verifier partie1 "Monde : [0-9]+ trotteurs, [0-9]+ rodeurs, mode" "survie : créatures suivies"
 verifier partie2 "Monde : mode creation, vie" "survie : mode de jeu repris après la coupure"
+verifier bureau1 "Monde : carnet ecrit \\(essai du bureau, document [0-9]+, 42 octets\\)" "bureau : carnet écrit, devenu un document"
+verifier bureau1 "Monde : coffre relie, chemin /projets/notes" "bureau : coffres nommés et reliés (dossiers)"
+verifier bureau1 "Monde : index : 1 resultat\\(s\\) pour bonjour, /projets/notes" "bureau : l'index retrouve le carnet par son texte"
+verifier bureau1 "Monde : incinerateur : document [0-9]+ repris" "bureau : incinérateur, document gardé puis repris"
+verifier bureau1 "Monde : quai ouvert \\(CLEUSB\\)" "bureau : quai d'échange, clé USB trouvée"
+verifier bureau1 "Monde : importe courses.txt \\(carnet, 40 octets" "bureau : texte de la clé entré comme carnet"
+verifier bureau1 "Monde : importe photo.ppm \\(toile, 9229 octets" "bureau : image de la clé entrée comme toile"
+verifier bureau1 "Monde : importe archive.bin \\(boite scellee, 1500000 octets" "bureau : gros fichier entré en morceaux (boîte scellée)"
+verifier bureau1 "Monde : exporte vers cleusb:/essai du bureau.txt" "bureau : carnet copié sur la clé"
+verifier bureau2 "carnet copie sur la cle" "bureau : copie relue sur la clé"
+verifier fsck-cleb "fsck sans erreur" "bureau : fsck_msdos sur la clé après la copie"
+verifier bureau1 "\\[ardoise\\] prete, image 320x200" "écran : programme lancé, son image dans le monde"
+verifier bureau1 "\\[ardoise\\] texte : hola" "écran : clavier donné au programme"
+verifier bureau1 "\\[ardoise\\] premier trait en 60 100" "écran : souris donnée au programme"
+verifier bureau2 "Monde : partie reprise .* 5 documents, 1 ecrans\\)" "bureau : documents et écran repris au démarrage"
+verifier bureau2 "Monde : bureau, 5 documents, 2 coffres nommes, 1 ecrans" "bureau : coffres nommés repris"
+verifier bureau2 "Monde : ecran [-0-9]+,[0-9]+,[-0-9]+ : ardoise lance" "écran : programme relancé au démarrage"
 verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
 verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"
@@ -397,7 +443,7 @@ verifier panique "essai de l" "test-panique : message de la panique"
 verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
 verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
 verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
-for c in demarrage demarrage-pc demarrage-6g partie2 panne panique ecriture pile; do
+for c in demarrage demarrage-pc demarrage-6g partie2 bureau1 panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

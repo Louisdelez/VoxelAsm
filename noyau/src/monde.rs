@@ -9,7 +9,8 @@ use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use demarrage::{FormatPixel, InfosDemarrage};
-use services::{Ecran, EtatMagasin, Evenement, MONDE_TAILLE, MONDE_VIRTUEL, Services};
+use alloc::string::String;
+use services::{Ecran, Entree, EtatMagasin, Evenement, ImageProgramme, MONDE_TAILLE, MONDE_VIRTUEL, Services};
 
 use crate::fat::Volume;
 use crate::memoire::{self, PAGE};
@@ -133,6 +134,18 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         magasin_cles: s_magasin_cles,
         magasin_instantane: s_magasin_instantane,
         magasin_etat: s_magasin_etat,
+        options: infos.options.as_ptr(),
+        options_taille: (infos.options_taille as usize).min(infos.options.len()),
+        date: s_date,
+        volumes: s_volumes,
+        dossier: s_dossier,
+        fichier_lire: s_fichier_lire,
+        fichier_ecrire: s_fichier_ecrire,
+        programme_lancer: s_programme_lancer,
+        programme_arreter: s_programme_arreter,
+        programme_etat: s_programme_etat,
+        programme_image: s_programme_image,
+        programme_entree: s_programme_entree,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -312,4 +325,97 @@ extern "sysv64" fn s_aleatoire() -> u64 {
     }
     let t = unsafe { core::arch::x86_64::_rdtsc() };
     (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ horloge::ns().rotate_left(17)
+}
+
+// --- Date, fichiers, programmes ---------------------------------------------------------------------------------
+
+extern "sysv64" fn s_date() -> i64 {
+    crate::processus::date_unix().unwrap_or(-1)
+}
+
+extern "sysv64" fn s_volumes(tampon: *mut u8, capacite: usize) -> i64 {
+    let demarrage = crate::stockage::demarrage();
+    let mut s = String::new();
+    for (v, disque) in crate::stockage::volumes() {
+        let d = demarrage.as_ref().is_some_and(|x| Arc::ptr_eq(x, &v));
+        s.push_str(&alloc::format!("{}\t{}\t{}\n", v.nom, disque, u8::from(d)));
+    }
+    rendre(s.as_bytes(), tampon, capacite)
+}
+
+extern "sysv64" fn s_dossier(chemin: *const u8, n: usize, tampon: *mut u8, capacite: usize) -> i64 {
+    let (volume, chemin) = match crate::processus::resoudre(texte(chemin, n)) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    let liste = match volume.lister(&chemin) {
+        Ok(l) => l,
+        Err(e) => return crate::processus::erreur_fat(e),
+    };
+    let mut s = String::new();
+    for x in liste.iter().filter(|x| !x.cache()) {
+        s.push_str(&alloc::format!("{}{}\t{}\n", x.nom, if x.dossier { "/" } else { "" }, x.taille));
+    }
+    rendre(s.as_bytes(), tampon, capacite)
+}
+
+extern "sysv64" fn s_fichier_lire(chemin: *const u8, n: usize, tampon: *mut u8, capacite: usize) -> i64 {
+    let (volume, chemin) = match crate::processus::resoudre(texte(chemin, n)) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match volume.lire(&chemin) {
+        Ok(d) => rendre(&d, tampon, capacite),
+        Err(e) => crate::processus::erreur_fat(e),
+    }
+}
+
+extern "sysv64" fn s_fichier_ecrire(chemin: *const u8, n: usize, donnees: *const u8, taille: usize) -> i64 {
+    let (volume, chemin) = match crate::processus::resoudre(texte(chemin, n)) {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
+    match volume.ecrire(&chemin, octets(donnees, taille)) {
+        Ok(()) => 0,
+        Err(e) => crate::processus::erreur_fat(e),
+    }
+}
+
+extern "sysv64" fn s_programme_lancer(chemin: *const u8, n: usize, args: *const u8, na: usize, droits: u32) -> i64 {
+    match crate::processus::lancer_programme(texte(chemin, n), texte(args, na), droits & appels::DROITS_TOUS) {
+        Ok(pid) => pid as i64,
+        Err(e) => e,
+    }
+}
+
+extern "sysv64" fn s_programme_arreter(pid: u64) -> bool {
+    crate::processus::arreter(pid)
+}
+
+extern "sysv64" fn s_programme_etat(pid: u64, code: *mut i64) -> u32 {
+    match crate::processus::etat(pid) {
+        None => services::PROGRAMME_INCONNU,
+        Some(None) => services::PROGRAMME_EN_MARCHE,
+        Some(Some(c)) => {
+            if !code.is_null() {
+                unsafe { *code = c };
+            }
+            services::PROGRAMME_FINI
+        }
+    }
+}
+
+extern "sysv64" fn s_programme_image(pid: u64, deja: u64, pixels: *mut u32, capacite: usize, sortie: *mut ImageProgramme) -> bool {
+    let tampon: &mut [u32] = if pixels.is_null() || capacite == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(pixels, capacite) } };
+    match crate::processus::image(pid, deja, tampon) {
+        Some((largeur, hauteur, numero)) => {
+            unsafe { *sortie = ImageProgramme { largeur, hauteur, numero } };
+            true
+        }
+        None => false,
+    }
+}
+
+extern "sysv64" fn s_programme_entree(pid: u64, x: *const Entree) -> bool {
+    crate::processus::donner_entree(pid, unsafe { *x })
 }

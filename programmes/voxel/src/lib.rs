@@ -1,6 +1,6 @@
 //! La bibliothèque des programmes écrits en Rust pour le système : démarrage, appels système, allocation de
 //! mémoire (`alloc` : `Vec`, `String`, `Box`…), sortie (`println!`), fils et verrous, canaux, mémoire partagée,
-//! signaux, fichiers, lancement d'autres programmes.
+//! signaux, fichiers, lancement d'autres programmes, écran dans le monde (image, clavier et souris).
 //!
 //! Un programme :
 //! ```ignore
@@ -20,6 +20,7 @@ extern crate alloc;
 
 pub mod appel;
 pub mod canal;
+pub mod ecran;
 pub mod fichier;
 pub mod fil;
 mod memoire;

@@ -16,8 +16,10 @@ use monde::rendu::Textures;
 use monde::survie::{self, Mode};
 use monde::textures::FOND_TORCHE;
 
+use crate::bureau;
 use crate::equipe;
 use crate::jeu::{Ecran, Etat};
+use monde::documents::{self, Genre};
 use crate::journal;
 use crate::systeme::s;
 
@@ -32,6 +34,18 @@ const OMBRE: u32 = 0x202020;
 enum Ligne {
     Recette(&'static Recette),
     Objet(Objet),
+    /// Index : un document trouvé.
+    Trouve(usize),
+    /// Incinérateur : y déposer ce qu'on tient ; un document gardé.
+    Bruler,
+    Jete(usize),
+    /// Quai : y déposer un document (copie sur la clé) ; remonter ; un fichier ou un dossier de la clé.
+    Deposer,
+    Remonter,
+    Fichier(usize),
+    /// Écran : un programme à lancer ; arrêter celui qui tourne.
+    Programme(usize),
+    Arreter,
 }
 
 /// Ce qu'il y a sous le curseur.
@@ -40,6 +54,8 @@ enum Lieu {
     Sac(usize),
     Coffre(usize),
     Ligne(usize),
+    /// Le nom du coffre (clic : le changer).
+    Titre,
 }
 
 /// Place des éléments des écrans de sac et de coffre.
@@ -63,7 +79,7 @@ fn dispo(e: &Etat, l: usize, h: usize) -> Dispo {
     let t = (h / 360).max(1);
     let (pas, case) = (20 * t, 18 * t);
     let gauche = 9 * pas;
-    let droite = if matches!(e.ecran, Ecran::Sac) { 200 * t } else { 0 };
+    let droite = if matches!(e.ecran, Ecran::Coffre(_)) { 0 } else { 200 * t };
     let total = gauche + if droite > 0 { 12 * t + droite } else { 0 };
     let x0 = ((l - total) / 2).max(2 * t);
     let n_coffre = match e.ecran {
@@ -95,12 +111,24 @@ fn dispo(e: &Etat, l: usize, h: usize) -> Dispo {
 }
 
 fn lignes(e: &Etat) -> Vec<Ligne> {
-    if e.mode == Mode::Creation {
-        let blocs = (1..blocs::NOMBRE as Objet).filter(|&o| objets::bloc_pose(o).is_some());
-        let autres = (objets::BATON..=objets::PORTE).chain(objets::OUTILS..objets::OUTILS + 16);
-        blocs.chain(autres).map(Ligne::Objet).collect()
-    } else {
-        inventaire::recettes().map(Ligne::Recette).collect()
+    match e.ecran {
+        Ecran::Index => (0..e.b.trouves.len()).map(Ligne::Trouve).collect(),
+        Ecran::Incinerateur => core::iter::once(Ligne::Bruler).chain((0..e.b.corbeille.len()).map(Ligne::Jete)).collect(),
+        Ecran::Quai if e.b.quai.volume.is_none() => Vec::new(),
+        Ecran::Quai => {
+            let haut = (e.b.quai.dossier != "/").then_some(Ligne::Remonter);
+            [Ligne::Deposer].into_iter().chain(haut).chain((0..e.b.quai.entrees.len()).map(Ligne::Fichier)).collect()
+        }
+        Ecran::Programmes(p) => {
+            let marche = e.b.machines.get(&p).is_some_and(|m| m.pid.is_some()).then_some(Ligne::Arreter);
+            marche.into_iter().chain((0..e.b.programmes.len()).map(Ligne::Programme)).collect()
+        }
+        _ if e.mode == Mode::Creation => {
+            let blocs = (1..blocs::NOMBRE as Objet).filter(|&o| objets::bloc_pose(o).is_some());
+            let autres = (objets::BATON..=objets::PORTE).chain([objets::CARNET, objets::FICELLE]).chain(objets::OUTILS..objets::OUTILS + 16);
+            blocs.chain(autres).map(Ligne::Objet).collect()
+        }
+        _ => inventaire::recettes().map(Ligne::Recette).collect(),
     }
 }
 
@@ -122,6 +150,9 @@ fn lieu(e: &Etat, d: &Dispo, x: i32, y: i32) -> Option<Lieu> {
         }
     }
     if let Some((cy0, n)) = d.coffre {
+        if x >= d.x0 && x < d.x0 + 9 * d.pas && y >= cy0 - 10 * d.t && y < cy0 - d.t {
+            return Some(Lieu::Titre);
+        }
         for i in 0..n {
             if dans(d.x0 + (i % 9) as i32 * d.pas, cy0 + (i / 9) as i32 * d.pas) {
                 return Some(Lieu::Coffre(i));
@@ -151,7 +182,7 @@ fn case_de(e: &mut Etat, lieu: Lieu) -> Option<&mut Option<Pile>> {
             Ecran::Coffre(p) => e.coffres.get_mut(&p)?.cases.get_mut(i),
             _ => None,
         },
-        Lieu::Ligne(_) => None,
+        Lieu::Ligne(_) | Lieu::Titre => None,
     }
 }
 
@@ -161,13 +192,49 @@ pub fn clic(e: &mut Etat, l: usize, h: usize, droit: bool) {
     if let Ecran::Coffre(p) = e.ecran {
         e.coffre_change(p);
     }
+    if lieu == Lieu::Titre {
+        if let Ecran::Coffre(p) = e.ecran
+            && e.carte.bloc(p.0, p.1, p.2) == blocs::COFFRE
+        {
+            e.b.saisie = e.b.etiquettes.get(&p).map(|x| x.nom.clone()).unwrap_or_default();
+            e.b.edition = true;
+        }
+        return;
+    }
     if let Lieu::Ligne(k) = lieu {
         let Some(ligne) = lignes(e).get(k).copied() else { return };
         match ligne {
+            Ligne::Trouve(k) => bureau::montrer_trouve(e, k),
+            Ligne::Bruler => match e.main.take() {
+                Some(p) => bureau::jeter(e, p),
+                None => e.dire(String::from("Prenez d'abord ce que vous voulez y mettre")),
+            },
+            Ligne::Jete(k) => bureau::reprendre_jete(e, k),
+            Ligne::Deposer => match e.main {
+                Some(p) if p.doc != 0 => {
+                    bureau::deposer_quai(e, p);
+                }
+                _ => e.dire(String::from("Prenez d'abord un document")),
+            },
+            Ligne::Remonter => bureau::choisir_quai(e, 0),
+            Ligne::Fichier(k) => bureau::choisir_quai(e, k + 1),
+            Ligne::Programme(k) => {
+                if let (Ecran::Programmes(p), Some(nom)) = (e.ecran, e.b.programmes.get(k).cloned()) {
+                    bureau::lancer(e, p, &nom);
+                }
+            }
+            Ligne::Arreter => {
+                if let Ecran::Programmes(p) = e.ecran
+                    && let Some(pid) = e.b.machines.get(&p).and_then(|m| m.pid)
+                {
+                    (s().programme_arreter)(pid);
+                    journal!("Monde : programme arrete (processus {})\n", pid);
+                }
+            }
             Ligne::Objet(o) => {
                 // Création : une pile entière dans la main (ou une de plus).
                 match &mut e.main {
-                    Some(m) if m.objet == o => m.nombre = (m.nombre + 1).min(objets::pile_max(o)),
+                    Some(m) if m.objet == o && m.doc == 0 => m.nombre = (m.nombre + 1).min(objets::pile_max(o)),
                     _ => e.main = Some(Pile::new(o, if droit { 1 } else { objets::pile_max(o) })),
                 }
             }
@@ -213,7 +280,7 @@ pub fn clic(e: &mut Etat, l: usize, h: usize, droit: bool) {
                 *case = main.take();
             }
         }
-        (Some(m), Some(c)) if m.objet == c.objet && m.usure == 0 && c.usure == 0 => {
+        (Some(m), Some(c)) if m.objet == c.objet && m.usure == 0 && c.usure == 0 && m.doc == 0 && c.doc == 0 => {
             let max = objets::pile_max(c.objet);
             let k = if droit { 1.min(max - c.nombre) } else { m.nombre.min(max - c.nombre) };
             c.nombre += k;
@@ -346,8 +413,8 @@ pub fn dessiner(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f
     if let Some(p) = e.sac.cases[e.choix]
         && jeu
     {
-        let nom = objets::nom(p.objet);
-        centre(im, y0 - 10 * t, nom, t, BLANC);
+        let nom = if p.doc != 0 { bureau::nom_doc(e, &p) } else { String::from(objets::nom(p.objet)) };
+        centre(im, y0 - 10 * t, &nom, t, BLANC);
     }
     // Jauges.
     if e.mode != Mode::Creation {
@@ -381,9 +448,12 @@ pub fn dessiner(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f
             centre(im, cy - 40 * t, "À terre", 3 * t, 0xF07070);
             centre(im, cy - 10 * t, cause.texte(), t, BLANC);
             centre(im, cy + 6 * t, "Vos affaires vous attendent dans une sacoche, là où vous êtes tombé", t, GRIS);
+            centre(im, cy + 16 * t, "Vos documents, eux, sont restés dans votre sac", t, GRIS);
             centre(im, cy + 30 * t, "Espace : revenir", t, BLANC);
         }
-        Ecran::Sac | Ecran::Coffre(_) => sac(e, im),
+        Ecran::Carnet(i) => bureau::dessiner_carnet(e, i, im),
+        Ecran::Machine(p) => bureau::dessiner_machine(e, p, im),
+        Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_) => sac(e, im),
     }
 }
 
@@ -437,6 +507,7 @@ fn pause(e: &Etat, im: &mut Image, t: i32) {
         "Clic gauche ou X : casser (garder appuyé), frapper",
         "Clic droit ou E : poser, manger, ouvrir, se coucher",
         "Tab : sac et recettes (établi et fourneau à côté)",
+        "Clic droit sur un carnet en main : l'écrire ; ficelle sur un coffre : le ranger",
         &mode,
         "V : voler (création)   T : une heure de plus",
         "+ et - : distance   F5 F6 : résolution   F3 : infos",
@@ -461,7 +532,14 @@ fn sac(e: &Etat, im: &mut Image) {
     // Coffre.
     if let (Some((y0, n)), Ecran::Coffre(p)) = (d.coffre, e.ecran) {
         let b = e.carte.bloc(p.0, p.1, p.2);
-        im.texte(d.x0, y0 - 9 * t, blocs::NOMS[b as usize], t, BLANC, Some(OMBRE));
+        let titre = if e.b.edition {
+            format!("Nom : {}_", e.b.saisie)
+        } else if b == blocs::COFFRE {
+            format!("{}   (clic : le nommer)", bureau::chemin(e, p))
+        } else {
+            String::from(blocs::NOMS[b as usize])
+        };
+        im.texte(d.x0, y0 - 9 * t, &titre, t, if e.b.edition { 0xFFF0B0 } else { BLANC }, Some(OMBRE));
         let inv = e.coffres.get(&p);
         for i in 0..n {
             let pile = inv.and_then(|c| c.cases.get(i).copied().flatten());
@@ -484,7 +562,19 @@ fn sac(e: &Etat, im: &mut Image) {
     if ll > 0 {
         im.rectangle(lx, ly, ll, lh, FOND);
         im.cadre(lx, ly, ll, lh, t, BORD);
-        let titre = if e.mode == Mode::Creation {
+        let titre = match e.ecran {
+            Ecran::Index => format!("Index : {}_", e.b.saisie),
+            Ecran::Incinerateur => String::from("Incinérateur (documents gardés 30 jours)"),
+            Ecran::Quai => match &e.b.quai.volume {
+                Some(v) => format!("Quai : {}{}{}", v, e.b.quai.dossier, if e.b.quai.attente { "  ..." } else { "" }),
+                None => String::from("Quai : branchez une clé"),
+            },
+            Ecran::Programmes(_) => String::from("Écran : programmes"),
+            _ => String::new(),
+        };
+        let titre = if !titre.is_empty() {
+            titre
+        } else if e.mode == Mode::Creation {
             String::from("Catalogue (création)")
         } else {
             let mut t = String::from("Recettes");
@@ -504,15 +594,31 @@ fn sac(e: &Etat, im: &mut Image) {
             if survol {
                 im.rectangle(lx + t, y - t, ll - 2 * t, d.ligne, 0x2A3648);
             }
-            let (o, nombre, couleur) = match *ligne {
-                Ligne::Objet(o) => (o, 1, BLANC),
-                Ligne::Recette(r) => (r.resultat, r.nombre, if r.possible(&e.sac, e.postes) { BLANC } else { GRIS }),
-            };
+            let (o, nom, couleur) = ligne_texte(e, *ligne);
             objet(im, tex, lx + 4 * t, y, 10 * t, o);
-            let nom = if nombre > 1 { format!("{} x{}", objets::nom(o), nombre) } else { String::from(objets::nom(o)) };
+            // Coupé à la largeur de la liste.
+            let place = ((ll - 21 * t) / (6 * t)).max(1) as usize;
+            let nom: String = if nom.chars().count() > place { nom.chars().take(place - 1).chain(['.']).collect() } else { nom };
             im.texte(lx + 17 * t, y + 2 * t, &nom, t, couleur, None);
             if survol {
                 bulle = match *ligne {
+                    Ligne::Trouve(k) => {
+                        let tr = &e.b.trouves[k];
+                        format!("{} : {} - clic : le montrer", bureau::nom_doc(e, &Pile::document(0, tr.doc)), tr.lieu)
+                    }
+                    Ligne::Bruler => String::from("Clic : y mettre ce que vous tenez (un document est gardé 30 jours)"),
+                    Ligne::Jete(k) => {
+                        let j = e.b.corbeille[k];
+                        format!("{} : brûlé dans {} jours - clic : le reprendre", bureau::nom_doc(e, &j.pile), documents::jours_restants(&j, bureau::date()))
+                    }
+                    Ligne::Deposer => String::from("Clic avec un document en main : une copie part sur la clé"),
+                    Ligne::Remonter => String::from("Clic : dossier parent"),
+                    Ligne::Fichier(k) => {
+                        let (n, dossier, taille) = &e.b.quai.entrees[k];
+                        if *dossier { format!("{n} : clic pour l'ouvrir") } else { format!("{n} ({}) : clic, une copie entre dans le monde", bureau::taille(*taille)) }
+                    }
+                    Ligne::Programme(k) => format!("{} : clic pour le lancer sur cet écran", e.b.programmes[k]),
+                    Ligne::Arreter => String::from("Clic : arrêter le programme de cet écran"),
                     Ligne::Objet(o) => format!("{} : clic gauche, une pile ; clic droit, un seul", objets::nom(o)),
                     Ligne::Recette(r) => {
                         let mut b = String::new();
@@ -551,7 +657,12 @@ fn sac(e: &Etat, im: &mut Image) {
         };
         if let Some(p) = p {
             let max = objets::usure_max(p.objet);
-            bulle = if max > 0 {
+            bulle = if p.doc != 0 {
+                let d = bureau::decrire(e, &p);
+                if p.objet == objets::CARNET { format!("{d} - clic droit en main : l'ouvrir") } else { d }
+            } else if p.objet == objets::CARNET {
+                String::from("Carnet vierge : clic droit en main pour écrire")
+            } else if max > 0 {
                 format!("{} - usure {} sur {}", objets::nom(p.objet), p.usure, max)
             } else {
                 format!("{} x{}", objets::nom(p.objet), p.nombre)
@@ -572,5 +683,36 @@ fn sac(e: &Etat, im: &mut Image) {
     for k in 0..6 * t {
         im.rectangle(mx, my + k, (6 * t - k).max(1), 1, OMBRE);
         im.rectangle(mx, my + k, ((6 * t - k) / 2).max(1), 1, BLANC);
+    }
+}
+
+/// Icône, texte et couleur d'une ligne de la liste.
+fn ligne_texte(e: &Etat, ligne: Ligne) -> (Objet, String, u32) {
+    let nom_x = |o: Objet, n: u8| if n > 1 { format!("{} x{}", objets::nom(o), n) } else { String::from(objets::nom(o)) };
+    match ligne {
+        Ligne::Objet(o) => (o, nom_x(o, 1), BLANC),
+        Ligne::Recette(r) => (r.resultat, nom_x(r.resultat, r.nombre), if r.possible(&e.sac, e.postes) { BLANC } else { GRIS }),
+        Ligne::Trouve(k) => {
+            let id = e.b.trouves[k].doc;
+            let o = e.b.docs.get(&id).map_or(objets::BOITE, |d| d.genre.objet());
+            (o, format!("{} - {}", bureau::nom_doc(e, &Pile::document(o, id)), e.b.trouves[k].lieu), BLANC)
+        }
+        Ligne::Bruler => (Objet::from(blocs::INCINERATEUR), String::from("Y mettre ce que vous tenez"), 0xF0B070),
+        Ligne::Jete(k) => {
+            let j = e.b.corbeille[k];
+            (j.pile.objet, format!("{} ({} j)", bureau::nom_doc(e, &j.pile), documents::jours_restants(&j, bureau::date())), BLANC)
+        }
+        Ligne::Deposer => (Objet::from(blocs::QUAI), String::from("Copier un document sur la clé"), 0x9AD0F0),
+        Ligne::Remonter => (Objet::from(blocs::COFFRE), String::from(".. (dossier parent)"), GRIS),
+        Ligne::Fichier(k) => {
+            let (n, dossier, taille) = &e.b.quai.entrees[k];
+            if *dossier {
+                (Objet::from(blocs::COFFRE), format!("{n}/"), BLANC)
+            } else {
+                (Genre::de_nom(n).objet(), format!("{n}  {}", bureau::taille(*taille)), BLANC)
+            }
+        }
+        Ligne::Programme(k) => (Objet::from(blocs::ECRAN), String::from(e.b.programmes[k].split('.').next().unwrap_or("")), BLANC),
+        Ligne::Arreter => (Objet::from(blocs::INCINERATEUR), String::from("Arrêter le programme"), 0xF0B070),
     }
 }

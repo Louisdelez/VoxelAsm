@@ -19,8 +19,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | E | Moteur du monde en Rust : génération, lumière, rendu logiciel sur tous les cœurs, joueur | ✅ |
 | F | Magasin du monde : transactions, sommes de contrôle, instantanés, enregistrement continu | ✅ |
 | G | Survie : sac, recettes, outils, vie et faim, créatures, coffres, couchette, portes, trois modes | ✅ |
-| H | Le monde devient le bureau | ⬜ |
+| H | Le monde devient le bureau : documents, coffres-dossiers, index, incinérateur, quai USB, écrans | ✅ |
 | I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+
+![Phase H : un programme sur un écran du monde, coffres-dossiers, et le guide de l'index](docs/images/phase-h.png)
 
 ![Phase G : le sac et les recettes, en survie](docs/images/phase-g.png)
 

@@ -36,6 +36,9 @@ enum Motif {
     Porte,
     /// Taches, avec deux yeux (couleur b) ; `reglage2` : yeux qui luisent.
     Visage,
+    /// Panneau de métal riveté ; `reglage` : 0 vitre d'écran, 1 lentille d'index, 2 grille de feu, 3 fente du
+    /// quai, 4 côté simple. Couleur b : la lumière.
+    Machine,
 }
 use Motif::*;
 
@@ -86,6 +89,11 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0xD8C39A, 0x1C1C22, Visage, 30, 80, 0),    // tête du trotteur
     r(0x2E2440, 0x40345A, Taches, 50, 110, 0),   // ombre du rôdeur
     r(0x2E2440, 0x8CF5E0, Visage, 50, 110, 1),   // tête du rôdeur (yeux qui luisent)
+    r(0x4A505A, 0x2C3038, Machine, 16, 4, 0),    // machine (côté)
+    r(0x4A505A, 0x0E151C, Machine, 8, 0, 0),     // écran (vitre)
+    r(0x8A6238, 0x7CE0C8, Machine, 18, 1, 0),    // index (lentille)
+    r(0x55585E, 0xFF8A2A, Machine, 24, 2, 0),    // incinérateur (grille)
+    r(0x4A505A, 0xF2D25A, Machine, 16, 3, 0),    // quai (fente)
 ];
 
 #[inline]
@@ -170,7 +178,7 @@ fn motif(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
                 (r.a, 236 - ((hasard >> 8) & 31))
             }
         }
-        Etabli | Foyer | Coffre | Couverture | Porte | Visage => motif_meuble(t, x, y, hasard, r),
+        Etabli | Foyer | Coffre | Couverture | Porte | Visage | Machine => motif_meuble(t, x, y, hasard, r),
         Torche => {
             if !(7..=8).contains(&x) || y < 6 {
                 (FOND_TORCHE, 256)
@@ -246,6 +254,33 @@ fn motif_meuble(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) 
                 (0x4A3524, 256)
             } else {
                 (r.a, if bas < r.reglage { 225 } else { 256 })
+            }
+        }
+        Machine => {
+            let bas = hasard & 255;
+            let rivet = (x == 1 || x == 14) && (y == 1 || y == 14);
+            if rivet {
+                return (0xB8BEC6, 256);
+            }
+            if bord {
+                return (r.b, 256);
+            }
+            match r.reglage {
+                0 if (2..=13).contains(&x) && (2..=13).contains(&y) => (r.b, if x + y < 9 && (x + y) & 1 == 0 { 150 } else { 256 }),
+                1 if (x as i32 - 8).pow(2) + (y as i32 - 8).pow(2) <= 12 => (r.b, if x < 8 && y < 8 { 256 } else { 200 }),
+                1 if (x as i32 - 8).pow(2) + (y as i32 - 8).pow(2) <= 20 => (0xC9B062, 230),
+                2 if (3..=12).contains(&x) && (4..=12).contains(&y) => {
+                    if x % 3 == 0 {
+                        (0x2A2C30, 256)
+                    } else if y >= 9 {
+                        (if bas < 110 { r.b } else { 0xFFC24A }, 256)
+                    } else {
+                        (0x15161A, 256)
+                    }
+                }
+                3 if (3..=12).contains(&x) && (7..=8).contains(&y) => (0x101216, 256),
+                3 if (11..=12).contains(&x) && (3..=4).contains(&y) => (r.b, 256),
+                _ => (r.a, if bas < 30 { 220 } else { 256 }),
             }
         }
         _ => motif(t, x, y, hasard, r),

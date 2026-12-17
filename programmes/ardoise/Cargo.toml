@@ -1,0 +1,13 @@
+[package]
+name = "ardoise"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ardoise"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }
