@@ -64,6 +64,13 @@ impl Ardoise {
             ENTREE_TOUCHE if x.appuyee != 0 => match x.usage {
                 0x28 | 0x58 => {
                     println!("texte : {}", self.lignes.last().map_or("", |l| l.as_str()));
+                    // Deux notes : la ligne est écrite.
+                    let mut s = voxel::son::ton(880, 90, 7000);
+                    s.extend(voxel::son::ton(1320, 140, 7000));
+                    match voxel::son::donner(&s, 0) {
+                        Ok(n) => println!("son : {} trames", n),
+                        Err(e) => println!("son refuse : {}", e),
+                    }
                     self.lignes.push(String::new());
                     if self.lignes.len() > 4 {
                         self.lignes.remove(0);

@@ -4,7 +4,8 @@ rustflags = ["-C", "code-model=kernel", "-C", "relocation-model=static"]
 
 # Moteur du monde : compilé pour une cible dont la bibliothèque core utilise SSE (le noyau n'en a pas le droit),
 # placé lui aussi dans les 2 derniers Gio (monde/link.ld), lié par le rust-lld de tools/rust, sans rien de Linux.
+# Sans zone rouge : il tourne avec les droits du noyau, et une interruption écrit sous son pointeur de pile.
 [target.x86_64-unknown-linux-musl]
 linker = "tools/rust/lib/rustlib/x86_64-apple-darwin/bin/rust-lld"
-rustflags = ["-C", "code-model=kernel", "-C", "relocation-model=static", "-C", "linker-flavor=ld.lld",
+rustflags = ["-C", "code-model=kernel", "-C", "relocation-model=static", "-C", "no-redzone=yes", "-C", "linker-flavor=ld.lld",
              "-C", "link-self-contained=no", "-C", "link-arg=-nostdlib", "-C", "link-arg=-static"]

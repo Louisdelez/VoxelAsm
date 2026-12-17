@@ -19,7 +19,7 @@ MONDE     := $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/monde
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test magasin-test v1 v1-%
+.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test magasin-test medias-test v1 v1-%
 
 all: systeme
 
@@ -43,6 +43,10 @@ systeme: | $(BUILD)
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
 	$(CARGO) build $(CARGO_FLAGS) -p noyau --target x86_64-unknown-none
 	$(CARGO) build $(CARGO_FLAGS) -p monde --target x86_64-unknown-linux-musl
+	@# Le monde tourne avec les droits du noyau : rien ne doit être rangé sous le pointeur de pile (zone rouge),
+	@# une interruption l'écraserait.
+	@! tools/rust/lib/rustlib/x86_64-apple-darwin/bin/llvm-objdump -d --no-show-raw-insn $(MONDE) \
+		| grep -qE -- '-0x[0-9a-f]+\(%rsp\)' || { echo "MONDE.ELF utilise la zone rouge"; exit 1; }
 	mkdir -p $(ESP)/EFI/BOOT $(ESP)/VOXELASM
 	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
 	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
@@ -109,17 +113,23 @@ qemu: systeme
 		-drive format=raw,file=$(BUILD)/qemu.img
 
 # Logique du moteur du monde (génération, lumière, maillage, tramage, joueur), vérifiée sur le Mac.
-# MONDE_IMAGE=chemin.ppm : écrit aussi une image du monde dessinée par le moteur.
+# MONDE_IMAGE=chemin.ppm : écrit aussi une image du monde dessinée par le moteur ; MONDE_SON=chemin.wav : tous
+# les sons du monde à la suite.
 monde-test:
-	VOXEL_IMAGE=$(MONDE_IMAGE) $(CARGO) test --offline --locked --release -p monde --lib --target x86_64-apple-darwin
+	VOXEL_IMAGE=$(MONDE_IMAGE) VOXEL_SON=$(MONDE_SON) $(CARGO) test --offline --locked --release -p monde --lib --target x86_64-apple-darwin
 
 # Tests du magasin du monde sur le Mac (dont des milliers de coupures de courant simulées) ; la longue chasse
 # aux cas rares : MAGASIN_LONG=1.
 magasin-test:
 	$(CARGO) test --offline --locked --release -p magasin --target x86_64-apple-darwin $(if $(MAGASIN_LONG),-- --include-ignored)
 
+# Tests de la bibliothèque des médias (PNG, JPEG, WAV, FLAC, AVI) sur ses fichiers d'essai (medias/essais,
+# refaits par tools/medias-essais.py), et sur des milliers de copies abîmées : une erreur, jamais une panique.
+medias-test:
+	$(CARGO) test --offline --locked --release -p medias --target x86_64-apple-darwin
+
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: monde-test magasin-test systeme
+qemu-test: monde-test magasin-test medias-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

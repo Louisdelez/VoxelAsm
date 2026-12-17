@@ -27,4 +27,5 @@ pub mod police;
 pub mod rendu;
 pub mod survie;
 pub mod sauvegarde;
+pub mod sons;
 pub mod textures;

@@ -26,6 +26,7 @@ pub mod fil;
 mod memoire;
 pub mod processus;
 pub mod signal;
+pub mod son;
 pub mod sortie;
 pub mod temps;
 

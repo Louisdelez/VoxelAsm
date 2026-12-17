@@ -22,6 +22,7 @@ use services::{Entree, ImageProgramme, PROGRAMME_FINI, PROGRAMME_INCONNU};
 
 use crate::jeu::{Ecran, Etat, ascii, changer};
 use crate::journal;
+use crate::lecture;
 use crate::systeme::{ns, s};
 use crate::travaux::{self, Fini, Travail};
 
@@ -216,6 +217,36 @@ pub fn taille(o: u64) -> String {
     }
 }
 
+// --- Médias : toiles, cristaux sonores, bobines ----------------------------------------------------------------
+
+/// Ouvre le document `id` : une toile ou une bobine en grand, un cristal sonore joue (ou s'arrête).
+pub fn ouvrir_media(e: &mut Etat, id: u32) {
+    let Some(d) = e.b.docs.get(&id).cloned() else {
+        e.dire(String::from("Document pas encore entré"));
+        return;
+    };
+    match d.genre {
+        Genre::Cristal if lecture::en_cours() == Some(id) => {
+            lecture::arreter();
+            e.dire(format!("{} : arrêt", d.nom));
+        }
+        Genre::Cristal => {
+            e.dire(format!("Joue : {}", d.nom));
+            lecture::ouvrir(d);
+        }
+        Genre::Toile | Genre::Bobine => {
+            lecture::ouvrir(d);
+            e.ecran = Ecran::Media;
+        }
+        _ => {}
+    }
+}
+
+/// Le document nommé `nom` (sans tenir compte des majuscules).
+fn doc_nomme(e: &Etat, nom: &str) -> Option<u32> {
+    e.b.docs.values().find(|d| d.nom.eq_ignore_ascii_case(nom)).map(|d| d.id)
+}
+
 // --- Carnets ----------------------------------------------------------------------------------------------------
 
 /// Ouvre le carnet de la case `i` du sac (pour l'écrire ou le lire).
@@ -398,6 +429,7 @@ pub fn montrer_trouve(e: &mut Etat, k: usize) {
 
 /// Jette ce qu'on tient : un document est gardé 30 jours, le reste brûle.
 pub fn jeter(e: &mut Etat, p: Pile) {
+    crate::audio::jouer(monde::sons::Bruit::Brule, None, 0.8);
     if p.doc != 0 {
         e.b.corbeille.push(Jete { pile: p, date: date() });
         e.b.corbeille_changee = true;
@@ -1029,6 +1061,51 @@ pub fn essai_avancer(e: &mut Etat) {
             if travaux::occupe() && s_.attente < 600 {
                 false
             } else {
+                // Les médias de la clé : une toile en grand…
+                match doc_nomme(e, "vue.jpg") {
+                    Some(id) => ouvrir_media(e, id),
+                    None => journal!("Monde : essai : pas de vue.jpg\n"),
+                }
+                true
+            }
+        }
+        7 => {
+            if !lecture::pret() && s_.attente < 900 {
+                false
+            } else {
+                journal!("Monde : essai : toile montree\n");
+                true
+            }
+        }
+        8 => {
+            // Le temps d'une capture, puis une bobine avec son son…
+            if s_.attente < 300 {
+                false
+            } else {
+                if let Some(id) = doc_nomme(e, "film.avi") {
+                    ouvrir_media(e, id);
+                }
+                true
+            }
+        }
+        9 => {
+            if lecture::en_cours().is_some() && s_.attente < 1800 {
+                false
+            } else {
+                // … et un cristal sonore.
+                lecture::arreter();
+                e.ecran = Ecran::Jeu;
+                if let Some(id) = doc_nomme(e, "chant.flac") {
+                    ouvrir_media(e, id);
+                }
+                true
+            }
+        }
+        10 => lecture::en_cours().is_none() || s_.attente > 1800,
+        11 => {
+            if travaux::occupe() && s_.attente < 600 {
+                false
+            } else {
                 e.ecran = Ecran::Jeu;
                 // Un écran, l'ardoise dessus.
                 let p = s_.ecran;
@@ -1043,7 +1120,7 @@ pub fn essai_avancer(e: &mut Etat) {
                 true
             }
         }
-        7 => {
+        12 => {
             // On attend son image, puis on la prend en main : du texte et un trait.
             let m = &e.b.machines[&s_.ecran];
             if m.l == 0 && s_.attente < 600 {
@@ -1064,7 +1141,7 @@ pub fn essai_avancer(e: &mut Etat) {
                 true
             }
         }
-        8 => {
+        13 => {
             if s_.attente < 90 {
                 false
             } else {

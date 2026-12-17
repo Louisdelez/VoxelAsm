@@ -63,6 +63,8 @@ mod police;
 mod ps2;
 mod rtc;
 mod serie;
+mod son;
+mod virtio;
 mod stockage;
 mod tas;
 mod taches;
@@ -108,7 +110,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase H)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase I)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -209,6 +211,18 @@ extern "sysv64" fn suite(infos: u64) -> ! {
             0x0C0330 => {
                 xhci::init(f);
             }
+            0x040300 => {
+                if let Some(d) = son::init(f) {
+                    afficher!("Son : {}\n", d);
+                    journal!("Son : {}\n", d);
+                }
+            }
+            _ if f.fabricant == virtio::FABRICANT && f.modele == 0x1059 => {
+                if let Some(d) = son::init_virtio(f) {
+                    afficher!("Son : {}\n", d);
+                    journal!("Son : {}\n", d);
+                }
+            }
             _ => {}
         }
     }
@@ -227,6 +241,14 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     if demarrage.is_some() && !infos.option("sans-programmes") {
         taches::lancer("programmes", lancer_programmes, 0);
 
+    }
+    if infos.option("test-son") && son::present() {
+        taches::lancer("essai-son", |_| {
+            son::ton(440, 1000);
+            taches::dormir_ms(200);
+            let (j, m) = son::bilan();
+            journal!("Son : ton d'essai 440 Hz joue ({} trames, {} manquees)\n", j, m);
+        }, 0);
     }
     if infos.option("test-coupure") {
         taches::lancer("essai-coupure", |_| magasin::essai_coupure(), 0);

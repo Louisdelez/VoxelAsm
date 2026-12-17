@@ -6,11 +6,13 @@
 
 extern crate alloc;
 
+mod audio;
 mod bureau;
 mod enregistreur;
 mod equipe;
 mod interface;
 mod jeu;
+mod lecture;
 mod systeme;
 mod travaux;
 

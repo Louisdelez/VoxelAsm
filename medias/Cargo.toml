@@ -1,0 +1,11 @@
+[package]
+name = "medias"
+description = "Lecture des médias : images (PNG, JPEG), sons (WAV, FLAC), vidéo (AVI en JPEG animé)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Vérifié sur le Mac : `make medias-test` (fichiers d'essai dans medias/essais, et fichiers abîmés au hasard :
+# jamais de panique, une erreur).
+[lib]
+bench = false

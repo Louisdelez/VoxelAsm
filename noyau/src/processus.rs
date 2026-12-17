@@ -113,6 +113,9 @@ pub struct Processus {
     /// Entrées données par le monde (écran pris en main).
     entrees: Verrou<VecDeque<Entree>>,
     signal_entrees: Signal,
+    /// Son du programme, pris par le monde ([`prendre_son`]).
+    son: Verrou<VecDeque<[i16; 2]>>,
+    signal_son: Signal,
 }
 
 impl Processus {
@@ -301,6 +304,8 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         images: AtomicU64::new(0),
         entrees: Verrou::new(VecDeque::new()),
         signal_entrees: Signal::new(),
+        son: Verrou::new(VecDeque::new()),
+        signal_son: Signal::new(),
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
@@ -378,6 +383,21 @@ pub fn donner_entree(pid: u64, x: Entree) -> bool {
     drop(f);
     p.signal_entrees.signaler();
     true
+}
+
+/// Prend jusqu'à `sortie.len()` trames du son d'un programme ; rend le nombre prises (`None` : pas en marche).
+pub fn prendre_son(pid: u64, sortie: &mut [[i16; 2]]) -> Option<usize> {
+    let p = chercher(pid).filter(|c| !c.fini.load(Ordering::Acquire))?;
+    let mut f = p.son.prendre();
+    let n = sortie.len().min(f.len());
+    for (s, x) in sortie.iter_mut().zip(f.drain(..n)) {
+        *s = x;
+    }
+    drop(f);
+    if n > 0 {
+        p.signal_son.signaler();
+    }
+    Some(n)
 }
 
 /// Attend la fin d'un processus lancé par le noyau ; rend son code.
@@ -981,6 +1001,27 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                 return Err(-EINVALIDE);
             }
             Ok(1)
+        }
+        SON => {
+            let n = a[1].min(SON_TRAMES_MAX) as usize;
+            if n == 0 {
+                return Ok(0);
+            }
+            let place = || p.son.prendre().len() < SON_TRAMES_MAX as usize;
+            if !attendre_sur(&p, &p.signal_son, a[2], place)? {
+                return Err(-EVIDE);
+            }
+            let libre = SON_TRAMES_MAX as usize - p.son.prendre().len();
+            let n = n.min(libre);
+            let mut t = alloc::vec![0u8; n * 4];
+            if !e.lire(a[0], &mut t) {
+                return Err(-EINVALIDE);
+            }
+            let mut f = p.son.prendre();
+            for c in t.chunks_exact(4) {
+                f.push_back([i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]])]);
+            }
+            Ok(n as i64)
         }
         _ => Err(-EINCONNU),
     }

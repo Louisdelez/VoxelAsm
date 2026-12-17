@@ -146,6 +146,9 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         programme_etat: s_programme_etat,
         programme_image: s_programme_image,
         programme_entree: s_programme_entree,
+        programme_son: s_programme_son,
+        son_place: s_son_place,
+        son_ecrire: s_son_ecrire,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -418,4 +421,20 @@ extern "sysv64" fn s_programme_image(pid: u64, deja: u64, pixels: *mut u32, capa
 
 extern "sysv64" fn s_programme_entree(pid: u64, x: *const Entree) -> bool {
     crate::processus::donner_entree(pid, unsafe { *x })
+}
+
+extern "sysv64" fn s_programme_son(pid: u64, t: *mut [i16; 2], capacite: usize) -> i64 {
+    let tampon: &mut [[i16; 2]] = if t.is_null() || capacite == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(t, capacite) } };
+    crate::processus::prendre_son(pid, tampon).map_or(-1, |n| n as i64)
+}
+
+extern "sysv64" fn s_son_place() -> usize {
+    crate::son::place()
+}
+
+extern "sysv64" fn s_son_ecrire(t: *const [i16; 2], n: usize) -> usize {
+    if t.is_null() || n == 0 {
+        return 0;
+    }
+    crate::son::ecrire(unsafe { core::slice::from_raw_parts(t, n) })
 }

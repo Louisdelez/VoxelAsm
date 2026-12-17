@@ -22,9 +22,14 @@ name = "magasin"
 version = "0.1.0"
 
 [[package]]
+name = "medias"
+version = "0.1.0"
+
+[[package]]
 name = "monde"
 version = "0.1.0"
 dependencies = [
+ "medias",
  "services",
 ]
 

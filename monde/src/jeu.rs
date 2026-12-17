@@ -29,6 +29,8 @@ use services::{Evenement, SOURIS, TOUCHE};
 use crate::journal;
 use crate::systeme::{ns, s};
 use crate::bureau::{self, Bureau};
+use crate::audio;
+use monde::sons::{self, Bruit};
 use crate::{enregistreur, equipe, interface};
 
 /// Hauteurs possibles de l'image calculée (sa largeur suit la forme de l'écran) ; 0 = celle de l'écran.
@@ -116,6 +118,8 @@ pub enum Ecran {
     Programmes((i32, i32, i32)),
     /// Un écran pris en main : clavier et souris vont à son programme.
     Machine((i32, i32, i32)),
+    /// Une toile ou une bobine montrée en grand (`lecture`).
+    Media,
 }
 
 impl Ecran {
@@ -170,6 +174,11 @@ pub struct Etat {
     enregistre: u64,
     /// Le bureau : documents, coffres-dossiers, écrans.
     pub b: Bureau,
+    /// Son : distance marchée depuis le dernier pas, écrans dont on entend le programme.
+    pas: f64,
+    ecrans_sonores: Vec<(u64, sons::Position)>,
+    dans_eau: bool,
+    cris: f32,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -215,6 +224,7 @@ impl Etat {
     pub fn ramasser(&mut self, o: Objet, n: u8) {
         let reste = self.sac.ajouter(o, n);
         if reste < n {
+            audio::jouer(Bruit::Ramasse, None, 0.35);
             self.dire(format!("+{} {}", n - reste, objets::nom(o)));
             journal!("Monde : +{} {}\n", n - reste, ascii(objets::nom(o)));
         }
@@ -353,6 +363,10 @@ pub fn jouer() -> ! {
         joueur_ecrit: Vec::new(),
         enregistre: 0,
         b: Bureau::default(),
+        pas: 0.0,
+        ecrans_sonores: Vec::new(),
+        dans_eau: false,
+        cris: 0.0,
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
@@ -395,6 +409,10 @@ pub fn jouer() -> ! {
         revenir(&mut e);
     }
     // Le bureau : ce qui a passé 30 jours dans un incinérateur brûle ; les écrans se rallument.
+    if audio::lancer() {
+        audio::oreille(e.joueur.yeux(), e.joueur.lacet);
+        audio::jouer(Bruit::Carillon, None, 0.8);
+    }
     bureau::preparer(&mut e);
     bureau::bruler_vieux(&mut e);
     bureau::rallumer(&mut e);
@@ -419,6 +437,9 @@ pub fn jouer() -> ! {
             commande(&mut e, &ev, &mut actions, trame.l, trame.h);
         }
         bureau::recevoir_travaux(&mut e);
+        for m in crate::lecture::messages() {
+            e.dire(m);
+        }
         if e.b.essai.is_some() {
             bureau::essai_avancer(&mut e);
         }
@@ -427,6 +448,13 @@ pub fn jouer() -> ! {
         }
         bureau::mettre_a_jour_ecrans(&mut e);
         bureau::guide_atteint(&mut e);
+        audio::oreille(e.joueur.yeux(), e.joueur.lacet);
+        let ecrans: Vec<(u64, sons::Position)> =
+            e.b.machines.iter().filter_map(|(p, m)| m.pid.map(|pid| (pid, (p.0 as f32 + 0.5, p.1 as f32 + 0.5, p.2 as f32 + 0.5)))).collect();
+        if ecrans != e.ecrans_sonores {
+            audio::ecrans(ecrans.clone());
+            e.ecrans_sonores = ecrans;
+        }
         if let Some((_, t)) = &mut e.message {
             *t -= dt as f32;
             if *t <= 0.0 {
@@ -466,6 +494,9 @@ pub fn jouer() -> ! {
                     e.vital.vie,
                     e.vital.satiete
                 );
+                if audio::trames() > 0 {
+                    journal!("Monde : son, {} trames melangees\n", audio::trames());
+                }
             }
             bilan = (t2, 0, 0, 0);
         }
@@ -604,6 +635,10 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         return;
     }
     match u {
+        T_ECHAP if e.ecran == Ecran::Media => {
+            crate::lecture::arreter();
+            e.ecran = Ecran::Jeu;
+        }
         T_ECHAP if sac_ouvert => {
             e.fermer();
         }
@@ -724,6 +759,8 @@ fn jouer_image(e: &mut Etat, a: &Actions, dt: f64) {
     if !mort {
         e.joueur.avancer(&e.carte, &c, dt);
     }
+    bruits_du_joueur(e, x0, z0, au_sol);
+    bruits_des_creatures(e, dt as f32);
     e.temps += dt as f32;
     // Survie : effort, chute, air, faim ; créatures.
     if !mort {
@@ -743,6 +780,7 @@ fn jouer_image(e: &mut Etat, a: &Actions, dt: f64) {
         match f {
             Fait::Coup(d, px, pz) => {
                 if !matches!(e.ecran, Ecran::Mort(_)) {
+                    audio::jouer(Bruit::Blesse, None, 0.9);
                     e.joueur.pousse = (px, pz);
                     e.joueur.vy = e.joueur.vy.max(4.0);
                     if let Some(c) = e.vital.blesser(d, e.mode, Cause::Creature) {
@@ -810,6 +848,11 @@ fn jouer_image(e: &mut Etat, a: &Actions, dt: f64) {
                     _ => 0.0,
                 };
                 let f = avance + dt as f32 / temps.max(0.001);
+                // Un coup toutes les 0,25 s pendant qu'on casse.
+                if f < 1.0 && plancher(f * temps / 0.25) != plancher(avance * temps / 0.25) {
+                    let b = e.carte.bloc(v.bloc.0, v.bloc.1, v.bloc.2);
+                    audio::jouer_bloc(Bruit::Coup(sons::matiere(b)), v.bloc, 0.7);
+                }
                 if f >= 1.0 {
                     e.casse = None;
                     let (x, y, z) = v.bloc;
@@ -826,6 +869,57 @@ fn jouer_image(e: &mut Etat, a: &Actions, dt: f64) {
     if poser {
         utiliser(e, visee, a.poser);
     }
+}
+
+/// Pas (selon le sol), chute, plongeon.
+fn bruits_du_joueur(e: &mut Etat, x0: f64, z0: f64, au_sol: bool) {
+    let (dx, dz) = (e.joueur.x - x0, e.joueur.z - z0);
+    let pieds = (plancher64(e.joueur.x) as i32, plancher64(e.joueur.y - 0.05) as i32, plancher64(e.joueur.z) as i32);
+    let sol = e.carte.bloc(pieds.0, pieds.1, pieds.2);
+    let position = (e.joueur.x as f32, e.joueur.y as f32, e.joueur.z as f32);
+    if e.joueur.au_sol && !e.joueur.vol {
+        e.pas += racine64(dx * dx + dz * dz);
+        if e.pas > 1.7 {
+            e.pas = 0.0;
+            if sol != AIR && sol != EAU {
+                audio::jouer(Bruit::Pas(sons::matiere(sol)), Some(position), 0.45);
+            }
+        }
+        if !au_sol && e.joueur.chute > 2.0 {
+            audio::jouer(Bruit::Chute, Some(position), (e.joueur.chute as f32 / 8.0).clamp(0.3, 1.0));
+        }
+    }
+    let eau = e.carte.bloc(pieds.0, plancher64(e.joueur.y + 0.2) as i32, pieds.2) == EAU;
+    if eau && !e.dans_eau {
+        audio::jouer(Bruit::Eclabousse, Some(position), 0.8);
+    }
+    e.dans_eau = eau;
+}
+
+/// De temps en temps, une créature proche se fait entendre.
+fn bruits_des_creatures(e: &mut Etat, dt: f32) {
+    e.cris -= dt;
+    if e.cris > 0.0 {
+        return;
+    }
+    e.cris = 2.0 + (e.hasard() % 4000) as f32 / 1000.0;
+    let (x, y, z) = e.joueur.yeux();
+    let proches: Vec<(Espece, sons::Position)> = e
+        .faune
+        .liste
+        .iter()
+        .map(|c| (c.espece, (c.corps.x as f32, c.corps.y as f32 + 0.6, c.corps.z as f32)))
+        .filter(|(_, p)| {
+            let (dx, dy, dz) = (f64::from(p.0) - x, f64::from(p.1) - y, f64::from(p.2) - z);
+            dx * dx + dy * dy + dz * dz < 20.0 * 20.0
+        })
+        .collect();
+    if proches.is_empty() {
+        return;
+    }
+    let (espece, p) = proches[e.hasard() as usize % proches.len()];
+    let b = if espece == Espece::Trotteur { Bruit::Trotteur } else { Bruit::Rodeur };
+    audio::jouer(b, Some(p), 0.8);
 }
 
 /// Frappe la créature `i` avec ce qu'on a en main.
@@ -868,6 +962,7 @@ fn casser(e: &mut Etat, x: i32, y: i32, z: i32) {
         }
     }
     changer(e, x, y, z, AIR);
+    audio::jouer_bloc(Bruit::Casse(sons::matiere(b)), (x, y, z), 1.0);
     if blocs::contenant(b) {
         e.coffres.remove(&(x, y, z));
         e.coffre_change((x, y, z));
@@ -933,6 +1028,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         }
         if blocs::contenant(b) {
             e.b.edition = false;
+            audio::jouer_bloc(Bruit::Coffre, (x, y, z), 0.8);
             e.coffre((x, y, z));
             e.ecran = Ecran::Coffre((x, y, z));
             let (l, h) = dimensions(e.hauteur);
@@ -953,6 +1049,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         if blocs::porte(b) {
             let autre = if blocs::porte_haut(b) { y - 1 } else { y + 1 };
             changer(e, x, y, z, blocs::basculer_porte(b));
+            audio::jouer_bloc(Bruit::Porte, (x, y, z), 0.9);
             let b2 = e.carte.bloc(x, autre, z);
             if blocs::porte(b2) {
                 changer(e, x, autre, z, blocs::basculer_porte(b2));
@@ -966,6 +1063,8 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         if nouveau {
             if o == objets::CARNET {
                 bureau::ouvrir_carnet(e, e.choix);
+            } else if let Some(p) = e.sac.cases[e.choix].filter(|p| [objets::TOILE, objets::CRISTAL_SONORE, objets::BOBINE].contains(&p.objet)) {
+                bureau::ouvrir_media(e, p.doc);
             } else if let Some(p) = e.sac.cases[e.choix] {
                 let d = bureau::decrire(e, &p);
                 e.dire(if d.is_empty() { String::from(objets::nom(o)) } else { d });
@@ -977,6 +1076,7 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
     if let Some(valeur) = objets::nourriture(o) {
         if nouveau && e.mode != Mode::Creation && e.vital.manger(valeur) {
             e.sac.prendre_un(e.choix);
+            audio::jouer(Bruit::Mange, None, 0.8);
             e.dire(format!("Miam : {}", objets::nom(o)));
             journal!("Monde : mange {}\n", ascii(objets::nom(o)));
         }
@@ -993,11 +1093,13 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         let (bas, haut) = if rz.abs() > rx.abs() { (blocs::PORTE_X, blocs::PORTE_X_HAUT) } else { (blocs::PORTE_Z, blocs::PORTE_Z_HAUT) };
         changer(e, x, y, z, bas);
         changer(e, x, y + 1, z, haut);
+        audio::jouer_bloc(Bruit::Pose(sons::Matiere::Bois), (x, y, z), 0.9);
     } else if let Some(b) = objets::bloc_pose(o) {
         if !libre(e.carte.bloc(x, y, z)) || (b != TORCHE && e.joueur.occupe(x, y, z)) {
             return;
         }
         changer(e, x, y, z, b);
+        audio::jouer_bloc(Bruit::Pose(sons::matiere(b)), (x, y, z), 0.9);
         if b == blocs::ECRAN {
             bureau::ecran_pose(e, (x, y, z));
             let (l, h) = dimensions(e.hauteur);

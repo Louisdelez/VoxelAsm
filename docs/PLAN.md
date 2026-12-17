@@ -348,9 +348,34 @@ dans QEMU, et un essai sur au moins une vraie machine.
 
 ### Les programmes
 
-#### Phase I — Son et médias ⬜
+#### Phase I — Son et médias ✅
 - Intel HD Audio, `virtio-sound`, mélangeur, son en 3D ; sons originaux du jeu.
 - Formats : WAV, FLAC, MP3, Ogg ; images PNG, JPEG ; vidéo (décodage logiciel d'un premier format).
+- Pilotes (`noyau/src/son.rs`, `noyau/src/virtio.rs`) : Intel HD Audio (codecs parcourus, chemin réglé de
+  chaque sortie branchée jusqu'à un convertisseur, flux de 8 périodes en boucle) et virtio-sound (transport PCI
+  moderne, files partagées, périodes posées et rendues une fois jouées) ; 48 kHz, 16 bits, stéréo ; sans
+  interruption, une pompe toutes les 4 ms garde 32 ms d'avance et met du silence s'il manque du son.
+- Sons du jeu (`monde/src/sons.rs`) : 45 sons calculés au démarrage (pas, coups, casse et pose selon la
+  matière, chute, blessure, repas, fabrication, coffre, porte, éclaboussure, feu, cris des créatures, carillon),
+  rien d'enregistré. Mélangeur : voix à hauteur variée, distance et côté (gauche, droite) selon l'oreille du
+  joueur ; tâche à part (`monde/src/audio.rs`) qui garde l'anneau du noyau 50 ms en avance.
+- Programmes : appel `SON` (trames 48 kHz données au noyau, attente s'il n'y a pas de place), `voxel::son`
+  (`donner`, `jouer`, `ton`) ; le monde fait entendre le son d'un programme depuis son écran (l'ardoise joue
+  deux notes à chaque ligne écrite).
+- Médias (`medias/`, bibliothèque sans dépendance, testée sur des fichiers faits par macOS et sur des milliers
+  de copies abîmées) : PNG (toutes les sortes, entrelacé), JPEG séquentiel et progressif, PPM ; WAV (8 à 32
+  bits, flottant), FLAC ; AVI en MJPEG ou RVB brut avec son PCM ; rééchantillonnage vers 48 kHz.
+- Dans le monde (`monde/src/lecture.rs`) : une toile en main s'ouvre en grand, une bobine se regarde avec son
+  son, un cristal sonore joue (ou s'arrête) ; décodés par une tâche à part, à l'heure (images en retard
+  sautées).
+- `make qemu-test` : 192/192 (13 vérifications nouvelles ; son enregistré par QEMU dans un WAV et mesuré : ton de 440 Hz pendant
+  1 s par Intel HD Audio et par virtio-sound, sons du monde, programme entendu ; toile JPEG progressif, bobine AVI et cristal FLAC ouverts depuis une
+  clé USB) ; `make medias-test`. Vraie machine : à faire.
+- Corrigé en chemin : le moteur du monde utilisait la « zone rouge » sous son pointeur de pile, écrasée par
+  les interruptions (il tourne avec les droits du noyau) ; compilé sans, et `make` le vérifie.
+- Reporté : MP3 et Ogg Vorbis (macOS n'a pas d'encodeur pour en faire des fichiers d'essai, et les outils
+  qui le font sont hors du projet), toile accrochée au mur, autres formats vidéo, entrée micro, son
+  dans les écouteurs USB.
 
 #### Phase J — Machines (applications) ⬜
 - Une machine = un programme (natif ou WebAssembly) lié à un bloc : on la fabrique, on la pose, elle s'allume.

@@ -18,3 +18,4 @@ bench = false
 
 [dependencies]
 services = { path = "../services" }
+medias = { path = "../medias" }

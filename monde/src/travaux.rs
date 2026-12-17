@@ -29,7 +29,7 @@ pub enum Fini {
 }
 
 /// Un verrou qui tourne (gardé un instant seulement).
-struct Verrou<T> {
+pub(crate) struct Verrou<T> {
     pris: AtomicBool,
     v: UnsafeCell<T>,
 }
@@ -37,11 +37,11 @@ struct Verrou<T> {
 unsafe impl<T: Send> Sync for Verrou<T> {}
 
 impl<T> Verrou<T> {
-    const fn new(v: T) -> Self {
+    pub(crate) const fn new(v: T) -> Self {
         Verrou { pris: AtomicBool::new(false), v: UnsafeCell::new(v) }
     }
 
-    fn avec<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+    pub(crate) fn avec<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         while self.pris.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             core::hint::spin_loop();
         }

@@ -241,6 +241,7 @@ pub fn clic(e: &mut Etat, l: usize, h: usize, droit: bool) {
             Ligne::Recette(r) => {
                 let postes = e.postes;
                 if r.faire(&mut e.sac, postes) {
+                    crate::audio::jouer(monde::sons::Bruit::Fabrique, None, 0.7);
                     e.dire(format!("{} : +{}", objets::nom(r.resultat), r.nombre));
                     journal!("Monde : fabrique {} x{}\n", crate::jeu::ascii(objets::nom(r.resultat)), r.nombre);
                 } else if r.possible(&e.sac, postes) {
@@ -257,6 +258,7 @@ pub fn clic(e: &mut Etat, l: usize, h: usize, droit: bool) {
         }
         return;
     }
+    crate::audio::jouer(monde::sons::Bruit::Clic, None, 0.3);
     let mut main = e.main.take();
     let Some(case) = case_de(e, lieu) else {
         e.main = main;
@@ -453,6 +455,7 @@ pub fn dessiner(e: &Etat, im: &mut Image, fps: u32, faces: usize, temps_image: f
         }
         Ecran::Carnet(i) => bureau::dessiner_carnet(e, i, im),
         Ecran::Machine(p) => bureau::dessiner_machine(e, p, im),
+        Ecran::Media => crate::lecture::dessiner(im),
         Ecran::Sac | Ecran::Coffre(_) | Ecran::Index | Ecran::Incinerateur | Ecran::Quai | Ecran::Programmes(_) => sac(e, im),
     }
 }

@@ -152,12 +152,17 @@ printf 'Liste des courses\npain, pommes, fromage\n' > "$OUT/contenu/bureau/COURS
 /usr/bin/python3 -I -c 'import sys; open(sys.argv[1], "wb").write(b"P6\n64 48\n255\n" + bytes(v for y in range(48) for x in range(64) for v in (x * 4 % 256, y * 5 % 256, 128)))' "$OUT/contenu/bureau/PHOTO.PPM"
 /usr/bin/python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes(i % 251 for i in range(1500000)))' "$OUT/contenu/bureau/ARCHIVE.BIN"
 printf 'dans un dossier\n' > "$OUT/contenu/bureau/Photos/LEGENDE.TXT"
+# Des médias (fichiers d'essai de la bibliothèque medias) : une toile, un cristal sonore, une bobine.
+cp medias/essais/progressif.jpg "$OUT/contenu/bureau/VUE.JPG"
+cp medias/essais/stereo16.flac "$OUT/contenu/bureau/CHANT.FLAC"
+cp medias/essais/film.avi "$OUT/contenu/bureau/FILM.AVI"
 volume cleb CLEUSB MBRSPUD 40m "$OUT/contenu/bureau"
 rm -rf "$OUT/contenu"
 image normal
 for o in fichiers extinction redemarrage panne panique ecriture pile coupure; do image "$o" "test-$o"; done
 image partie sans-programmes
 image bureau "test-bureau sans-programmes"
+image son "test-son sans-programmes sans-monde"
 
 NVME="-drive file=$OUT/nvme.img,if=none,id=nv,format=raw,snapshot=on -device nvme,serial=voxel,drive=nv"
 USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mouse,bus=xhci.0,port=2
@@ -283,13 +288,16 @@ g2=$(LC_ALL=C grep -aoE "Monde : graine 0x[0-9a-f]+" "$OUT/partie2.log" | head -
 
 # 7. Le bureau : carnet écrit, coffres nommés et reliés, index, incinérateur, fichiers de la clé entrés dans le
 # monde et carnet copié sur la clé, programme sur un écran du monde ; puis tout est repris au démarrage suivant.
-CLEB="-device qemu-xhci,id=xhci -drive if=none,id=cleb,file=$OUT/cleb.img,format=raw -device usb-storage,bus=xhci.0,drive=cleb,port=3"
+SON="-audiodev wav,id=son,path=$OUT/bureau1.wav -device ich9-intel-hda -device hda-output,audiodev=son"
+CLEB="$SON -device qemu-xhci,id=xhci -drive if=none,id=cleb,file=$OUT/cleb.img,format=raw -device usb-storage,bus=xhci.0,drive=cleb,port=3"
 PERSISTANT=1 lancer bureau1 bureau q35 256 $CLEB
+attendre "$OUT/bureau1.log" "Monde : essai : toile montree"
+capture toile
 attendre "$OUT/bureau1.log" "Monde : essai du bureau fini"
 sleep 2
 capture bureau1
 kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
-PERSISTANT=1 lancer bureau2 bureau q35 256 $CLEB
+PERSISTANT=1 lancer bureau2 bureau q35 256 $(echo "$CLEB" | sed "s#bureau1.wav#bureau2.wav#")
 attendre "$OUT/bureau2.log" "Monde : ecran : image [0-9]+x[0-9]+ recue"
 arreter
 # La copie relue sur la clé (sans la monter), puis fsck_msdos sur sa partition.
@@ -299,6 +307,35 @@ fi
 /usr/bin/python3 -I -c 'import struct, sys; d = open(sys.argv[1], "rb").read(); a, n = struct.unpack("<II", d[454:462]); open(sys.argv[2], "wb").write(d[a * 512:(a + n) * 512])' "$OUT/cleb.img" "$OUT/cleb-partition.img"
 if fsck_msdos -n "$OUT/cleb-partition.img" > "$OUT/fsck-cleb.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-cleb.log"; fi
 rm -f "$OUT/cleb-partition.img"
+
+# 8. Son : carte Intel HD Audio, un ton de 440 Hz pendant une seconde, enregistré par QEMU dans un fichier WAV
+# et mesuré ; le monde (carillon, bruits) et le programme d'un écran s'entendent aussi (bureau1.wav).
+lancer son son q35 256 -audiodev wav,id=son,path=$OUT/son.wav -device ich9-intel-hda -device hda-output,audiodev=son
+attendre "$OUT/son.log" "Son : ton d'essai 440 Hz joue"
+sleep 1
+monitor "quit"; sleep 1; arreter
+# La même chose avec une carte virtio-sound.
+lancer sonv son q35 256 -audiodev wav,id=son,path=$OUT/sonv.wav -device virtio-sound-pci,audiodev=son
+attendre "$OUT/sonv.log" "Son : ton d'essai 440 Hz joue"
+sleep 1
+monitor "quit"; sleep 1; arreter
+for w in son sonv bureau1; do
+    /usr/bin/python3 -I - "$OUT/$w.wav" >> "$OUT/$w.log" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+i = d.find(b'data') + 8
+canaux, freq = struct.unpack('<HI', d[22:28])
+n = (len(d) - i) // 2
+g = struct.unpack('<%dh' % n, d[i:i + 2 * n])[0::canaux]
+fort = [k for k, v in enumerate(g) if abs(v) > 1000]
+if fort:
+    seg = g[fort[0]:fort[-1]]
+    z = sum(1 for k in range(1, len(seg)) if seg[k - 1] < 0 <= seg[k])
+    print('WAV : son de %.2f s, %d Hz' % (len(seg) / freq, round(z / (len(seg) / freq))))
+else:
+    print('WAV : silence')
+PY
+done
 
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
@@ -428,12 +465,25 @@ verifier bureau1 "Monde : importe archive.bin \\(boite scellee, 1500000 octets" 
 verifier bureau1 "Monde : exporte vers cleusb:/essai du bureau.txt" "bureau : carnet copié sur la clé"
 verifier bureau2 "carnet copie sur la cle" "bureau : copie relue sur la clé"
 verifier fsck-cleb "fsck sans erreur" "bureau : fsck_msdos sur la clé après la copie"
+verifier bureau1 "Monde : importe vue.jpg \\(toile, [0-9]+ octets" "médias : image JPEG de la clé entrée comme toile"
+verifier bureau1 "Monde : toile vue.jpg ouverte \\(150x101" "médias : toile JPEG progressif décodée, montrée en grand"
+verifier bureau1 "Monde : bobine film.avi : 6 images 64x48, 100 ms par image, avec son" "médias : bobine AVI (MJPEG et son) ouverte"
+verifier bureau1 "Monde : bobine film.avi finie \\([1-6] images montrees, [0-9]+ trames de son" "médias : bobine jouée jusqu'au bout"
+verifier bureau1 "Monde : cristal chant.flac joue \\(44100 Hz, 22050 trames" "médias : cristal sonore FLAC ouvert"
+verifier bureau1 "Monde : cristal chant.flac fini \\(2400[01] trames jouees" "médias : cristal joué en entier, remis à 48 kHz"
 verifier bureau1 "\\[ardoise\\] prete, image 320x200" "écran : programme lancé, son image dans le monde"
 verifier bureau1 "\\[ardoise\\] texte : hola" "écran : clavier donné au programme"
 verifier bureau1 "\\[ardoise\\] premier trait en 60 100" "écran : souris donnée au programme"
-verifier bureau2 "Monde : partie reprise .* 5 documents, 1 ecrans\\)" "bureau : documents et écran repris au démarrage"
-verifier bureau2 "Monde : bureau, 5 documents, 2 coffres nommes, 1 ecrans" "bureau : coffres nommés repris"
+verifier bureau2 "Monde : partie reprise .* 8 documents, 1 ecrans\\)" "bureau : documents et écran repris au démarrage"
+verifier bureau2 "Monde : bureau, 8 documents, 2 coffres nommes, 1 ecrans" "bureau : coffres nommés repris"
 verifier bureau2 "Monde : ecran [-0-9]+,[0-9]+,[-0-9]+ : ardoise lance" "écran : programme relancé au démarrage"
+verifier son "Son : Intel HD Audio, codec [0-9a-f]+:[0-9a-f]+, ligne [0-9]+ -> convertisseur [0-9]+" "son : carte Intel HD Audio, sortie réglée"
+verifier son "WAV : son de 1\\.0[0-4] s, (43[5-9]|44[0-5]) Hz" "son : ton de 440 Hz pendant 1 s, mesuré dans l'enregistrement"
+verifier sonv "Son : virtio-sound, flux [0-9]+ sur [0-9]+, 48 kHz" "son : carte virtio-sound, flux de sortie réglé"
+verifier sonv "WAV : son de 1\\.0[0-4] s, (43[5-9]|44[0-5]) Hz" "son : ton de 440 Hz par virtio-sound, mesuré"
+verifier bureau1 "Monde : son pret" "son : sons du monde calculés"
+verifier bureau1 "Monde : son du programme [0-9]+ entendu depuis son ecran" "son : programme entendu depuis son écran"
+verifier bureau1 "WAV : son de [0-9.]+ s" "son : le monde s'entend (enregistrement)"
 verifier extinction "QEMU arrete seul" "test-extinction : machine éteinte"
 verifier redemarrage "QEMU arrete seul" "test-redemarrage : machine redémarrée"
 verifier panne "PANNE : Exception 6 : instruction invalide" "test-panne : écran d'erreur (exception)"

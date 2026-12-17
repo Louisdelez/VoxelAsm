@@ -51,21 +51,28 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     signaux, contexte donné aux gestionnaires de signaux ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
-    options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée), marque `MAGIE` à
-    changer quand elle change ;
+    options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son ; son du monde),
+    marque `MAGIE` à changer quand elle change ;
   - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
     `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
     4096 octets avec sommes de contrôle (CRC-32C), deux entêtes alternés, instantanés, nettoyage qui recopie le
     vivant. Sur sa propre partition : type MBR `0x7F`, ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970` ; le noyau
     ne prépare qu'une partition dont les deux premiers blocs sont vides. C'est le seul stockage du monde (FAT32 :
     clés et disques d'échange) ;
+  - `medias/` — lecture des médias (bibliothèque `no_std`, utilisée par le moteur du monde, testée sur le Mac
+    par `make medias-test`) : images PNG, JPEG (séquentiel et progressif) et PPM, sons WAV et FLAC, vidéo AVI
+    (MJPEG ou RVB brut, son PCM), rééchantillonnage ; un fichier abîmé donne une erreur, jamais une panique.
+    Fichiers d'essai dans `medias/essais`, refaits par `tools/medias-essais.py` avec les outils de macOS
+    (`sips`, `afconvert`, ImageIO par `tools/jpeg-progressif.c`) ;
   - `monde/` — le moteur du monde → `VOXELASM/MONDE.ELF` : une bibliothèque (génération, lumière, maillage,
     tramage, joueur : toute la logique, testée sur le Mac par `make monde-test`) et un exécutable (lien avec le
     noyau, allocateur, `memcpy`…, équipe d'une tâche par cœur, boucle du jeu). Compilé pour la cible
     `x86_64-unknown-linux-musl` (sa bibliothèque `core` utilise SSE ; rien de Linux n'est utilisé), lié par
     `rust-lld` en ELF statique à `0xFFFFFFFFC0000000` (`monde/link.ld`, réglages dans `.cargo/config.toml`). Le
     chargeur le lit, le noyau le projette (droits du noyau, pages protégées selon ses segments) et le lance dans
-    une tâche dont les registres SSE sont sauvés ; il prend alors l'écran, le clavier et la souris.
+    une tâche dont les registres SSE sont sauvés ; il prend alors l'écran, le clavier et la souris. Compilé
+    **sans zone rouge** (`-C no-redzone=yes`) : avec les droits du noyau, une interruption écrit sous son
+    pointeur de pile ; `make` refuse un `MONDE.ELF` qui en utiliserait une.
 - Programmes (`programmes/`, espace de travail Cargo à part, sorties dans `build/cargo-programmes`) : exécutables
   ELF statiques à `0x400000` (`programmes/programme.ld`), cible `x86_64-unknown-none` ; bibliothèque Rust
   `programmes/voxel`, bibliothèque C `programmes/libc` (compilée par le `clang` de Xcode,
@@ -96,7 +103,9 @@ fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrate
 ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; en survie, sol creusé et
 ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
 pour ne pas le lancer ; le bureau : documents, coffres-dossiers, index, incinérateur, quai d'échange avec une
-clé USB, programme sur un écran du monde, option `test-bureau`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
+clé USB, programme sur un écran du monde, toile, bobine et cristal sonore ouverts, option `test-bureau`), son
+(carte Intel HD Audio enregistrée par QEMU dans un WAV puis mesurée : ton de 440 Hz, sons du monde et d'un
+programme ; option `test-son`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
 la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
@@ -131,7 +140,8 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
   partition 2 magasin du monde (`MAGASIN_MIO`, 256 par défaut), prête à écrire sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min)
 - `make monde-test` — tests du moteur du monde sur le Mac ; `make magasin-test` — tests du magasin (coupures de
-  courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares)
+  courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares) ; `make medias-test` — tests des
+  médias (fichiers d'essai, et des milliers de copies abîmées)
 - `make qemu-test` — test automatique dans QEMU/OVMF ; `make qemu` — même chose dans une fenêtre
 - `make v1`, `make v1-run`, `make v1-image`, `make v1-qemu-test`, `make v1-qemu-test-systeme` — la version 1
   (`make deps` d'abord pour NASM) ; ses sorties vont dans `v1/build/`

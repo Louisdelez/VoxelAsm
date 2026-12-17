@@ -20,7 +20,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | F | Magasin du monde : transactions, sommes de contrôle, instantanés, enregistrement continu | ✅ |
 | G | Survie : sac, recettes, outils, vie et faim, créatures, coffres, couchette, portes, trois modes | ✅ |
 | H | Le monde devient le bureau : documents, coffres-dossiers, index, incinérateur, quai USB, écrans | ✅ |
-| I – Q | Programmes, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+| I | Son et médias : Intel HD Audio et virtio-sound, sons du jeu en 3D, PNG, JPEG, WAV, FLAC, vidéo AVI | ✅ |
+| J – Q | Machines, circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+
+![Phase I : une toile (image JPEG d'une clé USB) ouverte dans le monde](docs/images/phase-i.png)
 
 ![Phase H : un programme sur un écran du monde, coffres-dossiers, et le guide de l'index](docs/images/phase-h.png)
 

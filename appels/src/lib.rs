@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -99,6 +99,13 @@ pub const MONTRER: u64 = 34;
 /// rien n'est arrivé dans le délai (`u64::MAX` : sans limite). Le programme ne reçoit clavier et souris que
 /// quand le joueur a pris en main son écran.
 pub const ENTREE: u64 = 35;
+/// `son(adresse, trames, delai_ms)` → trames prises : `trames` paires (gauche, droite) de `i16` à 48 kHz. Le
+/// son part de l'écran du programme, dans le monde (plus fort de près). Attend qu'il y ait de la place au plus
+/// `delai_ms` (`u64::MAX` : sans limite) ; [`EVIDE`] si rien n'a pu être pris.
+pub const SON: u64 = 36;
+/// Fréquence du son des programmes, et ce qu'il peut attendre d'être joué (une demi-seconde).
+pub const SON_FREQUENCE: u32 = 48_000;
+pub const SON_TRAMES_MAX: u64 = 24_000;
 
 pub const ECRAN_LARGEUR_MAX: u64 = 1280;
 pub const ECRAN_HAUTEUR_MAX: u64 = 800;

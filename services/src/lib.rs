@@ -8,7 +8,9 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND3");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND4");
+/// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
+pub const SON_ANNEAU: usize = 12_288;
 
 pub use appels::{self, Entree};
 
@@ -184,6 +186,13 @@ pub struct Services {
         extern "sysv64" fn(numero: u64, deja: u64, pixels: *mut u32, capacite: usize, sortie: *mut ImageProgramme) -> bool,
     /// Donne une entrée (clavier, souris) à un programme ; faux s'il n'est pas en marche.
     pub programme_entree: extern "sysv64" fn(numero: u64, entree: *const Entree) -> bool,
+    /// Prend le son d'un programme : au plus `capacite` trames (gauche, droite, 48 kHz) ; rend le nombre prises,
+    /// −1 s'il n'est pas en marche.
+    pub programme_son: extern "sysv64" fn(numero: u64, trames: *mut [i16; 2], capacite: usize) -> i64,
+    /// Sortie du son : trames qu'on peut déposer maintenant (0 : pas de carte son).
+    pub son_place: extern "sysv64" fn() -> usize,
+    /// Dépose des trames (gauche, droite, 48 kHz) ; rend le nombre prises.
+    pub son_ecrire: extern "sysv64" fn(trames: *const [i16; 2], nombre: usize) -> usize,
 }
 
 impl Services {
