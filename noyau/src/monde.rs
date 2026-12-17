@@ -153,6 +153,7 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         programme_repondre: s_programme_repondre,
         code_installer: s_code_installer,
         code_retirer: s_code_retirer,
+        reseau: s_reseau,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -321,17 +322,7 @@ extern "sysv64" fn s_magasin_etat(sortie: *mut EtatMagasin) -> bool {
 }
 
 extern "sysv64" fn s_aleatoire() -> u64 {
-    if cpu::cpuid(1)[2] & (1 << 30) != 0 {
-        for _ in 0..10 {
-            let (v, ok): (u64, u8);
-            unsafe { core::arch::asm!("rdrand {}", "setc {}", out(reg) v, out(reg_byte) ok, options(nomem, nostack)) };
-            if ok != 0 {
-                return v;
-            }
-        }
-    }
-    let t = unsafe { core::arch::x86_64::_rdtsc() };
-    (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ horloge::ns().rotate_left(17)
+    cpu::aleatoire()
 }
 
 // --- Date, fichiers, programmes ---------------------------------------------------------------------------------
@@ -471,6 +462,132 @@ extern "sysv64" fn s_code_retirer(c: *const u8, n: usize) {
         return;
     }
     memoire::retirer(v, (n as u64).div_ceil(PAGE));
+}
+
+// --- Réseau du monde -------------------------------------------------------------------------------------------
+
+/// Les prises ouvertes par le monde (poignée = index + 1).
+static PRISES: crate::verrou::Verrou<alloc::vec::Vec<Option<alloc::sync::Arc<crate::reseau::Prise>>>> = crate::verrou::Verrou::new(alloc::vec::Vec::new());
+
+fn prise_monde(h: u64, genre: crate::reseau::GenrePrise) -> Result<alloc::sync::Arc<crate::reseau::Prise>, i64> {
+    let t = PRISES.prendre();
+    match t.get((h as usize).wrapping_sub(1)) {
+        Some(Some(p)) if p.genre == genre => Ok(p.clone()),
+        _ => Err(-appels::EOBJET),
+    }
+}
+
+fn ajouter_prise(id: ::reseau::Id, genre: crate::reseau::GenrePrise) -> i64 {
+    let p = alloc::sync::Arc::new(crate::reseau::Prise { id, genre });
+    let mut t = PRISES.prendre();
+    if let Some(i) = t.iter().position(Option::is_none) {
+        t[i] = Some(p);
+        return i as i64 + 1;
+    }
+    t.push(Some(p));
+    t.len() as i64
+}
+
+extern "sysv64" fn s_reseau(op: u32, args: *mut [u64; 4], tampon: *mut u8, n: usize) -> i64 {
+    use crate::reseau::{GenrePrise, attendre, avec, pile};
+    use ::reseau::tcp::Etat;
+    use appels::reseau::{ip_vers_nombre, nombre_vers_ip};
+    use services::reseau::*;
+    let a = unsafe { &mut *args };
+    let t = || unsafe { core::slice::from_raw_parts_mut(tampon, n) };
+    let r: Result<i64, i64> = (|| match op {
+        ETAT => {
+            let e = crate::reseau::etat().ok_or(-appels::ERESEAU)?;
+            let o = unsafe { core::slice::from_raw_parts((&raw const e).cast::<u8>(), size_of::<appels::reseau::EtatReseau>()) };
+            let t = t();
+            let k = o.len().min(t.len());
+            t[..k].copy_from_slice(&o[..k]);
+            Ok(0)
+        }
+        RESOUDRE => {
+            let nom = core::str::from_utf8(t()).map_err(|_| -appels::EINVALIDE)?;
+            crate::reseau::resoudre(nom, a[0]).map(|ip| ip_vers_nombre(ip) as i64).map_err(crate::reseau::erreur_reseau)
+        }
+        CONNECTER => {
+            let id = pile(|r| r.tcp_connecter(nombre_vers_ip(a[0]), a[1] as u16))?;
+            let h = ajouter_prise(id, GenrePrise::Tcp);
+            attendre(a[2], |r| !matches!(r.tcp_etat(id), Some(Etat::SynEnvoye | Etat::SynRecu)));
+            match avec(|r| (r.tcp_etat(id), r.tcp_erreur(id))) {
+                Some((Some(Etat::Etabli | Etat::AttenteFermeture), _)) => Ok(h),
+                x => {
+                    PRISES.prendre()[h as usize - 1] = None;
+                    Err(match x {
+                        Some((_, Some(e))) => crate::reseau::erreur_reseau(e),
+                        _ => -appels::EDELAI,
+                    })
+                }
+            }
+        }
+        ECOUTER => Ok(ajouter_prise(pile(|r| r.tcp_ecouter(a[0] as u16))?, GenrePrise::Ecouteur)),
+        ACCEPTER => {
+            let e = prise_monde(a[0], GenrePrise::Ecouteur)?;
+            if !attendre(a[1], |r| r.tcp_peut_accepter(e.id)) {
+                return Err(-appels::EVIDE);
+            }
+            let c = pile(|r| r.tcp_accepter(e.id))?.ok_or(-appels::EVIDE)?;
+            Ok(ajouter_prise(c, GenrePrise::Tcp))
+        }
+        LIRE => {
+            let c = prise_monde(a[0], GenrePrise::Tcp)?;
+            if !attendre(a[1], |r| r.tcp_lisible(c.id)) {
+                return Err(-appels::EVIDE);
+            }
+            pile(|r| r.tcp_lire(c.id, t())).map(|k| k as i64)
+        }
+        ECRIRE => {
+            let c = prise_monde(a[0], GenrePrise::Tcp)?;
+            let d = t();
+            let mut fait = 0;
+            while fait < d.len() {
+                fait += pile(|r| r.tcp_envoyer(c.id, &d[fait..]))?;
+                if fait < d.len() {
+                    attendre(100, |r| r.tcp_place(c.id) > 0 || r.tcp_erreur(c.id).is_some());
+                }
+            }
+            Ok(d.len() as i64)
+        }
+        FERMER => {
+            let mut p = PRISES.prendre();
+            match p.get_mut((a[0] as usize).wrapping_sub(1)) {
+                Some(x @ Some(_)) => {
+                    let prise = x.take();
+                    drop(p);
+                    drop(prise);
+                    Ok(0)
+                }
+                _ => Err(-appels::EOBJET),
+            }
+        }
+        UDP_OUVRIR => Ok(ajouter_prise(pile(|r| r.udp_ouvrir(a[0] as u16))?, GenrePrise::Udp)),
+        UDP_ENVOYER => {
+            let u = prise_monde(a[0], GenrePrise::Udp)?;
+            pile(|r| r.udp_envoyer(u.id, nombre_vers_ip(a[1]), a[2] as u16, t())).map(|_| 0)
+        }
+        UDP_RECEVOIR => {
+            let u = prise_monde(a[0], GenrePrise::Udp)?;
+            if !attendre(a[1], |r| r.udp_attend(u.id)) {
+                return Err(-appels::EVIDE);
+            }
+            let (ip, port, d) = pile(|r| r.udp_recevoir(u.id))?.ok_or(-appels::EVIDE)?;
+            let t = t();
+            let k = d.len().min(t.len());
+            t[..k].copy_from_slice(&d[..k]);
+            a[3] = (ip_vers_nombre(ip) << 16) | u64::from(port);
+            Ok(d.len() as i64)
+        }
+        DISTANT => {
+            let c = prise_monde(a[0], GenrePrise::Tcp)?;
+            let (ip, port) = avec(|r| r.tcp_distant(c.id)).flatten().ok_or(-appels::EOBJET)?;
+            Ok(((ip_vers_nombre(ip) << 16) | u64::from(port)) as i64)
+        }
+        _ => Err(-appels::EINCONNU),
+    })();
+    r.unwrap_or_else(|e| e)
 }
 
 extern "sysv64" fn s_programme_repondre(pid: u64, id: u64, statut: i64, o: *const u8, n: usize) -> bool {

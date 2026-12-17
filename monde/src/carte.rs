@@ -203,6 +203,11 @@ impl Carte {
         })
     }
 
+    /// Toutes les colonnes changées et leurs blocs changés.
+    pub fn modifications(&self) -> impl Iterator<Item = ((i32, i32), &[(u16, u8)])> + '_ {
+        self.modifications.iter().map(|(&c, m)| (c, m.as_slice()))
+    }
+
     /// Nombre de modifications gardées.
     pub fn nombre_modifications(&self) -> usize {
         self.modifications.values().map(Vec::len).sum()

@@ -119,6 +119,21 @@ pub fn permettre_interruptions() {
     unsafe { asm!("sti", options(nomem, nostack)) };
 }
 
+/// Du hasard : l'instruction RDRAND si le processeur l'a, sinon le compteur de cycles mélangé.
+pub fn aleatoire() -> u64 {
+    if cpuid(1)[2] & (1 << 30) != 0 {
+        for _ in 0..10 {
+            let (v, ok): (u64, u8);
+            unsafe { core::arch::asm!("rdrand {}", "setc {}", out(reg) v, out(reg_byte) ok, options(nomem, nostack)) };
+            if ok != 0 {
+                return v;
+            }
+        }
+    }
+    let t = tsc();
+    (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ crate::horloge::ns().rotate_left(17)
+}
+
 pub fn cpuid(feuille: u32) -> [u32; 4] {
     let r = core::arch::x86_64::__cpuid(feuille);
     [r.eax, r.ebx, r.ecx, r.edx]

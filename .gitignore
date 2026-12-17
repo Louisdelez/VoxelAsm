@@ -5,3 +5,5 @@ tools/.deps/
 *.o
 .DS_Store
 tools/rust/
+tools/racines/
+cles/

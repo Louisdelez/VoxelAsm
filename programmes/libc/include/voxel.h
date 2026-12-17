@@ -11,10 +11,11 @@ enum {
     V_RECEVOIR = 20, V_PARTAGE = 21, V_PROJETER_PARTAGE = 22, V_REGLER_FS = 23, V_ATTENDRE_ADRESSE = 24,
     V_REVEILLER_ADRESSE = 25, V_DOSSIER = 26, V_FIL_NUMERO = 27, V_SUPPRIMER = 28, V_CREER_DOSSIER = 29,
     V_TAILLE = 30, V_POSITIONNER = 31, V_DATE = 32, V_ECRAN = 33, V_MONTRER = 34, V_ENTREE = 35, V_SON = 36,
-    V_MONDE = 37,
+    V_MONDE = 37, V_RESEAU_ETAT = 38, V_RESOUDRE = 39, V_CONNECTER = 40, V_ECOUTER = 41, V_ACCEPTER = 42,
+    V_UDP_OUVRIR = 43, V_UDP_ENVOYER = 44, V_UDP_RECEVOIR = 45, V_ECHO = 46, V_ALEATOIRE = 47,
 };
 enum { V_LECTURE = 0, V_ECRITURE = 1, V_AJOUT = 2 };
-enum { V_DROIT_LIRE = 1, V_DROIT_ECRIRE = 2, V_DROIT_LANCER = 4, V_DROIT_SIGNAUX = 8, V_DROIT_DOCUMENTS = 16 };
+enum { V_DROIT_LIRE = 1, V_DROIT_ECRIRE = 2, V_DROIT_LANCER = 4, V_DROIT_SIGNAUX = 8, V_DROIT_DOCUMENTS = 16, V_DROIT_RESEAU = 32 };
 
 static inline int64_t voxel_appel(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
     int64_t r;
@@ -88,5 +89,34 @@ long voxel_document_ecrire(uint32_t id, const char *nom, const void *contenu, si
 int voxel_circuit_entree(void);
 /* La machine alimente (valeur 1) ou non (0) ses six voisins ; 0, ou -1 (errno). */
 int voxel_circuit_sortie(int valeur);
+
+
+/* ---- Réseau (droit V_DROIT_RESEAU) ------------------------------------------------------------------------- */
+
+/* Une adresse IPv4 a.b.c.d en nombre. */
+#define VOXEL_IP(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
+
+struct voxel_reseau {
+    uint8_t mac[6];
+    uint8_t origine; /* 0 : pas d'adresse, 1 : DHCP, 2 : lien local, 3 : fixe */
+    uint8_t lien;
+    uint8_t ip[4], masque[4], passerelle[4], dns[4];
+    uint64_t recues, emises;
+};
+int voxel_reseau_etat(struct voxel_reseau *e);
+/* L'adresse d'un nom (DNS) dans *ip ; 0, ou -1 (errno). */
+int voxel_resoudre(const char *nom, uint32_t *ip, uint64_t delai_ms);
+/* Une connexion TCP : un descripteur pour read, write et close (read rend 0 quand l'autre a fermé). */
+int voxel_connecter(uint32_t ip, uint16_t port, uint64_t delai_ms);
+int voxel_ecouter(uint16_t port);
+int voxel_accepter(int ecouteur, uint64_t delai_ms);
+/* Lit au plus n octets, au plus delai_ms ; -1 et errno EAGAIN si rien n'est venu. */
+long voxel_recevoir(int connexion, void *tampon, size_t n, uint64_t delai_ms);
+/* Prises UDP (port 0 : un port libre) ; l'adresse 0xFFFFFFFF diffuse sur le réseau local. */
+int voxel_udp(uint16_t port);
+int voxel_udp_envoyer(int prise, uint32_t ip, uint16_t port, const void *d, size_t n);
+long voxel_udp_recevoir(int prise, void *tampon, size_t n, uint64_t delai_ms, uint32_t *ip, uint16_t *port);
+/* Temps d'un aller-retour (écho ICMP) en ms, ou -1. */
+long voxel_echo(uint32_t ip, uint64_t delai_ms);
 
 #endif

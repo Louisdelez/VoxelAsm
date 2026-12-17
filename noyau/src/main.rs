@@ -13,6 +13,10 @@
 //! `test-panne` (exception), `test-panique`, `test-ecriture` (écriture dans le code du noyau, interdite),
 //! `test-pile` (débordement de pile d'une tâche), `test-redemarrage`, `test-extinction` (au bout d'une seconde),
 //! `test-fichiers` (écritures et lectures sur chaque volume FAT32).
+//!
+//! Réseau : `dns=a.b.c.d[:port]` (serveur de noms, sinon celui du DHCP), `ntp=nom[:port]` (heure, sinon
+//! pool.ntp.org), `ip=a.b.c.d/masque[/passerelle]` (adresse fixe, sinon DHCP) ; `test-reseau=a.b.c.d:port` lance
+//! les programmes d'essai SONDE et RESEAUC vers ce serveur (`tools/reseau-essai.py`).
 
 #![no_std]
 #![no_main]
@@ -59,6 +63,7 @@ mod panne;
 mod partitions;
 mod pci;
 mod processus;
+mod reseau;
 mod police;
 mod ps2;
 mod rtc;
@@ -110,7 +115,7 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let _ = write!(console, "VoxelAsm");
     console.a_la_ligne();
     console.echelle = echelle;
-    let _ = write!(console, "Le système démarre (noyau en Rust, phase K)\n\n");
+    let _ = write!(console, "Le système démarre (noyau en Rust, phase L)\n\n");
     *CONSOLE.prendre() = Some(console);
 
     let mut tampon = [0u8; 48];
@@ -223,7 +228,11 @@ extern "sysv64" fn suite(infos: u64) -> ! {
                     journal!("Son : {}\n", d);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(d) = reseau::init(f, infos.options()) {
+                    afficher!("Réseau : {}\n", d);
+                }
+            }
         }
     }
     for d in disques::liste() {
@@ -240,7 +249,10 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     let demarrage = volumes(infos);
     if demarrage.is_some() && !infos.option("sans-programmes") {
         taches::lancer("programmes", lancer_programmes, 0);
-
+    }
+    if let Some(serveur) = infos.options().split_ascii_whitespace().find_map(|o| o.strip_prefix("test-reseau=")) {
+        let serveur = alloc::boxed::Box::new(alloc::string::String::from(serveur));
+        taches::lancer("essai-reseau", essai_reseau, alloc::boxed::Box::into_raw(serveur) as usize);
     }
     if infos.option("test-son") && son::present() {
         taches::lancer("essai-son", |_| {
@@ -429,6 +441,21 @@ fn lancer_programmes(_: usize) {
     let (_, lances, arretes) = processus::bilan();
     journal!("Programmes : {} lances, {} arretes par une faute ou un signal, le systeme continue\n", lances, arretes);
 
+}
+
+/// Les programmes d'essai du réseau, l'un après l'autre (le second ne s'en sert que pour son écoute).
+fn essai_reseau(arg: usize) {
+    let serveur = *unsafe { alloc::boxed::Box::from_raw(arg as *mut alloc::string::String) };
+    for (nom, arguments) in [("SONDE", alloc::format!("{} 7000", serveur)), ("RESEAUC", serveur.clone())] {
+        let chemin = alloc::format!("/VOXELASM/PROGRAMMES/{}.ELF", nom);
+        match processus::lancer_programme(&chemin, &arguments, appels::DROIT_RESEAU | appels::DROIT_LIRE) {
+            Ok(pid) => {
+                let code = processus::attendre(pid).unwrap_or(-1);
+                journal!("Programme {} (processus {}) : code {}\n", nom, pid, code);
+            }
+            Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),
+        }
+    }
 }
 
 /// Essai des fichiers sur le volume de démarrage : compteur de démarrages, dossier et nom long, suppression.

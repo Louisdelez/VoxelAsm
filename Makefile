@@ -19,7 +19,8 @@ MONDE     := $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/monde
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme programmes image clean rust-deps deps qemu-deps qemu qemu-test monde-test magasin-test medias-test v1 v1-%
+.PHONY: all systeme programmes image clean rust-deps deps qemu-deps racines-deps qemu qemu-test monde-test magasin-test medias-test \
+	reseau-test chiffre-test v1 v1-%
 
 all: systeme
 
@@ -34,11 +35,18 @@ deps:
 qemu-deps:
 	./tools/fetch-qemu.sh
 
+# Racines de confiance du client TLS (paquet de Mozilla publié par curl.se, daté et vérifié), une seule fois.
+racines-deps:
+	./tools/fetch-racines.sh
+tools/racines/cacert.pem:
+	./tools/fetch-racines.sh
+
 # Chargeur UEFI, noyau et programmes (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
 #   EFI/BOOT/BOOTX64.EFI  le chargeur        VOXELASM/NOYAU.ELF  le noyau
 #   VOXELASM/MONDE.ELF  le moteur du monde (compilé à part, avec SSE : cible x86_64-unknown-linux-musl, sans Linux)
 #   VOXELASM/PROGRAMMES/*.ELF  les programmes (Rust et C)
-systeme: | $(BUILD)
+#   VOXELASM/RACINES.BIN  les racines de confiance de TLS (certificats DER bout à bout)
+systeme: tools/racines/cacert.pem | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
 	$(CARGO) build $(CARGO_FLAGS) -p noyau --target x86_64-unknown-none
@@ -51,6 +59,7 @@ systeme: | $(BUILD)
 	cp $(CHARGEUR) $(ESP)/EFI/BOOT/BOOTX64.EFI
 	cp $(NOYAU) $(ESP)/VOXELASM/NOYAU.ELF
 	cp $(MONDE) $(ESP)/VOXELASM/MONDE.ELF
+	/usr/bin/python3 -I tools/racines.py tools/racines/cacert.pem $(ESP)/VOXELASM/RACINES.BIN
 	$(MAKE) --no-print-directory programmes
 
 # Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
@@ -59,7 +68,7 @@ systeme: | $(BUILD)
 LLD        := tools/rust/lib/rustlib/x86_64-apple-darwin/bin/rust-lld
 PROG_CARGO := $(CURDIR)/$(BUILD)/cargo-programmes
 PROG_RUST  := bonjour fils plante messager echo gardien ardoise console pupitre calculateur chevalet visionneuse \
-              phonographe projecteur
+              phonographe projecteur sonde antenne
 PROG_C     := $(basename $(notdir $(wildcard programmes/c/*.c)))
 PROG_ESP   := $(ESP)/VOXELASM/PROGRAMMES
 CFLAGS_PROG := -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlibinc \
@@ -68,6 +77,8 @@ LIBC_OBJ   := $(patsubst programmes/libc/src/%.c,$(BUILD)/programmes-c/libc/%.o,
 LIBC_H     := $(wildcard programmes/libc/include/*.h programmes/libc/include/sys/*.h programmes/libc/src/*.h)
 
 programmes: $(LIBC_OBJ) $(PROG_C:%=$(BUILD)/programmes-c/%.o)
+	@# La clé des mises à jour : la privée reste dans cles/ (ignoré par git), la publique va dans l'antenne.
+	/usr/bin/python3 -I tools/maj.py cle cles/maj.cle $(BUILD)/maj.pub
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-T$(CURDIR)/programmes/programme.ld" CARGO_TARGET_DIR=$(PROG_CARGO) \
 		$(CARGO) build $(CARGO_FLAGS) --manifest-path programmes/Cargo.toml --target x86_64-unknown-none
 	mkdir -p $(PROG_ESP)
@@ -129,8 +140,17 @@ magasin-test:
 medias-test:
 	$(CARGO) test --offline --locked --release -p medias --target x86_64-apple-darwin
 
+# Tests de la pile réseau (IP, ARP, ICMP, UDP, TCP avec pertes, DHCP, DNS, NTP) sur un réseau simulé.
+reseau-test:
+	$(CARGO) test --offline --locked --release -p reseau --target x86_64-apple-darwin
+
+# Tests du chiffrement (vecteurs des normes, valeurs de Python), des certificats (PKI faite par l'openssl de
+# macOS) et du client TLS 1.3 contre le serveur TLS d'openssl ; les racines de Mozilla doivent toutes se lire.
+chiffre-test: tools/racines/cacert.pem
+	VOXEL_RACINES=$(CURDIR)/tools/racines/cacert.pem $(CARGO) test --offline --locked --release -p chiffre --target x86_64-apple-darwin
+
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: monde-test magasin-test medias-test systeme
+qemu-test: monde-test magasin-test medias-test reseau-test chiffre-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

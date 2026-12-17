@@ -30,3 +30,4 @@ pub mod survie;
 pub mod sauvegarde;
 pub mod sons;
 pub mod textures;
+pub mod visite;

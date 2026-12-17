@@ -137,6 +137,7 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0x6E7680, 0x1E2024, Circuit, 16, 6, 0),    // vérin sorti
     r(0xB8BEC6, 0x8E9298, Circuit, 10, 7, 0),    // tige
     r(0x5A5E66, 0xB06A3A, Circuit, 16, 3, 0),    // socle
+    r(0x3A4048, 0x7AD0E8, Machine, 14, 5, 7),    // antenne : mât et ondes
 ];
 
 /// Emblèmes des circuits (10 × 10, comme ceux des machines).
@@ -172,7 +173,7 @@ const EMBLEMES_CIRCUITS: [[u16; 10]; 15] = [
 ];
 
 /// Emblèmes des machines (10 × 10, un bit par pixel, ligne par ligne du haut ; bit 9 à gauche).
-const EMBLEMES: [[u16; 10]; 7] = [
+const EMBLEMES: [[u16; 10]; 8] = [
     // console : « >_ »
     [0, 0b1000000000, 0b0100000000, 0b0010000000, 0b0100000000, 0b1000000000, 0, 0, 0b0000111111, 0],
     // pupitre : lignes de texte
@@ -187,6 +188,8 @@ const EMBLEMES: [[u16; 10]; 7] = [
     [0b0000001111, 0b0000011111, 0b0000111111, 0b0001110000, 0b0011100000, 0b0011000000, 0b0110000000, 0b1111111000, 0b1111111000, 0],
     // projecteur : lentille et faisceau
     [0, 0b0000000011, 0b0111000110, 0b1111101100, 0b1111111000, 0b1111111000, 0b1111101100, 0b0111000110, 0b0000000011, 0],
+    // antenne : mât et ondes
+    [0b1000000001, 0b0100110010, 0b1001001001, 0b0010110100, 0b0000110000, 0b0000110000, 0b0000110000, 0b0001111000, 0b0011111100, 0],
 ];
 
 #[inline]

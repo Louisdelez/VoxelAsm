@@ -83,7 +83,7 @@ pub fn ciel_ouvert(carte: &Carte, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// Une torche à moins de `r` blocs ?
-fn torche_proche(carte: &Carte, x: i32, y: i32, z: i32, r: i32) -> bool {
+pub fn torche_proche(carte: &Carte, x: i32, y: i32, z: i32, r: i32) -> bool {
     (-r..=r).any(|dy| (-r..=r).any(|dz| (-r..=r).any(|dx| carte.bloc(x + dx, y + dy, z + dz) == blocs::TORCHE)))
 }
 

@@ -153,7 +153,9 @@ impl Console {
             "aide" | "?" => self.dire(
                 "LISTE : documents du coffre\nLIRE n : montre un carnet\nECRIRE nom texte : nouveau carnet\n\
                  AJOUTER n texte : ajoute une ligne\nCALC 1+2*3 : calcule\nHEURE, PROGRAMMES, LANCER nom\n\
-                 COURANT : le circuit ; COURANT 1 / 0 : alimente les voisins\nEFFACER : vide l'ecran",
+                 COURANT : le circuit ; COURANT 1 / 0 : alimente les voisins\n\
+                 RESEAU : la carte ; NOM machine.exemple : son adresse ; PING adresse\n\
+                 TELECHARGER url : range la page dans le coffre\nEFFACER : vide l'ecran",
                 TEXTE,
             ),
             "liste" | "ls" => match documents::liste() {
@@ -257,10 +259,61 @@ impl Console {
                     Err(x) => self.dire(&format!("Circuit : {}", x), ERREUR),
                 }
             }
+            "reseau" => match voxel::reseau::etat() {
+                Ok(e) => {
+                    let t = format!(
+                        "Adresse {} ({}), passerelle {}, noms {}\nTrames : {} recues, {} emises, lien {}",
+                        texte_ip(e.ip),
+                        ["aucune", "DHCP", "lien local", "fixe"][usize::from(e.origine.min(3))],
+                        texte_ip(e.passerelle),
+                        texte_ip(e.dns),
+                        e.recues,
+                        e.emises,
+                        if e.lien != 0 { "etabli" } else { "absent" }
+                    );
+                    println!("reseau : {}", t.replace('\n', " ; "));
+                    self.dire(&t, TEXTE);
+                }
+                Err(x) => self.dire(&format!("Reseau : {}", x), ERREUR),
+            },
+            "nom" | "resoudre" => match voxel::reseau::resoudre(reste, 5000) {
+                Ok(ip) => {
+                    println!("nom : {} -> {}", reste, texte_ip(ip));
+                    self.dire(&format!("{} : {}", reste, texte_ip(ip)), TEXTE);
+                }
+                Err(x) => self.dire(&format!("{} : {}", reste, x), ERREUR),
+            },
+            "ping" => match voxel::reseau::resoudre(reste, 5000).and_then(|ip| voxel::reseau::echo(ip, 2000).map(|ms| (ip, ms))) {
+                Ok((ip, ms)) => {
+                    println!("ping : {} en {} ms", texte_ip(ip), ms);
+                    self.dire(&format!("Reponse de {} en {} ms.", texte_ip(ip), ms), TEXTE);
+                }
+                Err(x) => self.dire(&format!("{} : {}", reste, x), ERREUR),
+            },
+            "telecharger" | "wget" => self.telecharger(reste),
             "effacer" | "clear" => self.lignes.clear(),
             "echo" => self.dire(reste, TEXTE),
             _ if ligne.starts_with(|c: char| c.is_ascii_digit() || c == '(' || c == '-') => self.calculer(ligne),
             _ => self.dire(&format!("Commande inconnue : {} (AIDE)", cmd), ERREUR),
+        }
+    }
+
+    fn telecharger(&mut self, url: &str) {
+        self.dire(&format!("Telechargement de {}...", url), TEXTE);
+        self.dessiner();
+        let r = match voxel::http::obtenir(url) {
+            Ok(r) if r.code == 200 => r,
+            Ok(r) => return self.dire(&format!("Le serveur repond {}.", r.code), ERREUR),
+            Err(x) => return self.dire(&x, ERREUR),
+        };
+        let nom = url.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty() && !n.contains(':')).unwrap_or("page.html");
+        let nom = if nom.contains('.') { String::from(nom) } else { format!("{}.html", nom) };
+        match documents::ecrire(0, &nom, &r.corps) {
+            Ok(id) => {
+                println!("telecharger : {} ({} octets, document {})", nom, r.corps.len(), id);
+                self.dire(&format!("{} range dans le coffre ({}).", nom, taille(r.corps.len() as u64)), TEXTE);
+            }
+            Err(x) => self.dire(&format!("Pas range : {}", x), ERREUR),
         }
     }
 
@@ -295,6 +348,10 @@ impl Console {
         }
         e.montrer();
     }
+}
+
+fn texte_ip(ip: [u8; 4]) -> String {
+    voxel::reseau::texte_ip(ip)
 }
 
 fn taille(n: u64) -> String {

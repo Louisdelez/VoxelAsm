@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -113,6 +113,60 @@ pub const SON_TRAMES_MAX: u64 = 24_000;
 pub const MONDE: u64 = 37;
 pub const MONDE_REQUETE_MAX: u64 = 8 << 20;
 
+// --- Réseau (droit DROIT_RESEAU) ---------------------------------------------------------------------------------
+// Une adresse IPv4 a.b.c.d se passe en nombre : (a << 24) | (b << 16) | (c << 8) | d.
+
+/// `(sortie: *mut EtatReseau)` → 0 ; `ERESEAU` sans carte.
+pub const RESEAU_ETAT: u64 = 38;
+/// `(nom, longueur, délai ms)` → adresse IPv4 (DNS ; une adresse écrite « a.b.c.d » est rendue telle quelle).
+pub const RESOUDRE: u64 = 39;
+/// `(adresse, port, délai ms)` → objet : une connexion TCP établie. On y lit et écrit par `LIRE` et `ECRIRE`
+/// (`LIRE` rend 0 quand l'autre a fermé), `RECEVOIR` attend au plus un délai ; `FERMER` la ferme proprement.
+pub const CONNECTER: u64 = 40;
+/// `(port)` → objet : un port TCP écouté.
+pub const ECOUTER: u64 = 41;
+/// `(écouteur, délai ms)` → objet : une connexion entrante.
+pub const ACCEPTER: u64 = 42;
+/// `(port ; 0 : un port libre)` → objet : une prise UDP.
+pub const UDP_OUVRIR: u64 = 43;
+/// `(prise, adresse, port, tampon, longueur)` → 0. Adresse 255.255.255.255 : diffusion sur le réseau local.
+pub const UDP_ENVOYER: u64 = 44;
+/// `(prise, tampon, capacité, délai ms, *expéditeur: u64)` → longueur ; l'expéditeur est écrit
+/// `(adresse << 16) | port`.
+pub const UDP_RECEVOIR: u64 = 45;
+/// `(adresse, délai ms)` → durée de l'aller-retour d'un écho ICMP, en ms.
+pub const ECHO: u64 = 46;
+/// `(tampon, n)` : remplit le tampon de hasard (RDRAND, sinon horloge mêlée) ; n ≤ 4096. Sans droit.
+pub const ALEATOIRE: u64 = 47;
+
+pub mod reseau {
+    /// L'état de la carte réseau.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct EtatReseau {
+        pub mac: [u8; 6],
+        /// 0 : pas d'adresse, 1 : DHCP, 2 : lien local (169.254.x.y), 3 : fixe.
+        pub origine: u8,
+        /// 1 si le lien est établi (câble branché).
+        pub lien: u8,
+        pub ip: [u8; 4],
+        pub masque: [u8; 4],
+        pub passerelle: [u8; 4],
+        pub dns: [u8; 4],
+        /// Trames reçues, émises.
+        pub recues: u64,
+        pub emises: u64,
+    }
+
+    pub fn ip_vers_nombre(ip: [u8; 4]) -> u64 {
+        u64::from(u32::from_be_bytes(ip))
+    }
+
+    pub fn nombre_vers_ip(n: u64) -> [u8; 4] {
+        (n as u32).to_be_bytes()
+    }
+}
+
 /// Les demandes au monde (appel [`MONDE`]) : le premier octet dit laquelle, les nombres sont en petit-boutiste.
 /// Les documents sont ceux du coffre posé contre la machine.
 pub mod monde {
@@ -128,6 +182,19 @@ pub mod monde {
     pub const CIRCUIT_LIRE: u8 = 4;
     /// `[CIRCUIT_ECRIRE, v: u8]` → rien : la machine alimente (1) ou non (0) ses six voisins.
     pub const CIRCUIT_ECRIRE: u8 = 5;
+    /// `[ANTENNE, op: u8, texte…]` : les visites entre mondes (machine antenne). Ops : [`ANTENNE_ETAT`] → un
+    /// texte, une ligne par fait (`nom N`, `adresse A`, `ouvert code C` | `visite NOM` | `visite en route` |
+    /// `ferme`, `present ID NOM`, `voisin IP:PORT NOM`) ; [`ANTENNE_OUVRIR`] code ; [`ANTENNE_FERMER`] ;
+    /// [`ANTENNE_VISITER`] `ip[:port] code` ; [`ANTENNE_RENTRER`] ; [`ANTENNE_DIRE`] texte. Les autres rendent
+    /// rien, ou une erreur : [`crate::EINVALIDE`] (code trop court, adresse illisible), [`crate::EPRIS`] (déjà en
+    /// visite).
+    pub const ANTENNE: u8 = 6;
+    pub const ANTENNE_ETAT: u8 = 0;
+    pub const ANTENNE_OUVRIR: u8 = 1;
+    pub const ANTENNE_FERMER: u8 = 2;
+    pub const ANTENNE_VISITER: u8 = 3;
+    pub const ANTENNE_RENTRER: u8 = 4;
+    pub const ANTENNE_DIRE: u8 = 5;
     pub const LIRE_MAX: u32 = 1 << 20;
     /// Genres de document.
     pub const CARNET: u8 = 0;
@@ -202,6 +269,18 @@ pub const ETROP: i64 = 13;
 pub const ENONVIDE: i64 = 14;
 /// Plus de place (coffre plein, magasin plein).
 pub const EPLEIN: i64 = 15;
+/// Pas de réseau (pas de carte, pas d'adresse).
+pub const ERESEAU: i64 = 16;
+/// Connexion refusée (rien n'écoute ce port).
+pub const EREFUSE: i64 = 17;
+/// Pas de réponse dans le délai.
+pub const EDELAI: i64 = 18;
+/// Connexion coupée par l'autre bout.
+pub const ECOUPE: i64 = 19;
+/// Nom inconnu.
+pub const ENOM: i64 = 20;
+/// Port déjà pris.
+pub const EPRIS: i64 = 21;
 
 pub fn nom_erreur(e: i64) -> &'static str {
     match e.unsigned_abs() as i64 {
@@ -220,6 +299,12 @@ pub fn nom_erreur(e: i64) -> &'static str {
         ETROP => "trop grand",
         ENONVIDE => "dossier non vide",
         EPLEIN => "plus de place",
+        ERESEAU => "pas de réseau",
+        EREFUSE => "connexion refusée",
+        EDELAI => "pas de réponse",
+        ECOUPE => "connexion coupée",
+        ENOM => "nom inconnu",
+        EPRIS => "port déjà pris",
         _ => "erreur inconnue",
     }
 }
@@ -236,7 +321,9 @@ pub const DROIT_LANCER: u32 = 4;
 pub const DROIT_SIGNAUX: u32 = 8;
 /// Lire et écrire les documents du coffre de sa machine (appel [`MONDE`]).
 pub const DROIT_DOCUMENTS: u32 = 16;
-pub const DROITS_TOUS: u32 = 0x1F;
+/// Se servir du réseau (appels [`RESEAU_ETAT`] à [`ECHO`]).
+pub const DROIT_RESEAU: u32 = 32;
+pub const DROITS_TOUS: u32 = 0x3F;
 
 // --- Signaux ----------------------------------------------------------------------------------------------------
 

@@ -2,7 +2,7 @@
 # sans réseau (--offline) : aucune bibliothèque extérieure pour l'instant.
 [workspace]
 resolver = "3"
-members = ["appels", "demarrage", "chargeur", "noyau", "services", "monde", "magasin", "medias"]
+members = ["appels", "demarrage", "chargeur", "noyau", "services", "monde", "magasin", "medias", "reseau", "chiffre"]
 
 [workspace.package]
 version = "0.1.0"

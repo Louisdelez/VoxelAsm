@@ -1,0 +1,11 @@
+[package]
+name = "reseau"
+description = "Pile réseau sans entrées-sorties : Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, NTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Vérifiée sur le Mac : `make reseau-test` (deux piles reliées par un lien qui perd, double et mélange les
+# trames ; un routeur d'essai qui répond au DHCP et au DNS).
+[lib]
+bench = false

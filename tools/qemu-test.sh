@@ -344,6 +344,71 @@ else:
 PY
 done
 
+# 9. Réseau : la pile (DHCP, noms, heure, TCP, UDP, écho, TLS 1.3) avec la carte virtio-net puis Intel e1000
+# et e1000e, contre le serveur d'essai (tools/reseau-essai.py) et openssl s_server sur le Mac (réseau user de
+# QEMU : le Mac est 10.0.2.2) ; la machine antenne : mises à jour signées (une bonne, une fausse) et téléchargement.
+BASE=47100
+PKI=$ROOT/build/essais/chiffre/pki
+FICHIERS=$ROOT/$OUT/reseau-fichiers
+SERVEURS=
+servir() { "$@" & SERVEURS="$SERVEURS $!"; }
+fin_serveurs() { for p in $SERVEURS; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done; SERVEURS=; }
+trap 'arreter; fin_serveurs' EXIT
+export RESEAU_FICHIERS="$FICHIERS"
+mkdir -p "$FICHIERS" "$OUT/maj-source/PROGRAMMES"
+cp "$PKI/racine.der" "$FICHIERS/"
+printf 'Mise a jour d essai\n' > "$OUT/maj-source/NOTE.TXT"
+cp build/esp/VOXELASM/PROGRAMMES/BONJOUR.ELF "$OUT/maj-source/PROGRAMMES/BONJOUR.ELF"
+/usr/bin/python3 -I tools/maj.py signer cles/maj.cle "$OUT/maj-source" "$FICHIERS/maj" essai-1 NOTE.TXT PROGRAMMES/BONJOUR.ELF > /dev/null
+/usr/bin/python3 -I tools/maj.py cle "$OUT/autre.cle" "$OUT/autre.pub" > /dev/null
+/usr/bin/python3 -I tools/maj.py signer "$OUT/autre.cle" "$OUT/maj-source" "$FICHIERS/fausse" essai-2 NOTE.TXT > /dev/null
+(cd "$PKI" && exec /usr/bin/openssl s_server -quiet -tls1_3 -WWW -accept $((BASE + 443)) -cert feuille.pem -key feuille.key \
+    -CAfile inter.pem > "$ROOT/$OUT/s_server.txt" 2>&1) &
+SERVEURS="$SERVEURS $!"
+OPT_RESEAU="dns=10.0.2.2:$((BASE + 53)) ntp=10.0.2.2:$((BASE + 123)) test-reseau=10.0.2.2:$BASE"
+URL=http://10.0.2.2:$((BASE + 80))/fichier
+image reseau "$OPT_RESEAU sans-programmes test-antenne=~6;miseajour_$URL/fausse;miseajour_$URL/maj;telecharger_http://monde.essai:$((BASE + 80))/bonjour;~4;!voir"
+image reseau-intel "$OPT_RESEAU sans-programmes sans-monde"
+for carte in virtio-net-pci e1000 e1000e; do
+    nom=reseau-$carte; img=reseau-intel
+    [ $carte = virtio-net-pci ] && { nom=reseau; img=reseau; }
+    servir /usr/bin/python3 -I tools/reseau-essai.py $BASE $((BASE + 70)) > "$OUT/$nom-serveur.txt"
+    sleep 0.5
+    lancer $nom $img q35 512 -netdev user,id=n,hostfwd=tcp:127.0.0.1:$((BASE + 70))-:7000 -device $carte,netdev=n
+    attendre "$OUT/$nom.log" "reseauc fini"
+    if [ $nom = reseau ]; then
+        attendre "$OUT/$nom.log" "\[antenne\] antenne : telecharge"
+        sleep 6
+        capture antenne
+    fi
+    monitor "quit"; sleep 1; arreter
+    for p in $SERVEURS; do case "$(ps -o command= -p $p 2>/dev/null)" in *reseau-essai*) kill $p || true; wait $p 2>/dev/null || true;; esac; done
+done
+
+# 10. Antenne entre deux machines reliées par un câble (réseau en prise de QEMU, adresses fixes) : l'hôte
+# ouvre sa boîte aux lettres et son monde ; le visiteur voit le monde voisin, envoie une lettre (puis une avec
+# un mauvais code, refusée) et un document, et visite : il y pose des briques, parle, puis rentre chez lui.
+image hote "ip=192.168.77.1/255.255.255.0 nom=Hote sans-programmes test-antenne=boite_sesame;ouvrir_sesame"
+image visiteur "ip=192.168.77.2/255.255.255.0 nom=Visiteur sans-programmes test-visite=- test-antenne=~6;voisins;lettre_192.168.77.1_sesame_Bonjour_voisin;lettre_192.168.77.1_mauvais_Intrus;boite_pomme;envoyer_boite.txt_192.168.77.1_sesame;visiter_1_sesame;~3;!voir"
+lancer hote hote q35 512 -netdev socket,id=n,listen=127.0.0.1:$((BASE + 77)) -device virtio-net-pci,netdev=n,mac=52:54:00:aa:00:01
+HOTE_PID=$QEMU_PID
+sleep 2
+"$QEMU" -machine q35 -accel "$ACCEL" -smp "$SMP" -m 512 -net none -display none \
+    -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" -drive format=raw,file="$OUT/visiteur.img,snapshot=on" \
+    -serial file:"$OUT/visiteur.log" -monitor unix:"$OUT/visiteur.sock",server,nowait \
+    -netdev socket,id=n,connect=127.0.0.1:$((BASE + 77)) -device virtio-net-pci,netdev=n,mac=52:54:00:aa:00:02 &
+SERVEURS="$SERVEURS $!"
+attendre "$OUT/hote.log" "Antenne : .* change le bloc"
+sleep 2
+capture visite
+attendre "$OUT/visiteur.log" "Antenne : essai fini"
+sleep 6
+SOCK_HOTE=$SOCK; SOCK=$OUT/visiteur.sock
+capture antenne-visiteur
+monitor "quit"; SOCK=$SOCK_HOTE
+monitor "quit"; sleep 1; arreter
+fin_serveurs
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -406,7 +471,7 @@ verifier demarrage-pc "Souris : 7 4 0 0" "pc : mouvement de la souris PS/2"
 verifier demarrage-6g "Memoire : tables du noyau en place, [5-6][0-9][0-9][0-9] Mio libres" "6 Gio : toute la mémoire prise en main"
 # Programmes (phase D), au démarrage q35 et avec 6 Gio.
 P=demarrage
-verifier $P "Processus [0-9]+ : fils lanc.+, droits 0x1f, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
+verifier $P "Processus [0-9]+ : fils lanc.+, droits 0x3f, entr.+e 0x400000" "programmes : chargeur ELF (fils lancé à 0x400000)"
 verifier $P "\\[fils\\] 4 fils : 148933 nombres premiers sous 2000000" "programmes : 4 fils d'exécution sur les cœurs, résultat juste"
 verifier $P "plante : exception 14 \\(d.+faut de page\\) .* adresse 0xffffffff80000000" "programmes : lecture du noyau refusée (défaut de page)"
 verifier $P "plante : exception 13 \\(protection g.+n.+rale\\)" "programmes : instruction privilégiée refusée"
@@ -523,7 +588,42 @@ verifier panique "essai de l" "test-panique : message de la panique"
 verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
 verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
 verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits panne panique ecriture pile; do
+# Réseau.
+for c in reseau reseau-e1000 reseau-e1000e; do
+    verifier $c "\[sonde\] adresse 10\.0\.2\.15 \(DHCP\)" "$c : adresse donnée par DHCP"
+    verifier $c "\[sonde\] monde\.essai -> 10\.0\.2\.2, inconnu\.essai -> nom inconnu" "$c : noms (DNS), nom inconnu signalé"
+    verifier $c "\[sonde\] HTTP : 1000000 octets re.+us en [0-9]+ ms, contenu juste" "$c : TCP, 1 Mo reçu intact"
+    verifier $c "\[sonde\] UDP : 3 .+chos sur 3" "$c : UDP"
+    verifier $c "\[sonde\] .+cho ICMP de 10\.0\.2\.2 en [0-9]+ ms" "$c : écho ICMP"
+    verifier $c "\[sonde\] port ferm.+ : connexion refus" "$c : port fermé, connexion refusée"
+    verifier $c "\[sonde\] re.+u de l'h.+te : .+bonjour de l'hote" "$c : connexion entrante (écoute)"
+    verifier $c "\[sonde\] TLS 1\.3 : suite 130[123], garanti par .+Racine d'essai.+, 1500000 octets en [0-9]+ ms, contenu juste" "$c : TLS 1.3, chaîne vérifiée, 1,5 Mo intact"
+    verifier $c "\[sonde\] essai du r.+seau r.+ussi" "$c : essai du réseau réussi (Rust)"
+    verifier $c "\[reseauc\] page : Bonjour du serveur d'essai" "$c : programme C, page HTTP"
+    verifier $c "R.+seau : heure NTP 10\.0\.2\.2:$((BASE + 123))" "$c : heure prise par NTP"
+done
+verifier reseau "R.+seau : virtio-net 52:54:00" "réseau : carte virtio-net"
+verifier reseau-e1000 "R.+seau : Intel e1000 " "réseau : carte Intel e1000"
+verifier reseau-e1000e "R.+seau : Intel e1000e " "réseau : carte Intel e1000e"
+verifier reseau "Processus [0-9]+ : sonde lanc.+, droits 0x2[0-9a-f]," "réseau : droit DROIT_RESEAU donné au programme"
+verifier reseau "\[antenne\] antenne : mise a jour refusee \(signature refusee" "antenne : mise à jour signée par une autre clé refusée"
+verifier reseau "\[antenne\] antenne : mise a jour essai-1, 2 fichier\(s\), signature bonne" "antenne : mise à jour signée acceptée"
+verifier reseau "\[antenne\] antenne : ecrit et relu /VOXELASM/PROGRAMMES/BONJOUR.ELF" "antenne : programme mis à jour, écrit et relu"
+verifier reseau "\[antenne\] antenne : mise a jour essai-1 appliquee" "antenne : mise à jour appliquée"
+verifier reseau "\[antenne\] antenne : telecharge bonjour.html \(26 octets\)" "antenne : page téléchargée dans le coffre"
+verifier hote "Antenne : monde ouvert aux visites \(port 7700\)" "antenne : monde ouvert aux visites"
+verifier visiteur "\[antenne\] antenne : voisin 1 Hote \(192\.168\.77\.1:7700\)" "antenne : monde voisin annoncé sur le réseau local"
+verifier hote "\[antenne\] antenne : recu lettre de Visiteur.txt de Visiteur" "antenne : lettre reçue, chiffrée, rangée dans le coffre"
+verifier hote "\[antenne\] antenne : lettre refusee \(mauvais code\)" "antenne : lettre au mauvais code refusée"
+verifier visiteur "\[antenne\] antenne : envoi refuse \(mauvais code\)" "antenne : l'expéditeur sait que le code est mauvais"
+verifier hote "\[antenne\] antenne : recu boite.txt de Visiteur \(5 octets\)" "antenne : document envoyé d'un coffre à l'autre"
+verifier visiteur "Antenne : visite commencee chez hote" "visite : monde de l'hôte reçu"
+verifier hote "Antenne : visiteur change le bloc .* en briques" "visite : bloc posé par le visiteur, chez l'hôte"
+verifier hote "Antenne : visiteur dit bonjour de la visite" "visite : parole du visiteur"
+verifier visiteur "Antenne : essai, 1 joueurs vus" "visite : l'hôte vu par le visiteur"
+verifier hote "Antenne : visiteur part" "visite : départ vu par l'hôte"
+verifier visiteur "Antenne : essai fini, de retour chez soi" "visite : retour chez soi, son monde retrouvé"
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

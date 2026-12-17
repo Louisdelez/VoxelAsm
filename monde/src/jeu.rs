@@ -64,6 +64,8 @@ const T_CASSER: u32 = 0x1B;
 const T_DESCENDRE: u32 = 0x06;
 const T_VOL: u32 = 0x19;
 const T_HEURE: u32 = 0x17;
+/// R, en pause pendant une visite : rentrer chez soi.
+const T_RENTRER: u32 = 0x15;
 const T_ESPACE: u32 = 0x2C;
 const T_ECHAP: u32 = 0x29;
 const T_TAB: u32 = 0x2B;
@@ -181,6 +183,8 @@ pub struct Etat {
     cris: f32,
     /// Les circuits.
     pub k: crate::courant::Courant,
+    /// L'antenne : visites entre amis.
+    pub a: crate::antenne::Antenne,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -370,6 +374,7 @@ pub fn jouer() -> ! {
         dans_eau: false,
         cris: 0.0,
         k: Default::default(),
+        a: Default::default(),
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
@@ -424,6 +429,7 @@ pub fn jouer() -> ! {
     if s().option("test-bureau") && e.b.docs.is_empty() {
         bureau::essai_commencer(&mut e);
     }
+    crate::antenne::preparer(&mut e);
 
     let mut avant = ns();
     let mut bilan = (avant, 0u32, 0u64, 0u64);
@@ -454,6 +460,7 @@ pub fn jouer() -> ! {
         }
         bureau::mettre_a_jour_ecrans(&mut e);
         crate::machines::demandes(&mut e);
+        crate::antenne::avancer(&mut e, dt as f32);
         bureau::guide_atteint(&mut e);
         audio::oreille(e.joueur.yeux(), e.joueur.lacet);
         let ecrans: Vec<(u64, sons::Position)> =
@@ -518,7 +525,8 @@ pub fn jouer() -> ! {
 
 /// Confie à l'enregistreur ce qui a changé (colonnes, coffres, joueur), au plus une fois par seconde.
 fn enregistrer(e: &mut Etat, maintenant: u64) {
-    if !enregistreur::present() || maintenant - e.enregistre < ENREGISTREMENT || !enregistreur::libre() {
+    // En visite chez un ami : rien de ce monde-là n'est enregistré ici.
+    if crate::antenne::en_visite(e) || !enregistreur::present() || maintenant - e.enregistre < ENREGISTREMENT || !enregistreur::libre() {
         return;
     }
     e.enregistre = maintenant;
@@ -654,6 +662,10 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         }
         _ if matches!(e.ecran, Ecran::Carnet(_) | Ecran::Machine(_)) => {}
         T_ECHAP => e.ecran = if e.ecran == Ecran::Pause { Ecran::Jeu } else { Ecran::Pause },
+        T_RENTRER if e.ecran == Ecran::Pause && crate::antenne::en_visite(e) => {
+            crate::antenne::quitter(e);
+            e.ecran = Ecran::Jeu;
+        }
         T_TAB if sac_ouvert => {
             e.fermer();
         }
@@ -1201,6 +1213,7 @@ pub fn changer(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
         e.carte.a_remailler(x >> 4, z >> 4);
         journal!("Monde : bloc {} {} {} : {} -> {}\n", x, y, z, blocs::NOMS[avant as usize], blocs::NOMS[b as usize]);
         crate::courant::noter(e, (x, y, z), avant, b);
+        crate::antenne::bloc_change(e, x, y, z, b);
     }
 }
 
@@ -1217,6 +1230,7 @@ pub fn changer_etat(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
             e.carte.a_remailler_seule(x >> 4, z >> 4);
         }
         crate::courant::noter(e, (x, y, z), avant, b);
+        crate::antenne::bloc_change(e, x, y, z, b);
     }
 }
 
@@ -1388,6 +1402,7 @@ fn dessiner(e: &mut Etat, trame: &mut Trame, colonnes: &mut Vec<u16>, fps: u32, 
     let mut scene = Scene::preparer(&e.carte, &e.textures, &cam, l, h, e.distance, e.temps);
     let mut boites = Vec::new();
     e.faune.boites(&e.carte, (x, y, z), &mut boites);
+    crate::antenne::boites(e, (x, y, z), &mut boites);
     for b in boites {
         scene.ajouter(b);
     }

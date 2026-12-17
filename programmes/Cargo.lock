@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "antenne"
+version = "0.1.0"
+dependencies = [
+ "chiffre",
+ "voxel",
+]
+
+[[package]]
 name = "appels"
 version = "0.1.0"
 
@@ -34,6 +42,10 @@ dependencies = [
  "medias",
  "voxel",
 ]
+
+[[package]]
+name = "chiffre"
+version = "0.1.0"
 
 [[package]]
 name = "console"
@@ -105,6 +117,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sonde"
+version = "0.1.0"
+dependencies = [
+ "appels",
+ "voxel",
+]
+
+[[package]]
 name = "visionneuse"
 version = "0.1.0"
 dependencies = [
@@ -117,4 +137,5 @@ name = "voxel"
 version = "0.1.0"
 dependencies = [
  "appels",
+ "chiffre",
 ]

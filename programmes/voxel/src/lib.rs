@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+pub mod antenne;
 pub mod appel;
 pub mod calcul;
 pub mod circuit;
@@ -27,9 +28,12 @@ pub mod documents;
 pub mod ecran;
 pub mod fichier;
 pub mod fil;
+pub mod http;
 pub mod lecteur;
 mod memoire;
 pub mod png;
+pub mod reseau;
+pub mod tls;
 pub mod processus;
 pub mod signal;
 pub mod son;

@@ -23,7 +23,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | I | Son et médias : Intel HD Audio et virtio-sound, sons du jeu en 3D, PNG, JPEG, WAV, FLAC, vidéo AVI | ✅ |
 | J | Machines : console, pupitre, calculateur, chevalet, visionneuse, phonographe, projecteur ; kit Rust et C | ✅ |
 | K | Circuits : câbles, jonctions, bascules, horloges, capteurs, vérins ; compilés en code machine ; machines allumées | ✅ |
-| L – Q | Réseau, utilisateurs, installation, virtualisation… | ⬜ |
+| L | Réseau et Internet : Ethernet, TCP/IP, TLS 1.3 ; l'antenne : visites entre mondes, lettres chiffrées, mises à jour signées | ✅ |
+| M – Q | Utilisateurs, installation, virtualisation… | ⬜ |
+
+![Phase L : un ami en visite dans le monde, l'antenne et ses lettres](docs/images/phase-l.png)
 
 ![Phase K : un banc de circuits (lampes, jonction, horloge, vérin, porte, sceau, compteur, console)](docs/images/phase-k.png)
 

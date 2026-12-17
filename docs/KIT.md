@@ -4,7 +4,7 @@ Une **machine** est un bloc du monde qui fait tourner un programme. On la fabriq
 s'allume : son programme démarre, et son image apparaît sur la face du bloc tournée vers le joueur. Un clic
 droit la prend en main : le clavier et la souris vont au programme. Échap la lâche.
 
-Le système livre sept machines, chacune avec son bloc et sa recette (un écran et ce qui fait son métier) :
+Le système livre huit machines, chacune avec son bloc et sa recette (un écran et ce qui fait son métier) :
 
 | Machine | Programme | Ce qu'elle fait |
 |---|---|---|
@@ -15,6 +15,7 @@ Le système livre sept machines, chacune avec son bloc et sa recette (un écran 
 | Visionneuse | `VISIONNEUSE.ELF` | toiles du coffre (PNG, JPEG, PPM), défilement |
 | Phonographe | `PHONOGRAPHE.ELF` | cristaux sonores du coffre (WAV, FLAC) |
 | Projecteur | `PROJECTEUR.ELF` | bobines du coffre (AVI en JPEG animé ou RVB, avec son) |
+| Antenne | `ANTENNE.ELF` | visites entre mondes, boîte aux lettres chiffrée, téléchargements, mises à jour |
 
 L'**écran** est la machine à tout faire : posé, il propose les programmes de `\VOXELASM\PROGRAMMES` (ceux du
 système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a écrit.
@@ -33,8 +34,35 @@ système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a 
 | Calcul d'une expression | `calcul::evaluer` | — |
 | Le circuit qui touche la machine | `circuit::entree`, `etat`, `sortie` | `voxel_circuit_entree`, `voxel_circuit_sortie` |
 | Fichiers, fils, canaux, signaux, autres programmes | `fichier`, `fil`, `canal`, `signal`, `processus` | `stdio.h`, `pthread.h`, `signal.h`, `unistd.h` |
+| Réseau : état, noms, TCP, UDP, écho | `reseau::etat`, `resoudre`, `Tcp`, `Ecouteur`, `Udp`, `echo` | `voxel_reseau_etat`, `voxel_resoudre`, `voxel_connecter`, `voxel_ecouter`, `voxel_udp…`, `voxel_echo` |
+| Pages web (HTTP et HTTPS) | `http::obtenir(url)` | — |
+| Connexion chiffrée (TLS 1.3) | `tls::Tls::connecter(nom, port, …)` | — |
+| Visites et liens chiffrés entre antennes | `antenne::ouvrir`, `visiter`, `dire`, `Lien` | — |
+| Hasard (du processeur) | `tls::hasard` | `voxel_aleatoire` |
 
-Le réseau viendra avec la phase L.
+### Le réseau
+
+Les machines ont le droit `DROIT_RESEAU`. Une connexion TCP se lit et s'écrit comme un fichier (`Tcp::lire`,
+`ecrire_tout` ; en C `read`, `write`), et se ferme quand on la lâche :
+
+```rust
+let ip = voxel::reseau::resoudre("exemple.org", 5000)?;   // DNS (ou une adresse « a.b.c.d »)
+let page = voxel::http::obtenir("https://exemple.org/")?; // HTTP ou HTTPS, redirections suivies
+let mut t = voxel::tls::Tls::connecter("exemple.org", 443, 5000)?; // TLS 1.3 seul
+```
+
+TLS 1.3 vérifie le certificat du serveur jusqu'à une racine de confiance (celles de Mozilla, dans
+`\VOXELASM\RACINES.BIN`), et son nom : un serveur inconnu ou mal nommé est refusé. Suites AES-GCM et
+ChaCha20-Poly1305, échanges X25519 et P-256, signatures ECDSA, RSA-PSS, RSA PKCS#1 et Ed25519 ; tout est écrit
+dans la caisse `chiffre`, sans bibliothèque extérieure. L'heure vient de NTP (`temps::date`), ce qui permet de
+vérifier les dates des certificats.
+
+### L'antenne
+
+L'antenne du monde ouvre ses visites sur le port 7700, annonce les mondes ouverts au réseau local (UDP 7701),
+et les programmes antenne gardent une boîte aux lettres sur le port 7702. Deux antennes se parlent par un
+`antenne::Lien` : clés éphémères X25519, clés de session tirées du **code d'ami** (HKDF), messages
+ChaCha20-Poly1305. Sans le bon code, le premier message ne s'ouvre pas et l'autre côté ferme.
 
 ### Les documents du coffre
 
@@ -158,3 +186,7 @@ Pour une vraie machine : copiez le `.ELF` dans `\VOXELASM\PROGRAMMES` de la clé
   programme (`services::programme_repondre`). Délai d'attente : 10 s.
 - Une machine est isolée comme tout programme : sa mémoire est à elle, une faute ne touche qu'elle, et elle
   ne voit que le coffre posé contre elle.
+- Réseau : la pile TCP/IP vit dans le noyau (caisse `reseau`, sans entrées-sorties, testée sur le Mac) ; une
+  tâche y passe les trames de la carte (virtio-net, Intel e1000 et e1000e, Realtek RTL8111/8168). Les appels
+  38 à 46 donnent aux programmes des prises (objets comme les fichiers) ; le moteur du monde a le service
+  `reseau` pour ses visites.

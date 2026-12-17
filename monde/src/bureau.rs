@@ -688,7 +688,8 @@ pub fn lancer(e: &mut Etat, p: Position, nom: &str) {
     if let Some(pid) = m.pid.take() {
         (s().programme_arreter)(pid);
     }
-    let droits = services::appels::DROIT_LIRE | services::appels::DROIT_ECRIRE | services::appels::DROIT_DOCUMENTS;
+    let droits = services::appels::DROIT_LIRE | services::appels::DROIT_ECRIRE | services::appels::DROIT_DOCUMENTS
+        | services::appels::DROIT_RESEAU;
     let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), core::ptr::null(), 0, droits);
     m.chemin = chemin;
     m.numero = 0;

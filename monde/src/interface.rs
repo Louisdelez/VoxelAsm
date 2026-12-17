@@ -515,7 +515,7 @@ fn pause(e: &Etat, im: &mut Image, t: i32) {
         "V : voler (création)   T : une heure de plus",
         "+ et - : distance   F5 F6 : résolution   F3 : infos",
         "",
-        "Échap : reprendre",
+        if crate::antenne::en_visite(e) { "R : rentrer chez soi   Échap : reprendre" } else { "Échap : reprendre" },
     ];
     let (cx, h) = (im.largeur as i32 / 2, im.hauteur as i32);
     for (i, ligne) in aide.iter().enumerate() {

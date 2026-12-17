@@ -85,7 +85,9 @@ pub const RELAIS: u8 = 83;
 /// Vérin : pousse le bloc devant lui quand il est alimenté (+ direction × 2 + sorti) ; sa tige occupe la case.
 pub const VERIN: u8 = 91;
 pub const TIGE: u8 = 99;
-pub const NOMBRE: usize = 100;
+/// Antenne (phase L) : une machine à programme qui parle au réseau (amis, lettres, téléchargements, mises à jour).
+pub const ANTENNE: u8 = 100;
+pub const NOMBRE: usize = 101;
 
 pub const NOMS: [&str; NOMBRE] = [
     "Air", "Herbe", "Terre", "Pierre", "Sable", "Tronc", "Feuillage", "Planches", "Pavés", "Briques", "Eau", "Neige",
@@ -99,7 +101,7 @@ pub const NOMS: [&str; NOMBRE] = [
     "Jonction OU exclusif", "Jonction OU exclusif", "Inverseur", "Inverseur", "Inverseur", "Inverseur", "Bascule",
     "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Relais", "Relais", "Relais", "Relais",
     "Relais", "Relais", "Relais", "Relais", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin",
-    "Tige de vérin",
+    "Tige de vérin", "Antenne",
 ];
 
 // Textures.
@@ -160,7 +162,8 @@ pub const T_VERIN_FACE: u8 = 73;
 pub const T_VERIN_SORTI: u8 = 74;
 pub const T_TIGE: u8 = 75;
 pub const T_SOCLE: u8 = 76;
-pub const TEXTURES: usize = 77;
+pub const T_ANTENNE: u8 = 77;
+pub const TEXTURES: usize = 78;
 
 /// Textures de chaque bloc : dessus, côtés, dessous.
 pub const FACES: [[u8; 3]; NOMBRE] = [
@@ -264,6 +267,7 @@ pub const FACES: [[u8; 3]; NOMBRE] = [
     [T_VERIN; 3],
     [T_VERIN; 3],
     [T_TIGE; 3],
+    [T_MACHINE, T_ANTENNE, T_MACHINE],
 ];
 
 #[inline]
@@ -296,7 +300,7 @@ pub fn forme(b: u8) -> bool {
 /// Une machine (écran, index, incinérateur, quai, et les machines à programme).
 #[inline]
 pub fn machine(b: u8) -> bool {
-    (ECRAN..=PROJECTEUR).contains(&b)
+    (ECRAN..=PROJECTEUR).contains(&b) || b == ANTENNE
 }
 
 /// Le programme d'une machine (`\VOXELASM\PROGRAMMES\…`), s'il est fixé par le bloc.
@@ -309,6 +313,7 @@ pub fn programme(b: u8) -> Option<&'static str> {
         VISIONNEUSE => "VISIONNEUSE.ELF",
         PHONOGRAPHE => "PHONOGRAPHE.ELF",
         PROJECTEUR => "PROJECTEUR.ELF",
+        ANTENNE => "ANTENNE.ELF",
         _ => return None,
     })
 }

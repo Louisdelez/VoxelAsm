@@ -14,6 +14,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "chiffre"
+version = "0.1.0"
+
+[[package]]
 name = "demarrage"
 version = "0.1.0"
 
@@ -29,6 +33,7 @@ version = "0.1.0"
 name = "monde"
 version = "0.1.0"
 dependencies = [
+ "chiffre",
  "medias",
  "services",
 ]
@@ -40,8 +45,13 @@ dependencies = [
  "appels",
  "demarrage",
  "magasin",
+ "reseau",
  "services",
 ]
+
+[[package]]
+name = "reseau"
+version = "0.1.0"
 
 [[package]]
 name = "services"

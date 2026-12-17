@@ -254,7 +254,7 @@ const OUTILS_1: [Recette; 4] = outils!(1);
 const OUTILS_2: [Recette; 4] = outils!(2);
 const OUTILS_3: [Recette; 4] = outils!(3);
 
-const AUTRES: [Recette; 42] = [
+const AUTRES: [Recette; 43] = [
     r(PL, 4, &[(TRONC as Objet, 1)], Poste::Aucun),
     r(BATON, 4, &[(PL, 2)], Poste::Aucun),
     r(ETABLI as Objet, 1, &[(PL, 4)], Poste::Aucun),
@@ -283,6 +283,7 @@ const AUTRES: [Recette; 42] = [
     r(VISIONNEUSE as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 2)], Poste::Etabli),
     r(PHONOGRAPHE as Objet, 1, &[(ECRAN as Objet, 1), (LINGOT_FER, 2), (PL, 2)], Poste::Etabli),
     r(PROJECTEUR as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 2), (LINGOT_FER, 2)], Poste::Etabli),
+    r(ANTENNE as Objet, 1, &[(ECRAN as Objet, 1), (LINGOT_FER, 3), (ECLAT_CRISTAL, 1)], Poste::Etabli),
     // Les circuits (phase K) : le cuivre vient du minerai de fer fondu (lingots), la logique de l'éclat sombre.
     r(CABLE as Objet, 8, &[(LINGOT_FER, 1)], Poste::Etabli),
     r(LEVIER as Objet, 1, &[(BATON, 1), (PAVES as Objet, 1), (CABLE as Objet, 1)], Poste::Etabli),

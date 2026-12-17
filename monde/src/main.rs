@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+mod antenne;
 mod audio;
 mod bureau;
 mod courant;

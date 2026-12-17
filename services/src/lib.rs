@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND6");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND7");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -203,6 +203,39 @@ pub struct Services {
     pub code_installer: extern "sysv64" fn(octets: *const u8, longueur: usize) -> *const u8,
     /// Retire du code installé (plus personne ne l'appelle).
     pub code_retirer: extern "sysv64" fn(code: *const u8, longueur: usize),
+    /// Le réseau (voir le module `reseau` : opérations, arguments) ; bloquant au plus le délai donné : à appeler
+    /// depuis une tâche à part, jamais depuis la boucle du jeu. Rend un nombre positif ou une erreur négative
+    /// (codes de la caisse `appels`).
+    pub reseau: extern "sysv64" fn(op: u32, args: *mut [u64; 4], tampon: *mut u8, longueur: usize) -> i64,
+}
+
+/// Les opérations du service `reseau`. Les adresses IPv4 sont des nombres (a << 24 | b << 16 | c << 8 | d), les
+/// poignées des numéros donnés par le noyau.
+pub mod reseau {
+    /// → `tampon` : un `appels::reseau::EtatReseau`.
+    pub const ETAT: u32 = 0;
+    /// `tampon` : le nom ; `[délai ms]` → adresse.
+    pub const RESOUDRE: u32 = 1;
+    /// `[adresse, port, délai ms]` → poignée d'une connexion TCP établie.
+    pub const CONNECTER: u32 = 2;
+    /// `[port]` → poignée d'un écouteur TCP.
+    pub const ECOUTER: u32 = 3;
+    /// `[écouteur, délai ms]` → poignée d'une connexion (erreur EVIDE au bout du délai).
+    pub const ACCEPTER: u32 = 4;
+    /// `[connexion, délai ms]` → octets lus dans `tampon` ; 0 : l'autre a fermé ; EVIDE au bout du délai.
+    pub const LIRE: u32 = 5;
+    /// `[connexion]`, `tampon` : tout est envoyé (attend la place qu'il faut).
+    pub const ECRIRE: u32 = 6;
+    /// `[poignée]` : ferme (proprement pour TCP).
+    pub const FERMER: u32 = 7;
+    /// `[port]` (0 : un libre) → poignée d'une prise UDP.
+    pub const UDP_OUVRIR: u32 = 8;
+    /// `[prise, adresse, port]`, `tampon` : un datagramme (255.255.255.255 : diffusion sur le réseau local).
+    pub const UDP_ENVOYER: u32 = 9;
+    /// `[prise, délai ms]` → longueur du datagramme reçu dans `tampon` ; `args[3]` = adresse << 16 | port.
+    pub const UDP_RECEVOIR: u32 = 10;
+    /// `[connexion]` → adresse << 16 | port de l'autre bout.
+    pub const DISTANT: u32 = 11;
 }
 
 impl Services {

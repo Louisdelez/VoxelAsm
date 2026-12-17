@@ -64,7 +64,7 @@ const fn pas(axe: usize) -> isize {
 pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon; TRONCONS] {
     region.calculer(carte, cx, cz);
     let mut r: [Troncon; TRONCONS] = Default::default();
-    let mut masque = [0u8; 256];
+    let mut masque = [0u16; 256];
     let mut lumieres = [0u64; 256];
     for (cy, t) in r.iter_mut().enumerate() {
         let (ox, oy, oz) = (cx * 16, cy as i32 * 16, cz * 16);
@@ -121,14 +121,14 @@ pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon
                             let c10 = region.coin(devant, pa, -pb);
                             let c11 = region.coin(devant, pa, pb);
                             let c01 = region.coin(devant, -pa, pb);
-                            let mut drapeaux = 0;
+                            let mut drapeaux = 0u16;
                             if c00 != c10 || c01 != c11 {
-                                drapeaux |= 0x80;
+                                drapeaux |= 0x200;
                             }
                             if c00 != c01 || c10 != c11 {
-                                drapeaux |= 0x40;
+                                drapeaux |= 0x100;
                             }
-                            masque[m] = (blocs::texture(b0, dir) + 1) | drapeaux;
+                            masque[m] = (u16::from(blocs::texture(b0, dir)) + 1) | drapeaux;
                             lumieres[m] = u64::from_le_bytes([c00.0, c00.1, c10.0, c10.1, c11.0, c11.1, c01.0, c01.1]);
                         }
                     }
@@ -146,7 +146,7 @@ pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon
                             y: p[1],
                             z: p[2],
                             dir: dir as u8,
-                            tex: (m & 0x3F) - 1,
+                            tex: ((m & 0xFF) - 1) as u8,
                             l: l as u8,
                             h: h as u8,
                             lum: lum.to_le_bytes(),
@@ -161,7 +161,7 @@ pub fn mailler(carte: &Carte, region: &mut Region, cx: i32, cz: i32) -> [Troncon
 
 /// Regroupe les cases d'un masque 16 × 16 en rectangles (même texture, même lumière, lumière constante le long
 /// des côtés agrandis) ; vide le masque.
-fn glouton(masque: &mut [u8; 256], lumieres: &[u64; 256], mut sortie: impl FnMut(usize, usize, usize, usize, u8, u64)) {
+fn glouton(masque: &mut [u16; 256], lumieres: &[u64; 256], mut sortie: impl FnMut(usize, usize, usize, usize, u16, u64)) {
     for jb in 0..16 {
         let mut ja = 0;
         while ja < 16 {
@@ -172,13 +172,13 @@ fn glouton(masque: &mut [u8; 256], lumieres: &[u64; 256], mut sortie: impl FnMut
             }
             let lum = lumieres[ja + jb * 16];
             let mut l = 1;
-            if m & 0x80 == 0 {
+            if m & 0x200 == 0 {
                 while ja + l < 16 && masque[ja + l + jb * 16] == m && lumieres[ja + l + jb * 16] == lum {
                     l += 1;
                 }
             }
             let mut h = 1;
-            if m & 0x40 == 0 {
+            if m & 0x100 == 0 {
                 'haut: while jb + h < 16 {
                     for q in 0..l {
                         let c = ja + q + (jb + h) * 16;
@@ -219,5 +219,30 @@ mod tests {
         // Le dessus de la surface est éclairé par le ciel.
         let dessus = t.iter().flat_map(|t| t.pleines.iter()).filter(|q| q.dir == 2).max_by_key(|q| q.lum[0]).unwrap();
         assert!(dessus.lum[0] > 150, "{:?}", dessus);
+    }
+
+    #[test]
+    fn toutes_les_textures() {
+        // Chaque bloc, posé en l'air, garde ses textures (même les dernières, au-delà de 63).
+        let mut carte = Carte::new(4242);
+        for cz in -1..=1 {
+            for cx in -1..=1 {
+                unsafe { carte.generer(cx, cz) };
+            }
+        }
+        for b in 1..crate::blocs::NOMBRE as u8 {
+            if b == crate::blocs::EAU || crate::blocs::forme(b) {
+                continue;
+            }
+            carte.poser(8, 60, 8, b);
+            let t = mailler(&carte, &mut Region::new(), 0, 0);
+            let mut vues: Vec<u8> = t.iter().flat_map(|t| t.pleines.iter()).filter(|q| q.y == 60 % 16 && q.x == 8 && q.z == 8).map(|q| q.tex).collect();
+            vues.sort();
+            vues.dedup();
+            for dir in 0..6 {
+                let x = crate::blocs::texture(b, dir);
+                assert!(vues.contains(&x), "bloc {} ({}) : texture {} absente de {:?}", b, crate::blocs::NOMS[b as usize], x, vues);
+            }
+        }
     }
 }

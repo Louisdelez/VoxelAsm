@@ -429,10 +429,37 @@ dans QEMU, et un essai sur au moins une vraie machine.
 
 ### Ouvert sur le monde
 
-#### Phase L — Réseau et Internet ⬜
+#### Phase L — Réseau et Internet ✅
 - Cartes Ethernet (virtio-net, Intel e1000/e1000e, Realtek RTL8111/8168), TCP/IP, DHCP, DNS, NTP, TLS.
 - Antenne : amis invités dans son monde (réseau local puis Internet), boîte aux lettres, partage de documents.
 - Téléchargements, mises à jour du système et des machines.
+- Pilotes dans le noyau (`noyau/src/reseau.rs`) : virtio-net, Intel e1000 et e1000e (82540EM, 82574L, 82579,
+  I217, I219), Realtek RTL8111/8168 (écrit d'après sa documentation, pas encore essayé : QEMU ne l'imite pas).
+  Une tâche passe les trames à la pile ; une autre règle l'heure par NTP.
+- Pile TCP/IP (`reseau/`, sans entrées-sorties, testée sur le Mac) : ARP, IPv4, ICMP, UDP (diffusion), TCP
+  (connexions dans les deux sens, fenêtres, retransmissions), DHCP (sinon adresse de lien local), DNS, NTP.
+  Programmes : appels 38 à 46 et droit `DROIT_RESEAU`, une connexion se lit et s'écrit comme un fichier ;
+  `voxel::reseau`, `voxel::http` (HTTP et HTTPS), `voxel::tls` ; en C `voxel_connecter`, `read`, `write`…
+- Cryptographie écrite pour le projet (`chiffre/`) : SHA-2, HMAC, HKDF, AES-GCM, ChaCha20-Poly1305, X25519,
+  Ed25519, P-256 et P-384, RSA (PKCS#1, PSS), X.509 ; client TLS 1.3 (trois suites, X25519 et P-256, demande
+  de nouvel essai), chaîne vérifiée jusqu'aux racines de Mozilla (`tools/fetch-racines.sh`, empreinte fixée).
+  Essayé sur Internet : pages HTTPS de grands sites, heure de `pool.ntp.org`.
+- L'antenne : un bloc et sa machine (`ANTENNE.ELF`). Le monde s'ouvre aux visites avec un **code d'ami** (port
+  7700) et s'annonce au réseau local (UDP 7701) ; un ami le voit dans `VOISINS` et le visite : il reçoit la
+  graine et les blocs changés, garde son propre monde de côté (rien de la visite n'est enregistré chez lui),
+  voit l'hôte et les autres visiteurs (positions dix fois par seconde), pose et casse des blocs chez l'hôte (pas
+  ses coffres ni ses machines), parle (`DIRE`), et rentre chez lui (`RENTRER`, ou R en pause). Tout passe par
+  un canal chiffré (X25519, HKDF du code, ChaCha20-Poly1305) : sans le bon code, rien ne s'ouvre.
+- Boîte aux lettres (port 7702) : `LETTRE` et `ENVOYER` remettent un texte ou un document du coffre (64 Mio
+  au plus) dans le coffre de l'antenne d'un ami ; le code de la boîte est gardé dans un carnet du coffre.
+- `TELECHARGER url` range une page ou un fichier dans le coffre. `MISEAJOUR url` : un manifeste (SHA-256 et
+  taille de chaque fichier) signé en Ed25519 par la clé du projet (`tools/maj.py`, clé privée dans `cles/`) ;
+  tout est téléchargé et vérifié avant d'écrire, puis relu ; une signature d'une autre clé est refusée.
+- Corrigé en passant : le maillage gardait les textures sur 6 bits (les vérins et la tige de la phase K
+  étaient mal texturés) ; un essai vérifie maintenant chaque bloc.
+- `make qemu-test` : 281/281 (57 vérifications nouvelles : la pile et TLS avec trois cartes, mise à jour bonne et
+  fausse, téléchargement ; deux machines reliées : lettre, mauvais code, document, visite, retour).
+  Vraie machine : à faire.
 
 #### Phase M — Utilisateurs et sécurité ⬜
 - Comptes, mots de passe, chiffrement du magasin du monde (AES-NI), coffres privés, partagés ou publics.

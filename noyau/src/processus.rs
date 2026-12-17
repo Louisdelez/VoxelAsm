@@ -47,6 +47,134 @@ enum Objet {
     Fichier(Arc<Exclusif<Fichier>>),
     Canal(Arc<Bout>),
     Partage(Arc<Partage>),
+    /// Une prise réseau (connexion ou écouteur TCP, prise UDP).
+    Prise(Arc<Prise>),
+}
+
+use crate::reseau::{GenrePrise, Prise, erreur_reseau, pile};
+
+fn prise(p: &Processus, n: u64, genre: GenrePrise) -> Result<Arc<Prise>, i64> {
+    match p.objet(n)? {
+        Objet::Prise(x) if x.genre == genre => Ok(x),
+        _ => Err(-EOBJET),
+    }
+}
+
+/// Lit une connexion TCP : attend des octets (au plus `delai_ms`), ou la fin (0).
+fn lire_tcp(p: &Processus, e: &Espace, x: &Prise, adresse: u64, n: usize, delai_ms: u64) -> R {
+    let id = x.id;
+    if !attendre_sur(p, &crate::reseau::CHANGE, delai_ms, || crate::reseau::avec(|r| r.tcp_lisible(id)).unwrap_or(true))? {
+        return Err(-EVIDE);
+    }
+    let mut b = vec![0u8; n.min(65536)];
+    let k = pile(|r| r.tcp_lire(id, &mut b))?;
+    if !e.ecrire(adresse, &b[..k]) {
+        return Err(-EINVALIDE);
+    }
+    Ok(k as i64)
+}
+
+/// Écrit sur une connexion TCP : attend la place qu'il faut dans le tampon d'émission.
+fn ecrire_tcp(p: &Processus, x: &Prise, d: &[u8]) -> R {
+    let id = x.id;
+    let mut fait = 0;
+    while fait < d.len() {
+        fait += pile(|r| r.tcp_envoyer(id, &d[fait..]))?;
+        if fait < d.len() {
+            attendre_sur(p, &crate::reseau::CHANGE, 100, || crate::reseau::avec(|r| r.tcp_place(id) > 0 || r.tcp_erreur(id).is_some()).unwrap_or(true))?;
+        }
+    }
+    Ok(d.len() as i64)
+}
+
+/// Les appels du réseau (droit DROIT_RESEAU).
+fn appel_reseau(n: u64, a: [u64; 6], p: &Arc<Processus>, e: &Espace) -> R {
+    use appels::reseau::{ip_vers_nombre, nombre_vers_ip};
+    use ::reseau::tcp::Etat;
+    exiger(p, DROIT_RESEAU)?;
+    let signal = &crate::reseau::CHANGE;
+    match n {
+        RESEAU_ETAT => {
+            let s = crate::reseau::etat().ok_or(-ERESEAU)?;
+            let o = unsafe { core::slice::from_raw_parts((&raw const s).cast::<u8>(), size_of::<appels::reseau::EtatReseau>()) };
+            if !e.ecrire(a[0], o) {
+                return Err(-EINVALIDE);
+            }
+            Ok(0)
+        }
+        RESOUDRE => {
+            let nom = texte(e, a[0], a[1])?;
+            if !crate::reseau::present() {
+                return Err(-ERESEAU);
+            }
+            crate::reseau::resoudre(&nom, a[2]).map(|ip| ip_vers_nombre(ip) as i64).map_err(erreur_reseau)
+        }
+        CONNECTER => {
+            let id = pile(|r| r.tcp_connecter(nombre_vers_ip(a[0]), a[1] as u16))?;
+            let x = Arc::new(Prise { id, genre: GenrePrise::Tcp });
+            let en_cours = |r: &mut ::reseau::Pile| matches!(r.tcp_etat(id), Some(Etat::SynEnvoye | Etat::SynRecu));
+            attendre_sur(p, signal, a[2], || crate::reseau::avec(|r| !en_cours(r)).unwrap_or(true))?;
+            match crate::reseau::avec(|r| (r.tcp_etat(id), r.tcp_erreur(id))) {
+                Some((Some(Etat::Etabli | Etat::AttenteFermeture), _)) => p.ajouter(Objet::Prise(x)),
+                Some((_, Some(err))) => Err(erreur_reseau(err)),
+                _ => Err(-EDELAI),
+            }
+        }
+        ECOUTER => {
+            let id = pile(|r| r.tcp_ecouter(a[0] as u16))?;
+            p.ajouter(Objet::Prise(Arc::new(Prise { id, genre: GenrePrise::Ecouteur })))
+        }
+        ACCEPTER => {
+            let x = prise(p, a[0], GenrePrise::Ecouteur)?;
+            let id = x.id;
+            if !attendre_sur(p, signal, a[1], || crate::reseau::avec(|r| r.tcp_peut_accepter(id)).unwrap_or(true))? {
+                return Err(-EVIDE);
+            }
+            let c = pile(|r| r.tcp_accepter(id))?.ok_or(-EVIDE)?;
+            p.ajouter(Objet::Prise(Arc::new(Prise { id: c, genre: GenrePrise::Tcp })))
+        }
+        UDP_OUVRIR => {
+            let id = pile(|r| r.udp_ouvrir(a[0] as u16))?;
+            p.ajouter(Objet::Prise(Arc::new(Prise { id, genre: GenrePrise::Udp })))
+        }
+        UDP_ENVOYER => {
+            let x = prise(p, a[0], GenrePrise::Udp)?;
+            if a[4] > 1472 {
+                return Err(-ETROP);
+            }
+            let mut d = vec![0u8; a[4] as usize];
+            if !e.lire(a[3], &mut d) {
+                return Err(-EINVALIDE);
+            }
+            pile(|r| r.udp_envoyer(x.id, nombre_vers_ip(a[1]), a[2] as u16, &d)).map(|_| 0)
+        }
+        UDP_RECEVOIR => {
+            let x = prise(p, a[0], GenrePrise::Udp)?;
+            let id = x.id;
+            if !attendre_sur(p, signal, a[3], || crate::reseau::avec(|r| r.udp_attend(id)).unwrap_or(true))? {
+                return Err(-EVIDE);
+            }
+            let (ip, port, d) = pile(|r| r.udp_recevoir(id))?.ok_or(-EVIDE)?;
+            if !e.ecrire(a[1], &d[..d.len().min(a[2] as usize)]) {
+                return Err(-EINVALIDE);
+            }
+            if a[4] != 0 && !e.ecrire(a[4], &((ip_vers_nombre(ip) << 16) | u64::from(port)).to_le_bytes()) {
+                return Err(-EINVALIDE);
+            }
+            Ok(d.len() as i64)
+        }
+        ECHO => {
+            let id = pile(|r| r.echo(nombre_vers_ip(a[0])))?;
+            let mut rtt = None;
+            attendre_sur(p, signal, a[1], || {
+                rtt = crate::reseau::avec(|r| r.echo_resultat(id)).flatten();
+                rtt.is_some()
+            })?;
+            crate::reseau::avec(|r| r.echo_oublier(id));
+            rtt.map(|x| x as i64).ok_or(-EDELAI)
+        }
+        _ => Err(-EINCONNU),
+    }
 }
 
 struct Fichier {
@@ -780,6 +908,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                     Ok(n as i64)
                 }
                 Objet::Canal(b2) => envoyer(&p, &b2, b).map(|_| n as i64),
+                Objet::Prise(x) if x.genre == GenrePrise::Tcp => ecrire_tcp(&p, &x, &b),
                 _ => Err(-EOBJET),
             }
         }
@@ -798,6 +927,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                     Ok(k as i64)
                 }
                 Objet::Canal(b) => recevoir(&p, &e, &b, a[1], n, u64::MAX),
+                Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(&p, &e, &x, a[1], n, u64::MAX),
                 _ => Err(-EOBJET),
             }
         }
@@ -931,9 +1061,21 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             }
             envoyer(&p, &b, m).map(|_| 0)
         }
-        RECEVOIR => {
-            let Objet::Canal(b) = p.objet(a[0])? else { return Err(-EOBJET) };
-            recevoir(&p, &e, &b, a[1], a[2] as usize, a[3])
+        RECEVOIR => match p.objet(a[0])? {
+            Objet::Canal(b) => recevoir(&p, &e, &b, a[1], a[2] as usize, a[3]),
+            Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(&p, &e, &x, a[1], a[2] as usize, a[3]),
+            _ => Err(-EOBJET),
+        },
+        RESEAU_ETAT..=ECHO => appel_reseau(n, a, &p, &e),
+        ALEATOIRE => {
+            if a[1] > 4096 {
+                return Err(-ETROP);
+            }
+            let d: Vec<u8> = (0..a[1].div_ceil(8)).flat_map(|_| cpu::aleatoire().to_le_bytes()).take(a[1] as usize).collect();
+            if !e.ecrire(a[0], &d) {
+                return Err(-EINVALIDE);
+            }
+            Ok(0)
         }
         PARTAGE => {
             if a[0] == 0 || a[0] > 65536 {
@@ -1116,8 +1258,14 @@ fn recevoir(p: &Processus, e: &Espace, b: &Bout, adresse: u64, n: usize, delai_m
     Ok(m.len() as i64)
 }
 
-/// Date de l'horloge de la machine, en secondes depuis le 1er janvier 1970.
+/// La date, en secondes depuis le 1er janvier 1970 : celle du réseau (NTP) si elle est connue, sinon
+/// l'horloge de la carte mère.
 pub fn date_unix() -> Option<i64> {
+    crate::reseau::date_unix().or_else(date_rtc)
+}
+
+/// Date de l'horloge de la carte mère, en secondes depuis le 1er janvier 1970.
+pub fn date_rtc() -> Option<i64> {
     let d = rtc::maintenant()?;
     Some(secondes_unix(d.annee, d.mois, d.jour) + i64::from(d.heure * 3600 + d.minute * 60 + d.seconde))
 }

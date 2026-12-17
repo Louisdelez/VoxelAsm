@@ -10,7 +10,7 @@ use monde::blocs::COFFRE;
 use monde::documents::{Doc, Genre, Jete, Position};
 use monde::inventaire::Pile;
 use services::appels::monde as m;
-use services::appels::{EDROIT, EINTROUVABLE, EINVALIDE, EPLEIN, ETROP};
+use services::appels::{EDROIT, EINTROUVABLE, EINVALIDE, EPLEIN, EPRIS, ETROP};
 
 use crate::bureau;
 use crate::jeu::{Etat, ascii};
@@ -84,6 +84,42 @@ fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
                 journal!("Circuits : machine {},{},{} : sortie {}\n", p.0, p.1, p.2, u8::from(v != 0));
             }
             repondre(pid, id, Ok(&[]));
+            return;
+        }
+        m::ANTENNE => {
+            let texte = d.get(2..).and_then(|x| core::str::from_utf8(x).ok()).unwrap_or("").trim();
+            let r = match d.get(1).copied() {
+                Some(m::ANTENNE_ETAT) => {
+                    repondre(pid, id, Ok(crate::antenne::etat_texte(e).as_bytes()));
+                    return;
+                }
+                Some(m::ANTENNE_OUVRIR) => crate::antenne::ouvrir(e, texte).map_err(|_| EINVALIDE),
+                Some(m::ANTENNE_FERMER) => {
+                    crate::antenne::fermer(e);
+                    Ok(())
+                }
+                Some(m::ANTENNE_VISITER) => {
+                    let (ou, code) = texte.split_once(' ').unwrap_or((texte, ""));
+                    let (ip, port) = ou.split_once(':').map_or((ou, Some(monde::visite::PORT)), |(a, b)| (a, b.parse().ok()));
+                    match (crate::antenne::lire_ip(ip), port) {
+                        (Some(ip), Some(port)) if code.trim().len() >= 3 => {
+                            journal!("Antenne : la machine {},{},{} demande la visite de {}\n", p.0, p.1, p.2, ou);
+                            crate::antenne::visiter(e, ip, port, code.trim()).map_err(|_| EPRIS)
+                        }
+                        _ => Err(EINVALIDE),
+                    }
+                }
+                Some(m::ANTENNE_RENTRER) => {
+                    crate::antenne::quitter(e);
+                    Ok(())
+                }
+                Some(m::ANTENNE_DIRE) => {
+                    crate::antenne::parler(e, texte);
+                    Ok(())
+                }
+                _ => Err(EINVALIDE),
+            };
+            repondre(pid, id, r.map(|_| &[][..]));
             return;
         }
         _ => {}
