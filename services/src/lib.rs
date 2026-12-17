@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND5");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND6");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -198,6 +198,11 @@ pub struct Services {
     pub programme_demande: extern "sysv64" fn(numero: u64, tampon: *mut u8, capacite: usize, id: *mut u64) -> i64,
     /// Répond à la demande `id` : `statut` négatif (erreur) ou 0, et des octets.
     pub programme_repondre: extern "sysv64" fn(numero: u64, id: u64, statut: i64, octets: *const u8, longueur: usize) -> bool,
+    /// Installe du code machine (les circuits compilés) dans des pages neuves, exécutables et en lecture seule ;
+    /// rend son adresse (nulle s'il n'y a plus de mémoire). Rien n'y est jamais réécrit.
+    pub code_installer: extern "sysv64" fn(octets: *const u8, longueur: usize) -> *const u8,
+    /// Retire du code installé (plus personne ne l'appelle).
+    pub code_retirer: extern "sysv64" fn(code: *const u8, longueur: usize),
 }
 
 impl Services {

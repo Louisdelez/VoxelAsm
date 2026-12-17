@@ -26,6 +26,8 @@ pub const DIRECT: u64 = 0xFFFF_8000_0000_0000;
 pub const TAS: u64 = 0xFFFF_A000_0000_0000;
 pub const PILES: u64 = 0xFFFF_B000_0000_0000;
 pub const PROJECTIONS: u64 = 0xFFFF_C000_0000_0000;
+/// Code machine produit pendant le jeu (circuits compilés du monde).
+pub const CODE: u64 = 0xFFFF_D000_0000_0000;
 
 pub const PRESENT: u64 = 1;
 pub const ECRITURE: u64 = 2;

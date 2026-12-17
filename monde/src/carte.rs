@@ -128,6 +128,17 @@ impl Carte {
 
     /// Change un bloc (colonne générée) et s'en souvient ; rend faux si la colonne n'est pas là.
     pub fn poser(&mut self, x: i32, y: i32, z: i32, b: u8) -> bool {
+        self.poser_avec(x, y, z, b, true)
+    }
+
+    /// Comme [`Carte::poser`], sans que la colonne soit à enregistrer pour autant : pour un état que le monde
+    /// recalcule de lui-même (câble alimenté, lampe allumée, horloge qui bat). Il part avec le prochain
+    /// enregistrement de la colonne.
+    pub fn poser_etat(&mut self, x: i32, y: i32, z: i32, b: u8) -> bool {
+        self.poser_avec(x, y, z, b, false)
+    }
+
+    fn poser_avec(&mut self, x: i32, y: i32, z: i32, b: u8, enregistrer: bool) -> bool {
         if !(0..HAUTEUR).contains(&y) || !self.generee(x >> 4, z >> 4) {
             return false;
         }
@@ -140,7 +151,9 @@ impl Carte {
             Some(e) => e.1 = b,
             None => m.push((i as u16, b)),
         }
-        self.changees.insert((cx, cz));
+        if enregistrer {
+            self.changees.insert((cx, cz));
+        }
         true
     }
 
@@ -171,6 +184,23 @@ impl Carte {
                 }
             }
         }
+    }
+
+    /// Seule la colonne (cx, cz) est à remailler (un bloc change d'aspect sans changer de lumière ni d'opacité).
+    pub fn a_remailler_seule(&mut self, cx: i32, cz: i32) {
+        if self.generee(cx, cz) {
+            self.cases[case(cx, cz)].get_mut().maillee = false;
+        }
+    }
+
+    /// Les blocs changés (posés par le joueur ou par le monde), où qu'ils soient : (x, y, z) et le bloc.
+    pub fn blocs_changes(&self) -> impl Iterator<Item = ((i32, i32, i32), u8)> + '_ {
+        self.modifications.iter().flat_map(|(&(cx, cz), m)| {
+            m.iter().map(move |&(i, b)| {
+                let i = i32::from(i);
+                ((cx * 16 + (i & 15), i >> 8, cz * 16 + ((i >> 4) & 15)), b)
+            })
+        })
     }
 
     /// Nombre de modifications gardées.

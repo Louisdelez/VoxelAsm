@@ -84,4 +84,9 @@ long voxel_document_lire(uint32_t id, uint64_t decalage, void *tampon, uint32_t 
    sinon le carnet id est réécrit (renommé si nom n'est pas vide). Rend son numéro, ou -1 (errno). */
 long voxel_document_ecrire(uint32_t id, const char *nom, const void *contenu, size_t longueur);
 
+/* Le circuit qui touche la machine : 1 si elle est alimentée, 0 sinon, -1 en cas d'erreur (errno). */
+int voxel_circuit_entree(void);
+/* La machine alimente (valeur 1) ou non (0) ses six voisins ; 0, ou -1 (errno). */
+int voxel_circuit_sortie(int valeur);
+
 #endif

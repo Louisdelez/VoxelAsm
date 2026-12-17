@@ -31,6 +31,7 @@ système et les vôtres). C'est par lui qu'on fait tourner un programme qu'on a 
 | Images, sons et vidéos | caisse `medias` (`image`, `son`, `avi`) | — |
 | Écrire une toile | `png::coder` | — |
 | Calcul d'une expression | `calcul::evaluer` | — |
+| Le circuit qui touche la machine | `circuit::entree`, `etat`, `sortie` | `voxel_circuit_entree`, `voxel_circuit_sortie` |
 | Fichiers, fils, canaux, signaux, autres programmes | `fichier`, `fil`, `canal`, `signal`, `processus` | `stdio.h`, `pthread.h`, `signal.h`, `unistd.h` |
 
 Le réseau viendra avec la phase L.
@@ -49,6 +50,13 @@ des toiles dans le coffre d'une visionneuse, c'est les lui donner. Un programme 
 
 Une écriture est faite en une transaction du magasin : une coupure de courant laisse l'ancien document ou le
 nouveau, jamais un mélange. Ce droit (`DROIT_DOCUMENTS`) n'est donné qu'aux programmes des machines.
+
+### Le circuit
+
+Une machine fait partie des circuits du monde qui la touchent. Alimentée, elle se rallume si son programme
+était arrêté ; le programme peut lire si elle est alimentée (`circuit::entree`), et alimenter ses six voisins
+(`circuit::sortie(true)`) : une lampe, une porte, un vérin, une autre machine. Exemple : la commande `COURANT 1`
+de la console.
 
 ## Une machine en Rust
 

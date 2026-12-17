@@ -734,6 +734,22 @@ pub fn rallumer(e: &mut Etat) {
     }
 }
 
+/// Rallume la machine `p` si son programme est arrêté (un circuit l'allume) ; vrai si elle repart.
+pub fn relancer(e: &mut Etat, p: Position) -> bool {
+    let b = e.carte.bloc(p.0, p.1, p.2);
+    let Some(m) = e.b.machines.get(&p) else { return false };
+    if m.pid.is_some() {
+        return false;
+    }
+    let nom = match monde::blocs::programme(b) {
+        Some(n) => String::from(n),
+        None if !m.chemin.is_empty() => String::from(m.chemin.rsplit('/').next().unwrap_or("")),
+        None => return false,
+    };
+    lancer(e, p, &nom);
+    true
+}
+
 /// Reprend les images des programmes (écrans proches), et voit ceux qui ont fini.
 pub fn mettre_a_jour_ecrans(e: &mut Etat) {
     let (x, y, z) = e.joueur.yeux();
@@ -1043,7 +1059,7 @@ fn essai_machines(e: &mut Etat, s_: &Essai) {
 }
 
 /// Tape un texte sur une machine (`\n` : la touche Entrée).
-fn taper(e: &mut Etat, p: Position, texte: &str) {
+pub fn taper(e: &mut Etat, p: Position, texte: &str) {
     for c in texte.chars() {
         let (u, c) = if c == '\n' { (0x28, '\r') } else { (0x04, c) };
         touche_machine(e, p, u, true, c as u32);

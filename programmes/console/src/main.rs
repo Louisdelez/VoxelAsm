@@ -152,7 +152,8 @@ impl Console {
         match cmd.as_str() {
             "aide" | "?" => self.dire(
                 "LISTE : documents du coffre\nLIRE n : montre un carnet\nECRIRE nom texte : nouveau carnet\n\
-                 AJOUTER n texte : ajoute une ligne\nCALC 1+2*3 : calcule\nHEURE, PROGRAMMES, LANCER nom\nEFFACER : vide l'ecran",
+                 AJOUTER n texte : ajoute une ligne\nCALC 1+2*3 : calcule\nHEURE, PROGRAMMES, LANCER nom\n\
+                 COURANT : le circuit ; COURANT 1 / 0 : alimente les voisins\nEFFACER : vide l'ecran",
                 TEXTE,
             ),
             "liste" | "ls" => match documents::liste() {
@@ -240,6 +241,20 @@ impl Console {
                 match processus::lancer(&chemin, "", voxel::contrat::DROIT_LIRE, &[]) {
                     Ok(pid) => self.dire(&format!("{} lance (processus {}).", nom, pid), TEXTE),
                     Err(x) => self.dire(&format!("Pas lance : {}", x), ERREUR),
+                }
+            }
+            "courant" => {
+                let r = match reste {
+                    "" => voxel::circuit::etat().map(|(a, b)| format!("Circuit : entree {}, sortie {}.", u8::from(a), u8::from(b))),
+                    "1" | "0" => voxel::circuit::sortie(reste == "1").map(|_| format!("Sortie : {}.", reste)),
+                    _ => {
+                        self.dire("COURANT, COURANT 1 ou COURANT 0", ERREUR);
+                        return;
+                    }
+                };
+                match r {
+                    Ok(t) => self.dire(&t, TEXTE),
+                    Err(x) => self.dire(&format!("Circuit : {}", x), ERREUR),
                 }
             }
             "effacer" | "clear" => self.lignes.clear(),

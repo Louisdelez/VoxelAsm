@@ -50,14 +50,56 @@ pub const CHEVALET: u8 = 37;
 pub const VISIONNEUSE: u8 = 38;
 pub const PHONOGRAPHE: u8 = 39;
 pub const PROJECTEUR: u8 = 40;
-pub const NOMBRE: usize = 41;
+// Circuits (phase K). Les blocs vont par deux : au repos, puis actif.
+/// Câble de cuivre : relie tout ce qui le touche ; actif quand un de ses voisins l'alimente.
+pub const CABLE: u8 = 41;
+pub const CABLE_ACTIF: u8 = 42;
+/// Sources : levier (clic droit), bouton (une seconde), dalle (quelqu'un dessus), cellule (le jour la touche),
+/// cadran (heures du jour), horloge (battement réglable).
+pub const LEVIER: u8 = 43;
+pub const LEVIER_ACTIF: u8 = 44;
+pub const BOUTON: u8 = 45;
+pub const BOUTON_ACTIF: u8 = 46;
+pub const DALLE: u8 = 47;
+pub const DALLE_ACTIVE: u8 = 48;
+pub const CELLULE: u8 = 49;
+pub const CELLULE_ACTIVE: u8 = 50;
+pub const CADRAN: u8 = 51;
+pub const CADRAN_ACTIF: u8 = 52;
+pub const HORLOGE: u8 = 53;
+pub const HORLOGE_ACTIVE: u8 = 54;
+/// Lampe : éclaire quand elle est alimentée.
+pub const LAMPE: u8 = 55;
+pub const LAMPE_ALLUMEE: u8 = 56;
+/// Sceau : à chaque fois qu'il est alimenté, le magasin du monde prend un instantané.
+pub const SCEAU: u8 = 57;
+pub const SCEAU_ACTIF: u8 = 58;
+/// Jonctions (portes logiques), orientées (+ direction 0 à 3) : sortie devant, entrées sur les autres faces.
+pub const ET: u8 = 59;
+pub const OU: u8 = 63;
+pub const OUX: u8 = 67;
+pub const NON: u8 = 71;
+/// Bascule (mémoire : change d'état à chaque impulsion) et relais (retard réglable) : + direction × 2 + actif.
+pub const BASCULE: u8 = 75;
+pub const RELAIS: u8 = 83;
+/// Vérin : pousse le bloc devant lui quand il est alimenté (+ direction × 2 + sorti) ; sa tige occupe la case.
+pub const VERIN: u8 = 91;
+pub const TIGE: u8 = 99;
+pub const NOMBRE: usize = 100;
 
 pub const NOMS: [&str; NOMBRE] = [
     "Air", "Herbe", "Terre", "Pierre", "Sable", "Tronc", "Feuillage", "Planches", "Pavés", "Briques", "Eau", "Neige",
     "Gravier", "Minerai sombre", "Minerai de fer", "Cristal", "Torche", "Établi", "Fourneau", "Coffre", "Couchette",
     "Sacoche", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Porte", "Écran", "Index", "Incinérateur",
     "Quai d'échange", "Console", "Pupitre d'écriture", "Calculateur", "Chevalet", "Visionneuse", "Phonographe",
-    "Projecteur",
+    "Projecteur", "Câble de cuivre", "Câble de cuivre", "Levier", "Levier", "Bouton", "Bouton", "Dalle de présence",
+    "Dalle de présence", "Cellule de lumière", "Cellule de lumière", "Cadran horaire", "Cadran horaire", "Horloge",
+    "Horloge", "Lampe", "Lampe", "Sceau", "Sceau", "Jonction ET", "Jonction ET", "Jonction ET", "Jonction ET",
+    "Jonction OU", "Jonction OU", "Jonction OU", "Jonction OU", "Jonction OU exclusif", "Jonction OU exclusif",
+    "Jonction OU exclusif", "Jonction OU exclusif", "Inverseur", "Inverseur", "Inverseur", "Inverseur", "Bascule",
+    "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Bascule", "Relais", "Relais", "Relais", "Relais",
+    "Relais", "Relais", "Relais", "Relais", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin", "Vérin",
+    "Tige de vérin",
 ];
 
 // Textures.
@@ -102,7 +144,23 @@ pub const T_INCINERATEUR: u8 = 35;
 pub const T_QUAI: u8 = 36;
 /// Côtés des machines (phase J), dans l'ordre des blocs.
 pub const T_CONSOLE: u8 = 37;
-pub const TEXTURES: usize = 44;
+// Circuits : par deux (repos, actif) de T_CABLE à T_SCEAU, dans l'ordre des blocs.
+pub const T_CABLE: u8 = 44;
+pub const T_LAMPE: u8 = 58;
+pub const T_SCEAU: u8 = 60;
+/// Dessus des jonctions ET, OU, OU exclusif, inverseur.
+pub const T_ET: u8 = 62;
+pub const T_ENTREE: u8 = 66;
+pub const T_SORTIE: u8 = 67;
+/// Dessus des bascules et des relais (repos, actif).
+pub const T_BASCULE: u8 = 68;
+pub const T_RELAIS: u8 = 70;
+pub const T_VERIN: u8 = 72;
+pub const T_VERIN_FACE: u8 = 73;
+pub const T_VERIN_SORTI: u8 = 74;
+pub const T_TIGE: u8 = 75;
+pub const T_SOCLE: u8 = 76;
+pub const TEXTURES: usize = 77;
 
 /// Textures de chaque bloc : dessus, côtés, dessous.
 pub const FACES: [[u8; 3]; NOMBRE] = [
@@ -147,6 +205,65 @@ pub const FACES: [[u8; 3]; NOMBRE] = [
     [T_MACHINE, T_CONSOLE + 4, T_MACHINE],
     [T_MACHINE, T_CONSOLE + 5, T_MACHINE],
     [T_MACHINE, T_CONSOLE + 6, T_MACHINE],
+    [T_CABLE; 3],
+    [T_CABLE + 1; 3],
+    [T_CABLE + 2, T_SOCLE, T_SOCLE],
+    [T_CABLE + 3, T_SOCLE, T_SOCLE],
+    [T_CABLE + 4, T_SOCLE, T_SOCLE],
+    [T_CABLE + 5, T_SOCLE, T_SOCLE],
+    [T_CABLE + 6, T_SOCLE, T_SOCLE],
+    [T_CABLE + 7, T_SOCLE, T_SOCLE],
+    [T_CABLE + 8, T_SOCLE, T_SOCLE],
+    [T_CABLE + 9, T_SOCLE, T_SOCLE],
+    [T_CABLE + 10, T_SOCLE, T_SOCLE],
+    [T_CABLE + 11, T_SOCLE, T_SOCLE],
+    [T_CABLE + 12, T_SOCLE, T_SOCLE],
+    [T_CABLE + 13, T_SOCLE, T_SOCLE],
+    [T_LAMPE; 3],
+    [T_LAMPE + 1; 3],
+    [T_SCEAU, T_SOCLE, T_SOCLE],
+    [T_SCEAU + 1, T_SOCLE, T_SOCLE],
+    [T_ET, T_ENTREE, T_SOCLE],
+    [T_ET, T_ENTREE, T_SOCLE],
+    [T_ET, T_ENTREE, T_SOCLE],
+    [T_ET, T_ENTREE, T_SOCLE],
+    [T_ET + 1, T_ENTREE, T_SOCLE],
+    [T_ET + 1, T_ENTREE, T_SOCLE],
+    [T_ET + 1, T_ENTREE, T_SOCLE],
+    [T_ET + 1, T_ENTREE, T_SOCLE],
+    [T_ET + 2, T_ENTREE, T_SOCLE],
+    [T_ET + 2, T_ENTREE, T_SOCLE],
+    [T_ET + 2, T_ENTREE, T_SOCLE],
+    [T_ET + 2, T_ENTREE, T_SOCLE],
+    [T_ET + 3, T_ENTREE, T_SOCLE],
+    [T_ET + 3, T_ENTREE, T_SOCLE],
+    [T_ET + 3, T_ENTREE, T_SOCLE],
+    [T_ET + 3, T_ENTREE, T_SOCLE],
+    [T_BASCULE, T_ENTREE, T_SOCLE],
+    [T_BASCULE + 1, T_ENTREE, T_SOCLE],
+    [T_BASCULE, T_ENTREE, T_SOCLE],
+    [T_BASCULE + 1, T_ENTREE, T_SOCLE],
+    [T_BASCULE, T_ENTREE, T_SOCLE],
+    [T_BASCULE + 1, T_ENTREE, T_SOCLE],
+    [T_BASCULE, T_ENTREE, T_SOCLE],
+    [T_BASCULE + 1, T_ENTREE, T_SOCLE],
+    [T_RELAIS, T_ENTREE, T_SOCLE],
+    [T_RELAIS + 1, T_ENTREE, T_SOCLE],
+    [T_RELAIS, T_ENTREE, T_SOCLE],
+    [T_RELAIS + 1, T_ENTREE, T_SOCLE],
+    [T_RELAIS, T_ENTREE, T_SOCLE],
+    [T_RELAIS + 1, T_ENTREE, T_SOCLE],
+    [T_RELAIS, T_ENTREE, T_SOCLE],
+    [T_RELAIS + 1, T_ENTREE, T_SOCLE],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_VERIN; 3],
+    [T_TIGE; 3],
 ];
 
 #[inline]
@@ -223,15 +340,133 @@ pub fn solide(b: u8) -> bool {
 /// Lumière émise (0 à 15).
 #[inline]
 pub fn lumiere(b: u8) -> u8 {
-    if b == TORCHE { 14 } else { 0 }
+    match b {
+        TORCHE => 14,
+        LAMPE_ALLUMEE => 15,
+        _ => 0,
+    }
 }
 
 /// Texture d'une face : `dir` 0 +X, 1 −X, 2 +Y (dessus), 3 −Y (dessous), 4 +Z, 5 −Z.
 #[inline]
 pub fn texture(b: u8, dir: usize) -> u8 {
+    // La face avant d'un bloc orienté : la sortie d'une jonction, la tête d'un vérin.
+    if let Some(d) = direction(b)
+        && dir == FACE_DE[d as usize]
+    {
+        return match base(b) {
+            VERIN if actif(b) => T_VERIN_SORTI,
+            VERIN => T_VERIN_FACE,
+            _ => T_SORTIE,
+        };
+    }
     FACES[b as usize][match dir {
         2 => 0,
         3 => 2,
         _ => 1,
     }]
+}
+
+// --- Circuits (phase K) -------------------------------------------------------------------------------------------
+
+/// Les quatre directions des blocs orientés : +X, −X, +Z, −Z.
+pub const DIRECTIONS: [(i32, i32, i32); 4] = [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)];
+/// La face (au sens du maillage) de chaque direction.
+pub const FACE_DE: [usize; 4] = [0, 1, 4, 5];
+/// Les six voisins d'un bloc.
+pub const VOISINS: [(i32, i32, i32); 6] = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
+
+/// Un bloc de circuit (câble, source, jonction, bascule, relais, lampe, sceau, vérin, tige).
+#[inline]
+pub fn circuit(b: u8) -> bool {
+    (CABLE..=TIGE).contains(&b)
+}
+
+/// Blocs qui vont par deux (repos, actif), sans direction : de `CABLE` à `SCEAU_ACTIF`.
+#[inline]
+fn par_deux(b: u8) -> bool {
+    (CABLE..=SCEAU_ACTIF).contains(&b)
+}
+
+/// Blocs orientés qui vont par deux : bascules, relais, vérins.
+#[inline]
+fn oriente_par_deux(b: u8) -> bool {
+    (BASCULE..TIGE).contains(&b)
+}
+
+/// Bloc orienté : jonctions, bascules, relais, vérins.
+#[inline]
+pub fn oriente(b: u8) -> bool {
+    (ET..TIGE).contains(&b)
+}
+
+/// La direction d'un bloc orienté (0 +X, 1 −X, 2 +Z, 3 −Z).
+#[inline]
+pub fn direction(b: u8) -> Option<u8> {
+    if (ET..BASCULE).contains(&b) {
+        Some((b - ET) & 3)
+    } else if oriente_par_deux(b) {
+        Some(((b - BASCULE) >> 1) & 3)
+    } else {
+        None
+    }
+}
+
+/// Le bloc tel qu'on le fabrique et le ramasse : au repos, tourné vers +X.
+#[inline]
+pub fn base(b: u8) -> u8 {
+    if par_deux(b) {
+        CABLE + ((b - CABLE) & !1)
+    } else if (ET..BASCULE).contains(&b) {
+        b - ((b - ET) & 3)
+    } else if oriente_par_deux(b) {
+        b - ((b - BASCULE) & 7)
+    } else {
+        b
+    }
+}
+
+/// Actif (alimenté, levé, enfoncé, allumé, sorti…).
+#[inline]
+pub fn actif(b: u8) -> bool {
+    if par_deux(b) {
+        (b - CABLE) & 1 == 1
+    } else if oriente_par_deux(b) {
+        (b - BASCULE) & 1 == 1
+    } else {
+        false
+    }
+}
+
+/// Le même bloc, actif ou au repos (inchangé s'il n'a pas les deux états).
+#[inline]
+pub fn avec_actif(b: u8, a: bool) -> u8 {
+    if !(par_deux(b) || oriente_par_deux(b)) || actif(b) == a {
+        b
+    } else if a {
+        b + 1
+    } else {
+        b - 1
+    }
+}
+
+/// Le bloc `base` tourné vers `dir`.
+#[inline]
+pub fn orienter(base: u8, dir: u8) -> u8 {
+    match base {
+        ET | OU | OUX | NON => base + (dir & 3),
+        BASCULE | RELAIS | VERIN => base + 2 * (dir & 3),
+        _ => base,
+    }
+}
+
+/// La direction (0 à 3) la plus proche d'un regard (x, z).
+pub fn direction_du_regard(rx: f64, rz: f64) -> u8 {
+    if rx.abs() > rz.abs() {
+        if rx > 0.0 { 0 } else { 1 }
+    } else if rz > 0.0 {
+        2
+    } else {
+        3
+    }
 }

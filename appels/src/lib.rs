@@ -123,6 +123,11 @@ pub mod monde {
     /// `[DOC_ECRIRE, id: u32, nom: u16 + octets, contenu…]` → `id: u32`. `id` 0 : un nouveau document, rangé
     /// dans le coffre ; sinon le contenu d'un carnet du coffre est remplacé (le nom aussi, s'il n'est pas vide).
     pub const DOC_ECRIRE: u8 = 3;
+    /// `[CIRCUIT_LIRE]` → `[entree: u8, sortie: u8]` : la machine est-elle alimentée par un circuit, et ce que
+    /// le programme y envoie.
+    pub const CIRCUIT_LIRE: u8 = 4;
+    /// `[CIRCUIT_ECRIRE, v: u8]` → rien : la machine alimente (1) ou non (0) ses six voisins.
+    pub const CIRCUIT_ECRIRE: u8 = 5;
     pub const LIRE_MAX: u32 = 1 << 20;
     /// Genres de document.
     pub const CARNET: u8 = 0;

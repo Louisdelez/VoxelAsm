@@ -21,6 +21,7 @@ extern crate alloc;
 
 pub mod appel;
 pub mod calcul;
+pub mod circuit;
 pub mod canal;
 pub mod documents;
 pub mod ecran;

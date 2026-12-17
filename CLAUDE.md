@@ -49,11 +49,11 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
   - `appels/` — le contrat entre le noyau et les programmes : numéros des appels système, erreurs, droits,
     signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` : documents
-    du coffre voisin d'une machine) ;
+    du coffre voisin d'une machine, circuit qui la touche) ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
     options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
-    réponses ; son du monde),
+    réponses ; son du monde ; code machine des circuits, installé en pages exécutables en lecture seule),
     marque `MAGIE` à changer quand elle change ;
   - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
     `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
@@ -67,7 +67,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     Fichiers d'essai dans `medias/essais`, refaits par `tools/medias-essais.py` avec les outils de macOS
     (`sips`, `afconvert`, ImageIO par `tools/jpeg-progressif.c`) ;
   - `monde/` — le moteur du monde → `VOXELASM/MONDE.ELF` : une bibliothèque (génération, lumière, maillage,
-    tramage, joueur : toute la logique, testée sur le Mac par `make monde-test`) et un exécutable (lien avec le
+    tramage, joueur, circuits et leur compilation en code x86-64 : toute la logique, testée sur le Mac par
+    `make monde-test`) et un exécutable (lien avec le
     noyau, allocateur, `memcpy`…, équipe d'une tâche par cœur, boucle du jeu). Compilé pour la cible
     `x86_64-unknown-linux-musl` (sa bibliothèque `core` utilise SSE ; rien de Linux n'est utilisé), lié par
     `rust-lld` en ELF statique à `0xFFFFFFFFC0000000` (`monde/link.ld`, réglages dans `.cargo/config.toml`). Le
@@ -110,7 +111,8 @@ ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré
 ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
 pour ne pas le lancer ; le bureau : documents, coffres-dossiers, index, incinérateur, quai d'échange avec une
 clé USB, programme sur un écran du monde, toile, bobine et cristal sonore ouverts, sept machines et l'exemple C
-posés sur leurs coffres et utilisés, option `test-bureau`), son
+posés sur leurs coffres et utilisés, option `test-bureau` ; un banc de circuits, compteur compilé comparé à
+l'interprète, machine allumée par un levier, option `test-circuits`), son
 (carte Intel HD Audio enregistrée par QEMU dans un WAV puis mesurée : ton de 440 Hz, sons du monde et d'un
 programme ; option `test-son`), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint

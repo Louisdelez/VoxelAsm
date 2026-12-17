@@ -1,4 +1,5 @@
-//! Les demandes des programmes au monde (appel `MONDE`) : les documents du coffre posé contre leur machine.
+//! Les demandes des programmes au monde (appel `MONDE`) : les documents du coffre posé contre leur machine, et
+//! le circuit qui la touche.
 //! Lister se fait tout de suite ; lire et écrire passent par la tâche des travaux (le magasin), qui répond.
 
 use alloc::string::String;
@@ -67,6 +68,26 @@ fn u32_(d: &[u8], i: usize) -> Option<u32> {
 }
 
 fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
+    // Le circuit : pas besoin de coffre.
+    match d[0] {
+        m::CIRCUIT_LIRE => {
+            let r = [u8::from(e.k.entrees.get(&p).copied().unwrap_or(false)), u8::from(e.k.sorties.get(&p).copied().unwrap_or(false))];
+            repondre(pid, id, Ok(&r));
+            return;
+        }
+        m::CIRCUIT_ECRIRE => {
+            let Some(&v) = d.get(1) else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            if e.k.sorties.insert(p, v != 0).unwrap_or(false) != (v != 0) {
+                journal!("Circuits : machine {},{},{} : sortie {}\n", p.0, p.1, p.2, u8::from(v != 0));
+            }
+            repondre(pid, id, Ok(&[]));
+            return;
+        }
+        _ => {}
+    }
     let Some(c) = coffre_voisin(e, p) else {
         repondre(pid, id, Err(EINTROUVABLE));
         return;

@@ -179,6 +179,8 @@ pub struct Etat {
     ecrans_sonores: Vec<(u64, sons::Position)>,
     dans_eau: bool,
     cris: f32,
+    /// Les circuits.
+    pub k: crate::courant::Courant,
 }
 
 /// Enregistrement continu : au plus une transaction par seconde.
@@ -367,6 +369,7 @@ pub fn jouer() -> ! {
         ecrans_sonores: Vec::new(),
         dans_eau: false,
         cris: 0.0,
+        k: Default::default(),
     };
     if let Some(r) = reprise {
         for (c, m) in r.colonnes {
@@ -414,6 +417,7 @@ pub fn jouer() -> ! {
         audio::jouer(Bruit::Carillon, None, 0.8);
     }
     bureau::preparer(&mut e);
+    crate::courant::charger(&mut e);
     bureau::bruler_vieux(&mut e);
     bureau::rallumer(&mut e);
     journal!("Monde : bureau, {} documents, {} coffres nommes, {} ecrans\n", e.b.docs.len(), e.b.etiquettes.len(), e.b.machines.len());
@@ -443,8 +447,10 @@ pub fn jouer() -> ! {
         if e.b.essai.is_some() {
             bureau::essai_avancer(&mut e);
         }
+        crate::courant::essai(&mut e);
         if e.ecran != Ecran::Pause {
             jouer_image(&mut e, &actions, dt);
+            crate::courant::avancer(&mut e, dt);
         }
         bureau::mettre_a_jour_ecrans(&mut e);
         crate::machines::demandes(&mut e);
@@ -533,6 +539,9 @@ fn enregistrer(e: &mut Etat, maintenant: u64) {
         }
     }
     e.b.enregistrer(&mut t);
+    if core::mem::take(&mut e.k.reglages_changes) {
+        t.poser(crate::courant::CLE, &crate::courant::coder_reglages(&e.k));
+    }
     let p = Partie::de(&e.joueur, e.temps, e.choix, e.distance, e.hauteur).coder();
     // Le joueur et l'heure : seulement s'il a bougé (l'heure seule ne compte pas, elle avance toujours).
     let bouge = e.partie_ecrite.len() != p.len() || e.partie_ecrite[1..33] != p[1..33] || e.partie_ecrite[37..] != p[37..];
@@ -1047,6 +1056,9 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
             dormir(e, (x, y, z));
             return;
         }
+        if blocs::circuit(b) && crate::courant::utiliser(e, (x, y, z), b) {
+            return;
+        }
         if blocs::porte(b) {
             let autre = if blocs::porte_haut(b) { y - 1 } else { y + 1 };
             changer(e, x, y, z, blocs::basculer_porte(b));
@@ -1099,6 +1111,13 @@ fn utiliser(e: &mut Etat, visee: Option<monde::joueur::Visee>, nouveau: bool) {
         if !libre(e.carte.bloc(x, y, z)) || (b != TORCHE && e.joueur.occupe(x, y, z)) {
             return;
         }
+        // Une jonction, une bascule, un relais, un vérin : tournés comme le regard.
+        let b = if blocs::oriente(b) {
+            let (rx, _, rz) = e.joueur.regard();
+            blocs::orienter(b, blocs::direction_du_regard(rx, rz))
+        } else {
+            b
+        };
         changer(e, x, y, z, b);
         audio::jouer_bloc(Bruit::Pose(sons::matiere(b)), (x, y, z), 0.9);
         if blocs::a_ecran(b) {
@@ -1181,6 +1200,23 @@ pub fn changer(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
     if e.carte.poser(x, y, z, b) {
         e.carte.a_remailler(x >> 4, z >> 4);
         journal!("Monde : bloc {} {} {} : {} -> {}\n", x, y, z, blocs::NOMS[avant as usize], blocs::NOMS[b as usize]);
+        crate::courant::noter(e, (x, y, z), avant, b);
+    }
+}
+
+/// Change l'état d'un bloc de circuit (câble alimenté, lampe allumée…) : sans bruit dans le journal, et seule
+/// sa colonne est remaillée si ni sa lumière ni son opacité ne changent ; seuls les états retenus sont enregistrés.
+pub fn changer_etat(e: &mut Etat, x: i32, y: i32, z: i32, b: u8) {
+    let avant = e.carte.bloc(x, y, z);
+    // Une bascule et un relais retiennent quelque chose : enregistrés ; le reste se recalcule.
+    let retenu = matches!(blocs::base(b), blocs::BASCULE | blocs::RELAIS);
+    if if retenu { e.carte.poser(x, y, z, b) } else { e.carte.poser_etat(x, y, z, b) } {
+        if blocs::lumiere(avant) != blocs::lumiere(b) || blocs::opaque(avant) != blocs::opaque(b) {
+            e.carte.a_remailler(x >> 4, z >> 4);
+        } else {
+            e.carte.a_remailler_seule(x >> 4, z >> 4);
+        }
+        crate::courant::noter(e, (x, y, z), avant, b);
     }
 }
 

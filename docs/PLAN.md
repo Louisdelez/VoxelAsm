@@ -399,12 +399,33 @@ dans QEMU, et un essai sur au moins une vraie machine.
   console, carnet écrit et relu, calculs, carnet du pupitre, toile peinte rangée en PNG, toile JPEG, cristal
   FLAC et bobine AVI joués depuis le coffre, exemple C ; tout repris au démarrage suivant). Vraie machine : à faire.
 
-#### Phase K — Circuits ⬜
+#### Phase K — Circuits ✅
 - Énergie et logique dans le jeu, avec nos propres blocs : conducteurs, portes logiques, mémoires, horloges,
   capteurs (présence, lumière, heure), pistons et mécanismes.
 - Reliés au système : un circuit allume une machine, déclenche une sauvegarde, réagit à un message ou à une clé
   branchée (l'automatisation de l'OS se construit dans le monde).
 - Gros circuits compilés en code machine pendant le jeu pour tourner à pleine vitesse.
+- Quinze blocs fabriqués à l'établi (`monde/src/blocs.rs`, textures et emblèmes procéduraux) : câble ; sources
+  (levier, bouton, dalle de présence, cellule de lumière, cadran du jour, horloge réglable) ; jonctions ET, OU,
+  OU exclusif, inverseur ; bascule (mémoire d'un bit) ; relais (retard réglable) ; lampe (éclaire) ; sceau
+  (instantané du magasin) ; vérin (pousse un bloc, sa tige le suit). Jonctions, bascules, relais et vérins
+  tournés comme le regard ; clic droit pour lever un levier, presser un bouton, régler horloge et relais.
+- Simulation (`monde/src/circuits.rs`, testée sur le Mac) : dix pas par seconde ; un réseau de câbles transmet
+  sans délai, une jonction alimente son avant un pas plus tard. Les blocs deviennent un **plan** (opérations sur
+  un tableau d'octets), refait seulement quand la forme du circuit change.
+- Compilation : au-delà de 48 opérations, le plan devient du code x86-64 ; le noyau l'installe dans des pages
+  exécutables en lecture seule (service `code_installer`, jamais écriture et exécution à la fois). Tests : des
+  centaines de circuits tirés au hasard et un compteur de 8 bits, code compilé et interprète identiques à
+  chaque pas ; dans le monde, l'option `test-circuits` les compare à chaque pas.
+- Liens au système (`monde/src/courant.rs`) : une machine alimentée se rallume si son programme est arrêté ; un
+  programme lit le courant de sa machine et alimente ses voisins (`voxel::circuit`, `voxel_circuit_entree` /
+  `voxel_circuit_sortie`, commande `COURANT` de la console) ; le sceau prend un instantané du magasin ; le quai
+  est une source tant qu'une clé est branchée ; les portes suivent le courant.
+- Enregistrés : les blocs (avec leur état quand il retient quelque chose : bascule, relais, levier) et les
+  réglages ; un état recalculé (câble, lampe, horloge) ne fait pas écrire le magasin.
+- `make qemu-test` : 224/224 (16 vérifications nouvelles ; un banc de huit circuits posé dans le monde :
+  lampe, ET, horloge et bascule, vérin, porte, sceau, compteur compilé, console allumée par un levier et qui
+  allume une lampe ; tout repris et recompilé au démarrage suivant). Vraie machine : à faire.
 
 ### Ouvert sur le monde
 

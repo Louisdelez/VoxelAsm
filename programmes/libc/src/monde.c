@@ -145,3 +145,23 @@ long voxel_document_ecrire(uint32_t id, const char *nom, const void *contenu, si
     free(r);
     return v;
 }
+
+int voxel_circuit_entree(void) {
+    uint8_t q = 4, *r;
+    long n = demander(&q, 1, &r);
+    if (n < 2) {
+        if (n >= 0) free(r), errno = EINVAL;
+        return -1;
+    }
+    int v = r[0] != 0;
+    free(r);
+    return v;
+}
+
+int voxel_circuit_sortie(int valeur) {
+    uint8_t q[2] = {5, valeur != 0}, *r;
+    long n = demander(q, 2, &r);
+    if (n < 0) return -1;
+    free(r);
+    return 0;
+}

@@ -151,6 +151,8 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         son_ecrire: s_son_ecrire,
         programme_demande: s_programme_demande,
         programme_repondre: s_programme_repondre,
+        code_installer: s_code_installer,
+        code_retirer: s_code_retirer,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -441,6 +443,34 @@ extern "sysv64" fn s_programme_demande(pid: u64, t: *mut u8, capacite: usize, id
         }
         None => -1,
     }
+}
+
+/// Code machine du monde (circuits compilés) : des adresses jamais réutilisées, des pages écrites une fois
+/// puis rendues exécutables et en lecture seule (jamais les deux droits à la fois).
+static CODE_SUIVANT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(memoire::CODE);
+
+extern "sysv64" fn s_code_installer(o: *const u8, n: usize) -> *const u8 {
+    if o.is_null() || n == 0 || n > 64 << 20 {
+        return core::ptr::null();
+    }
+    let pages = (n as u64).div_ceil(PAGE);
+    // Une page vide entre deux codes : un saut hors du sien tombe dans un trou.
+    let v = CODE_SUIVANT.fetch_add((pages + 1) * PAGE, Ordering::Relaxed);
+    if memoire::projeter_neuf(v, pages).is_none() {
+        return core::ptr::null();
+    }
+    unsafe { core::ptr::copy_nonoverlapping(o, v as *mut u8, n) };
+    // Aucun autre cœur n'a encore vu ces pages : les droits changés ici valent partout.
+    memoire::proteger(v, pages, false, true);
+    v as *const u8
+}
+
+extern "sysv64" fn s_code_retirer(c: *const u8, n: usize) {
+    let v = c as u64;
+    if v < memoire::CODE || v >= CODE_SUIVANT.load(Ordering::Relaxed) || v % PAGE != 0 {
+        return;
+    }
+    memoire::retirer(v, (n as u64).div_ceil(PAGE));
 }
 
 extern "sysv64" fn s_programme_repondre(pid: u64, id: u64, statut: i64, o: *const u8, n: usize) -> bool {

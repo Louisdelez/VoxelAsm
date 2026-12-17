@@ -15,7 +15,10 @@
 #     que tout est cohérent ; partie reprise après une coupure (même graine, bloc posé toujours là).
 #   - le bureau (option test-bureau) : carnet écrit, coffres nommés et reliés, index, incinérateur, fichiers d'une
 #     clé USB entrés dans le monde et carnet copié sur la clé (relu par macOS), programme sur un écran du monde
-#     (clavier et souris donnés au programme) ; tout est repris au démarrage suivant, le programme relancé.
+#     (clavier et souris donnés au programme) ; tout est repris au démarrage suivant, le programme relancé ;
+#   - les circuits (option test-circuits, après le bureau) : levier, câbles, lampe, jonction ET, horloge et
+#     bascule, vérin, porte, sceau (instantané du magasin), compteur de 8 bits compilé en code machine (comparé à
+#     l'interprète à chaque pas), machine allumée par le circuit et programme qui l'alimente ; repris ensuite.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -161,7 +164,7 @@ rm -rf "$OUT/contenu"
 image normal
 for o in fichiers extinction redemarrage panne panique ecriture pile coupure; do image "$o" "test-$o"; done
 image partie sans-programmes
-image bureau "test-bureau sans-programmes"
+image bureau "test-bureau test-circuits sans-programmes"
 image son "test-son sans-programmes sans-monde"
 
 NVME="-drive file=$OUT/nvme.img,if=none,id=nv,format=raw,snapshot=on -device nvme,serial=voxel,drive=nv"
@@ -298,6 +301,8 @@ capture machines
 attendre "$OUT/bureau1.log" "Monde : essai du bureau fini"
 sleep 2
 capture bureau1
+attendre "$OUT/bureau1.log" "Circuits : essai fini"
+capture circuits
 kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
 PERSISTANT=1 lancer bureau2 bureau q35 256 $(echo "$CLEB" | sed "s#bureau1.wav#bureau2.wav#")
 attendre "$OUT/bureau2.log" "Monde : ecran : image [0-9]+x[0-9]+ recue"
@@ -476,8 +481,8 @@ verifier bureau1 "Monde : cristal chant.flac fini \\(2400[01] trames jouees" "m�
 verifier bureau1 "\\[ardoise\\] prete, image 320x200" "écran : programme lancé, son image dans le monde"
 verifier bureau1 "\\[ardoise\\] texte : hola" "écran : clavier donné au programme"
 verifier bureau1 "\\[ardoise\\] premier trait en 60 100" "écran : souris donnée au programme"
-verifier bureau2 "Monde : partie reprise .* 12 documents, 9 ecrans\\)" "bureau : documents et écrans repris au démarrage"
-verifier bureau2 "Monde : bureau, 12 documents, 2 coffres nommes, 9 ecrans" "bureau : coffres nommés repris"
+verifier bureau2 "Monde : partie reprise .* 12 documents, 10 ecrans\\)" "bureau : documents et écrans repris au démarrage"
+verifier bureau2 "Monde : bureau, 12 documents, 2 coffres nommes, 10 ecrans" "bureau : coffres nommés repris"
 verifier bureau2 "Monde : ecran [-0-9]+,[0-9]+,[-0-9]+ : ardoise lance" "écran : programme relancé au démarrage"
 verifier bureau1 "Monde : essai : 8 machines allumees" "machines : sept machines et un écran posés, leur programme allumé"
 verifier bureau1 "\\[console\\] console prete, 0 document" "machines : console, coffre voisin lu"
@@ -498,6 +503,14 @@ verifier son "Son : Intel HD Audio, codec [0-9a-f]+:[0-9a-f]+, ligne [0-9]+ -> c
 verifier son "WAV : son de 1\\.0[0-4] s, (43[5-9]|44[0-5]) Hz" "son : ton de 440 Hz pendant 1 s, mesuré dans l'enregistrement"
 verifier sonv "Son : virtio-sound, flux [0-9]+ sur [0-9]+, 48 kHz" "son : carte virtio-sound, flux de sortie réglé"
 verifier sonv "WAV : son de 1\\.0[0-4] s, (43[5-9]|44[0-5]) Hz" "son : ton de 440 Hz par virtio-sound, mesuré"
+for v in "plan compile en code machine" "levier, cable, lampe" "jonction et" "horloge et bascule" "verin" "porte" "sceau" \
+    "compteur" "code machine identique a l'interprete" "machine allumee par le circuit" "programme qui alimente le circuit" \
+    "pas d'ecart pendant le jeu"; do
+    verifier bureau1 "Circuits : essai : $v : ok" "circuits : $v"
+done
+verifier bureau1 "\\[console\\] commande : courant 1" "circuits : commande COURANT de la console"
+verifier bureau2 "Circuits : 38 blocs, 1 reglages" "circuits : repris au démarrage (blocs et réglages)"
+verifier bureau2 "Circuits : plan refait \\(40 blocs, [0-9]+ cases, [0-9]+ operations, compile en [0-9]+ octets" "circuits : recompilés au démarrage"
 verifier bureau1 "Monde : son pret" "son : sons du monde calculés"
 verifier bureau1 "Monde : son du programme [0-9]+ entendu depuis son ecran" "son : programme entendu depuis son écran"
 verifier bureau1 "WAV : son de [0-9.]+ s" "son : le monde s'entend (enregistrement)"
@@ -510,7 +523,7 @@ verifier panique "essai de l" "test-panique : message de la panique"
 verifier ecriture "PANNE : Exception 14 : d.+faut de page" "test-ecriture : code du noyau protégé en écriture"
 verifier ecriture "CR2 0xffffffff8" "test-ecriture : adresse fautive dans le code du noyau"
 verifier pile "PANNE : Exception 8 : double faute" "test-pile : débordement de pile arrêté (pile de secours)"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 panne panique ecriture pile; do
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

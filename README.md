@@ -22,7 +22,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | H | Le monde devient le bureau : documents, coffres-dossiers, index, incinérateur, quai USB, écrans | ✅ |
 | I | Son et médias : Intel HD Audio et virtio-sound, sons du jeu en 3D, PNG, JPEG, WAV, FLAC, vidéo AVI | ✅ |
 | J | Machines : console, pupitre, calculateur, chevalet, visionneuse, phonographe, projecteur ; kit Rust et C | ✅ |
-| K – Q | Circuits, réseau, utilisateurs, installation, virtualisation… | ⬜ |
+| K | Circuits : câbles, jonctions, bascules, horloges, capteurs, vérins ; compilés en code machine ; machines allumées | ✅ |
+| L – Q | Réseau, utilisateurs, installation, virtualisation… | ⬜ |
+
+![Phase K : un banc de circuits (lampes, jonction, horloge, vérin, porte, sceau, compteur, console)](docs/images/phase-k.png)
 
 ![Phase J : les machines, chacune sur son coffre](docs/images/phase-j.png)
 

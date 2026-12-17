@@ -39,6 +39,9 @@ enum Motif {
     /// Panneau de métal riveté ; `reglage` : 0 vitre d'écran, 1 lentille d'index, 2 grille de feu, 3 fente du
     /// quai, 4 côté simple. Couleur b : la lumière.
     Machine,
+    /// Circuits ; `reglage` : 0 panneau à emblème (`reglage2`), 1 câble (`reglage2` 1 : sous tension), 2 lampe,
+    /// 3 socle (`reglage2` : 0 nu, 1 entrée, 2 sortie), 4 côté de vérin, 5 tête, 6 tête sortie, 7 tige.
+    Circuit,
 }
 use Motif::*;
 
@@ -101,6 +104,71 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0x4A505A, 0x8AC8F0, Machine, 16, 5, 4),    // visionneuse : cadre et montagnes
     r(0x7D5532, 0xD8B060, Machine, 18, 5, 5),    // phonographe : pavillon
     r(0x3A4048, 0xFFF0B0, Machine, 14, 5, 6),    // projecteur : lentille et faisceau
+    r(0x2A2620, 0xB06A3A, Circuit, 10, 1, 0),    // câble
+    r(0x2A2620, 0xFFB050, Circuit, 4, 1, 1),     // câble sous tension
+    r(0x5A5E66, 0x7A6A5A, Circuit, 16, 0, 0),    // levier
+    r(0x5A5E66, 0xFF7A3A, Circuit, 16, 0, 1),    // levier levé
+    r(0x5A5E66, 0x7A3A30, Circuit, 16, 0, 2),    // bouton
+    r(0x5A5E66, 0xFF5040, Circuit, 16, 0, 2),    // bouton enfoncé
+    r(0x8E9298, 0x6A6E74, Circuit, 20, 0, 3),    // dalle
+    r(0x8E9298, 0xF2D25A, Circuit, 20, 0, 3),    // dalle pressée
+    r(0x3A4048, 0x5A6A7A, Circuit, 14, 0, 4),    // cellule
+    r(0x3A4048, 0xFFE070, Circuit, 14, 0, 4),    // cellule éclairée
+    r(0x5A5E66, 0x8A9098, Circuit, 16, 0, 5),    // cadran
+    r(0x5A5E66, 0xF2D25A, Circuit, 16, 0, 5),    // cadran de jour
+    r(0x4A505A, 0x5A7A8A, Circuit, 16, 0, 6),    // horloge
+    r(0x4A505A, 0x7CF0FF, Circuit, 16, 0, 6),    // horloge qui bat
+    r(0x4A4232, 0x8A8064, Circuit, 8, 2, 0),     // lampe
+    r(0xB8A880, 0xFFF4C0, Circuit, 0, 2, 1),     // lampe allumée
+    r(0x3A2A2A, 0x8A5A4A, Circuit, 16, 0, 7),    // sceau
+    r(0x3A2A2A, 0xFF6A50, Circuit, 16, 0, 7),    // sceau qui scelle
+    r(0x5A5E66, 0xD8B070, Circuit, 16, 0, 8),    // jonction ET
+    r(0x5A5E66, 0xD8B070, Circuit, 16, 0, 9),    // jonction OU
+    r(0x5A5E66, 0xD8B070, Circuit, 16, 0, 10),   // jonction OU exclusif
+    r(0x5A5E66, 0xD8B070, Circuit, 16, 0, 11),   // inverseur
+    r(0x5A5E66, 0xB06A3A, Circuit, 16, 3, 1),    // entrée
+    r(0x5A5E66, 0xF2D25A, Circuit, 16, 3, 2),    // sortie
+    r(0x5A5E66, 0x7A6A9A, Circuit, 16, 0, 12),   // bascule
+    r(0x5A5E66, 0xC08AFF, Circuit, 16, 0, 13),   // bascule active
+    r(0x5A5E66, 0x6A8A6A, Circuit, 16, 0, 14),   // relais
+    r(0x5A5E66, 0x9CE07A, Circuit, 16, 0, 14),   // relais actif
+    r(0x6E7680, 0x4A505A, Circuit, 16, 4, 0),    // vérin (côté)
+    r(0x6E7680, 0xB88A50, Circuit, 16, 5, 0),    // vérin (tête)
+    r(0x6E7680, 0x1E2024, Circuit, 16, 6, 0),    // vérin sorti
+    r(0xB8BEC6, 0x8E9298, Circuit, 10, 7, 0),    // tige
+    r(0x5A5E66, 0xB06A3A, Circuit, 16, 3, 0),    // socle
+];
+
+/// Emblèmes des circuits (10 × 10, comme ceux des machines).
+const EMBLEMES_CIRCUITS: [[u16; 10]; 15] = [
+    // levier au repos, levier levé
+    [0, 0b0110000000, 0b0011000000, 0b0001100000, 0b0000110000, 0b0000011000, 0, 0b0011111100, 0b0111111110, 0],
+    [0, 0b0000000110, 0b0000001100, 0b0000011000, 0b0000110000, 0b0001100000, 0, 0b0011111100, 0b0111111110, 0],
+    // bouton
+    [0, 0b0001111000, 0b0011111100, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0b0011111100, 0b0001111000, 0],
+    // dalle
+    [0b1010101010, 0, 0b0101010101, 0, 0b1010101010, 0, 0b0101010101, 0, 0b1010101010, 0],
+    // cellule : un soleil
+    [0b0000110000, 0b0100000010, 0b0001111000, 0b0011111100, 0b1011111101, 0b1011111101, 0b0011111100, 0b0001111000, 0b0100000010, 0b0000110000],
+    // cadran : une horloge à aiguilles
+    [0b0011111100, 0b0100000010, 0b1000100001, 0b1000100001, 0b1000111001, 0b1000000001, 0b1000000001, 0b0100000010, 0b0011111100, 0],
+    // horloge : des créneaux
+    [0, 0, 0b0111001110, 0b0101001010, 0b0101001010, 0b0101001010, 0b0101001010, 0b1101111011, 0, 0],
+    // sceau : un écu coché
+    [0b1111111111, 0b1000000001, 0b1000000101, 0b1000001001, 0b1010010001, 0b1001100001, 0b0100000010, 0b0010000100, 0b0001111000, 0],
+    // ET : « & »
+    [0b0011100000, 0b0100010000, 0b0100010000, 0b0011100000, 0b0111000010, 0b1000100100, 0b1000011000, 0b1000011000, 0b0111100110, 0],
+    // OU : « ≥1 »
+    [0b0000000110, 0b1100001110, 0b0011000110, 0b0000110110, 0b0011000110, 0b1100000110, 0b0000000110, 0b1111000110, 0b0000001111, 0],
+    // OU exclusif : « =1 »
+    [0b0000000110, 0b0000001110, 0b1111000110, 0b0000000110, 0b1111000110, 0b0000000110, 0b0000000110, 0b0000000110, 0b0000001111, 0],
+    // inverseur : un triangle et sa bulle
+    [0b1000000000, 0b1110000000, 0b1001100000, 0b1000011011, 0b1000000111, 0b1000000111, 0b1000011011, 0b1001100000, 0b1110000000, 0b1000000000],
+    // bascule : un carré vide, puis plein
+    [0, 0b0111111110, 0b0100000010, 0b0100000010, 0b0100000010, 0b0100000010, 0b0100000010, 0b0100000010, 0b0111111110, 0],
+    [0, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0b0111111110, 0],
+    // relais : un sablier
+    [0b1111111111, 0b0100000010, 0b0010000100, 0b0001001000, 0b0000110000, 0b0000110000, 0b0001001000, 0b0010110100, 0b0101111010, 0b1111111111],
 ];
 
 /// Emblèmes des machines (10 × 10, un bit par pixel, ligne par ligne du haut ; bit 9 à gauche).
@@ -204,6 +272,7 @@ fn motif(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
             }
         }
         Etabli | Foyer | Coffre | Couverture | Porte | Visage | Machine => motif_meuble(t, x, y, hasard, r),
+        Circuit => motif_circuit(x, y, hasard, r),
         Torche => {
             if !(7..=8).contains(&x) || y < 6 {
                 (FOND_TORCHE, 256)
@@ -313,6 +382,67 @@ fn motif_meuble(t: u32, x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) 
             }
         }
         _ => motif(t, x, y, hasard, r),
+    }
+}
+
+fn motif_circuit(x: u32, y: u32, hasard: u32, r: &Recette) -> (u32, u32) {
+    let bas = hasard & 255;
+    let bord = x == 0 || y == 0 || x == 15 || y == 15;
+    let dedans = |a: u32, b: u32| (a..=b).contains(&x) && (a..=b).contains(&y);
+    match r.reglage {
+        0 => {
+            if bord {
+                (0x2A2C30, 256)
+            } else if dedans(3, 12) && EMBLEMES_CIRCUITS[r.reglage2 as usize][(y - 3) as usize] >> (12 - x) & 1 == 1 {
+                (r.b, 256)
+            } else {
+                (r.a, if bas < 30 { 220 } else { 256 })
+            }
+        }
+        // Câble : deux bandes de cuivre qui se croisent, gaine sombre autour.
+        1 => {
+            let bande = (6..=9).contains(&x) || (6..=9).contains(&y);
+            if bande {
+                (r.b, if (6..=9).contains(&x) && (6..=9).contains(&y) { 256 } else if x == 6 || y == 6 { 230 } else { 210 })
+            } else {
+                (r.a, if bas < 60 { 200 } else { 256 })
+            }
+        }
+        // Lampe : un cadre et des croisillons de métal, du verre entre.
+        2 => {
+            if bord || x == 7 || x == 8 || y == 7 || y == 8 {
+                (r.a, 220)
+            } else {
+                (r.b, if r.reglage2 == 0 && bas < 80 { 210 } else { 256 })
+            }
+        }
+        // Socle : métal, bord de cuivre ; une prise (entrée) ou une flèche (sortie).
+        3 => {
+            if bord {
+                (r.b, 200)
+            } else if r.reglage2 == 1 && dedans(6, 9) {
+                (r.b, 256)
+            } else if r.reglage2 == 2 && (5..=10).contains(&y) && x >= 3 + (y as i32 - 7).unsigned_abs().min(3) * 2 && x <= 12 - ((y as i32 - 8).max(7 - y as i32).max(0) as u32) {
+                (r.b, 256)
+            } else {
+                (r.a, if bas < 30 { 220 } else { 256 })
+            }
+        }
+        4 => {
+            if (6..=9).contains(&y) {
+                (r.b, if y == 6 { 200 } else { 256 })
+            } else {
+                (r.a, if x & 3 == 0 { 200 } else { 256 })
+            }
+        }
+        5 | 6 => {
+            if bord || x == 1 || y == 1 || x == 14 || y == 14 {
+                (r.a, 220)
+            } else {
+                (r.b, if r.reglage == 5 && (x & 3) == 0 { 190 } else { 256 })
+            }
+        }
+        _ => (if (5..=10).contains(&x) { r.a } else { r.b }, if x == 5 || x == 10 { 200 } else { 256 - (bas & 15) }),
     }
 }
 

@@ -138,7 +138,9 @@ pub fn degats(o: Option<Objet>) -> f32 {
 /// Le bloc que pose l'objet (les portes se posent à part).
 pub fn bloc_pose(o: Objet) -> Option<u8> {
     let b = u8::try_from(o).ok()?;
-    ((b as usize) < blocs::NOMBRE && b != AIR && b != EAU && !blocs::porte(b) && b != SACOCHE).then_some(b)
+    // Un bloc de circuit se pose au repos (tourné à la pose) ; sa tige ne se pose pas.
+    ((b as usize) < blocs::NOMBRE && b != AIR && b != EAU && !blocs::porte(b) && b != SACOCHE && b != blocs::TIGE && blocs::base(b) == b)
+        .then_some(b)
 }
 
 /// Dureté : secondes pour casser le bloc à la main.
@@ -147,6 +149,9 @@ pub fn durete(b: u8) -> f32 {
         TORCHE | COUCHETTE => 0.05,
         INDEX => 2.0,
         ECRAN | QUAI | INCINERATEUR => 3.0,
+        blocs::CABLE | blocs::CABLE_ACTIF => 0.3,
+        blocs::TIGE => f32::INFINITY,
+        _ if blocs::circuit(b) => 1.0,
         _ if blocs::programme(b).is_some() => 3.0,
         FEUILLAGE | NEIGE => 0.3,
         SACOCHE => 0.4,
@@ -210,8 +215,8 @@ pub fn butin(b: u8, hasard: u32) -> Option<(Objet, u8)> {
         MINERAI_SOMBRE => Some((ECLAT_SOMBRE, 1 + (hasard % 3 == 0) as u8)),
         CRISTAL => Some((ECLAT_CRISTAL, 1)),
         _ if blocs::porte(b) => Some((PORTE, 1)),
-        AIR | EAU | SACOCHE => None,
-        _ => Some((Objet::from(b), 1)),
+        AIR | EAU | SACOCHE | blocs::TIGE => None,
+        _ => Some((Objet::from(blocs::base(b)), 1)),
     }
 }
 

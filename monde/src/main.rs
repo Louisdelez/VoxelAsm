@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod audio;
 mod bureau;
+mod courant;
 mod enregistreur;
 mod equipe;
 mod interface;
