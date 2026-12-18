@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -37,7 +37,9 @@ pub const PROJETER: u64 = 8;
 /// `retirer(adresse, pages)`.
 pub const RETIRER: u64 = 9;
 /// `lancer(chemin, longueur, arguments, longueur, droits, objets)` → numéro du processus. `objets` : adresse
-/// d'une liste de numéros d'objets (u32) terminée par `u32::MAX`, transmis dans l'ordre (3, 4…), ou 0.
+/// d'une liste de numéros d'objets (u32) terminée par `u32::MAX`, transmis dans l'ordre (3, 4…), ou 0. Pour un
+/// programme Linux, les trois premiers deviennent son entrée, sa sortie et ses erreurs (0, 1, 2) : un canal y
+/// est lu et écrit comme un flot d'octets.
 pub const LANCER: u64 = 10;
 /// `attendre(processus)` → son code de fin (`FIN_PAR_SIGNAL + n` s'il a été arrêté par le signal `n`).
 pub const ATTENDRE: u64 = 11;
@@ -423,6 +425,9 @@ pub const SIGNAL_CALCUL: u32 = 5;
 /// Signaux libres pour les programmes.
 pub const SIGNAL_UTILISATEUR_1: u32 = 6;
 pub const SIGNAL_UTILISATEUR_2: u32 = 7;
+/// Interruption demandée au clavier (Ctrl-C d'un terminal). Envoyé à un programme Linux, c'est son `SIGINT`,
+/// donné à tout son groupe de processus (la commande en cours et la coquille).
+pub const SIGNAL_INTERRUPTION: u32 = 8;
 pub const SIGNAUX: u32 = 32;
 
 /// Code de fin d'un processus arrêté par le signal `n` : `FIN_PAR_SIGNAL + n`.
@@ -437,6 +442,7 @@ pub fn nom_signal(s: u32) -> &'static str {
         SIGNAL_CALCUL => "erreur de calcul",
         SIGNAL_UTILISATEUR_1 => "utilisateur 1",
         SIGNAL_UTILISATEUR_2 => "utilisateur 2",
+        SIGNAL_INTERRUPTION => "interruption",
         _ => "?",
     }
 }

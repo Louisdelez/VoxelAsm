@@ -55,7 +55,7 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
-  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 9) : numéros des appels système, erreurs,
+  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 10) : numéros des appels système, erreurs,
     droits, signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` :
     documents du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46,
     `DROIT_RESEAU`, module `reseau`), hasard (`ALEATOIRE`), système (`SYSTEME`, 48 : état des emplacements,
@@ -112,11 +112,13 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `PT_LOAD`, ou relogeables) sont lancés de même, sans machine virtuelle : `noyau/src/processus/linux.rs` (pile
   de départ de Linux, appels système de Linux faits avec les objets, zones, fils et attentes du noyau ; liés
   dynamiquement : l'interprète `PT_INTERP` chargé à `0x7000_0000_0000` ; `fork` (espace recopié), `execve`,
-  `wait4`, tubes, `dup2` ; pas encore de signaux ni de terminal). Racine de Linux : `/SYSTEME/LINUX` (tout
+  `wait4`, tubes, `dup2` ; signaux de Linux : gestionnaires, cadre sur la pile, `rt_sigreturn`, groupes ;
+  entrée et sortie par un canal, flot d'octets ; pas encore les `ioctl` des terminaux). Racine de Linux : `/SYSTEME/LINUX` (tout
   chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox et musl d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).
   Essais lancés au démarrage : `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`,
-  et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes).
+  et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes) ; `terminal essai` (la coquille
+  `sh -i` tapée par le programme `terminal` : Ctrl-C, `kill`, `trap`).
   Un fil ne finit jamais au fond d'un appel : l'appel rend `FIN_DU_FIL` et `terminer` (qui prend l'`Arc` du
   processus) est appelé tout en haut, sinon les copies d'`Arc` de la pile fuiraient (espace jamais rendu).
   Chemins : `/SYSTEME/…` est l'emplacement actif (`\VOXELASM\A` ou `B` du volume de démarrage), `/RELEVE/…`

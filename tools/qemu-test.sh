@@ -714,9 +714,17 @@ verifier $P "\\[busybox\\] PRETTY_NAME=\"ALPINE LINUX V" "coquille de busybox : 
 verifier $P "\\[busybox\\] coquille finie : x86_64" "coquille de busybox : uname dans \\$(…)"
 verifier $P "Processus [0-9]+ : execve /SYSTEME/LINUX/bin/busybox" "coquille de busybox : execve"
 verifier $P "Programme /SYSTEME/LINUX/bin/busybox \\(processus [0-9]+\\) : code 3" "coquille de busybox : exit 3"
+verifier $P "\\[terminal\\] terminal > bonjour du terminal" "terminal : coquille de busybox, entrée et sortie par un canal"
+verifier $P "\\[terminal\\] terminal > $NB_BIN" "terminal : tube dans la coquille"
+verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 2, arrêté" "terminal : Ctrl-C (SIGINT au groupe : sleep arrêté, la coquille reste)"
+verifier $P "\\[terminal\\] terminal > statut 130" "terminal : statut d'une commande arrêtée par SIGINT (wait4)"
+verifier $P "\\[terminal\\] terminal > tue 143" "signaux de Linux : kill d'une commande en arrière-plan (SIGTERM)"
+verifier $P "\\[terminal\\] terminal > attrape" "signaux de Linux : gestionnaire (trap), cadre sur la pile et rt_sigreturn"
+verifier $P "\\[terminal\\] terminal > apres" "signaux de Linux : la coquille reprend après son gestionnaire"
+verifier $P "\\[terminal\\] terminal : coquille finie, code 7" "terminal : exit 7, coquille finie"
 for j in demarrage demarrage-6g; do
     verifier $j "Programmes : espaces memoire tous rendus" "$j : espaces mémoire de tous les programmes finis rendus"
-    verifier $j "Programmes : 25 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 32 lances, 5 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"

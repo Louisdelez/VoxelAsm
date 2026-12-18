@@ -632,8 +632,22 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   le fil finit maintenant une fois sorti de l'appel (`terminer`), et le démarrage vérifie que tous les
   espaces sont rendus. 426/426 (9 de plus).
 
-  Pas encore : les signaux (acceptés, jamais donnés), un terminal (coquille interactive), les autres paquets
-  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`).
+  **Terminal et signaux (fait).** Signaux de Linux : `rt_sigaction`, masque par fil (`rt_sigprocmask`,
+  `rt_sigsuspend`, `rt_sigpending`), donnés au retour vers le programme (cadre de Linux sur sa pile : registres,
+  état flottant `fxsave`, `siginfo` ; `rt_sigreturn` par le `sa_restorer` de musl), action par défaut (fin,
+  statut de `wait4` « tué par »), ignorés ; une attente du noyau ou `nanosleep` s'interrompt (`EINTR`).
+  `kill` vers un processus ou un groupe (`setpgid`, `setsid`, hérités par `fork`), SIGPIPE, SIGCHLD ; les
+  signaux du système traduits (l'interruption, nouvelle, `SIGNAL_INTERRUPTION` = 8 : SIGINT au groupe).
+  Entrée et sortie d'un programme Linux lancé par un autre : un canal, lu et écrit comme un flot d'octets
+  (message vide : fin de lecture). `/dev/null`, `/dev/zero`, `/dev/urandom`. Le clavier donne Ctrl + lettre en
+  caractère de contrôle. Le programme `terminal` (sur un écran du monde) : la coquille de busybox (`sh -i`),
+  ligne éditée avec écho, Ctrl-C, Ctrl-D, relance ; l'émulateur de terminal du caisson est passé dans
+  `voxel::terminal`. Essai : `echo`, tube, `sleep 30` interrompu (statut 130), `kill` d'une commande en
+  arrière-plan (143), `trap` (gestionnaire puis reprise), `exit 7`. 434/434 (8 de plus).
+
+  Pas encore : un vrai terminal pour Linux (`ioctl` des terminaux, mode brut : l'édition de ligne de la
+  coquille, les éditeurs plein écran), les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau
+  de Linux : `socket`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 

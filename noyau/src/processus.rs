@@ -57,6 +57,8 @@ enum Objet {
     Dossier(Arc<Exclusif<linux::Dossier>>),
     /// Un bout de tube (`pipe` des programmes Linux).
     Tube(Arc<linux::BoutTube>),
+    /// `/dev/null`, `/dev/zero`, `/dev/urandom` des programmes Linux.
+    Special(linux::Special),
 }
 
 /// L'appel `CAISSON` : démarrer Linux, lire et taper sur sa console, répondre à ses demandes de fichiers.
@@ -368,6 +370,8 @@ struct Canal {
 struct Bout {
     canal: Arc<Canal>,
     cote: usize,
+    /// Lu par un programme Linux (un flot d'octets) : la fin d'un message pas encore lue.
+    reste: Verrou<VecDeque<u8>>,
 }
 
 impl Drop for Bout {
@@ -592,7 +596,14 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
     drop(donnees);
     let mut table = vec![Some(Objet::Entree), Some(Objet::Sortie), Some(Objet::Sortie)];
     let transmis = objets.len() as u64;
-    table.extend(objets.into_iter().map(Some));
+    for (i, o) in objets.into_iter().enumerate() {
+        // Un programme Linux reçoit les trois premiers comme entrée, sortie et erreurs.
+        if linux.is_some() && i < 3 {
+            table[i] = Some(o);
+        } else {
+            table.push(Some(o));
+        }
+    }
     let p = creer(nom, parent, droits, &espace, table, linux);
     journal!(
         "Processus {} : {} lancé{}, {} Kio, droits {:#x}, entrée {:#x}\n",
@@ -811,6 +822,9 @@ fn finir_processus(p: &Arc<Processus>) {
     drop(t);
     p.fin.signaler();
     if let Some(x) = parent {
+        if x.linux.is_some() {
+            linux::envoyer(&x, linux::SIGCHLD);
+        }
         x.signal_enfants.signaler();
     }
 }
@@ -858,6 +872,12 @@ pub fn avant_retour(cadre: &mut Cadre) {
     let Some(p) = t.processus.clone() else { return };
     if p.mourant() {
         terminer(p);
+    }
+    if p.linux.is_some() {
+        if linux::livrer(cadre, &p) {
+            terminer(p);
+        }
+        return;
     }
     let en_attente = p.signaux.load(Ordering::Acquire) & !t.masque.load(Ordering::Relaxed);
     if en_attente != 0 {
@@ -937,6 +957,9 @@ pub fn faute(cadre: &mut Cadre) {
         _ => SIGNAL_MEMOIRE,
     };
     let adresse = if v == 14 { cpu::cr2() } else { 0 };
+    if let Some(l) = &p.linux {
+        l.fin_par(linux::signal_linux(s));
+    }
     journal!(
         "Processus {} : {} : exception {} ({}) à {:#x}, adresse {:#x}, code {:#x}\n",
         p.pid,
@@ -954,6 +977,9 @@ pub fn faute(cadre: &mut Cadre) {
 
 fn envoyer_signal(cible: &Processus, s: u32) {
     if s == SIGNAL_TUER {
+        if let Some(l) = &cible.linux {
+            l.fin_par(9);
+        }
         ARRETES.fetch_add(1, Ordering::Relaxed);
         cible.mourir(FIN_PAR_SIGNAL + i64::from(s));
     } else {
@@ -970,6 +996,9 @@ fn attendre_sur(p: &Processus, signal: &Signal, delai_ms: u64, mut condition: im
     loop {
         if p.mourant() {
             return Err(-EPROCESSUS);
+        }
+        if p.linux.as_ref().is_some_and(linux::interrompu) {
+            return Err(linux::EINTERROMPU);
         }
         let reste = fin.saturating_sub(horloge::ns()) / 1_000_000;
         if signal.attendre_que(reste.min(100), &mut condition) {
@@ -1280,7 +1309,11 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             if c.pid != p.pid && c.parent.load(Ordering::Relaxed) != p.pid {
                 exiger(&p, DROIT_SIGNAUX)?;
             }
-            envoyer_signal(&c, s);
+            if c.linux.is_some() {
+                linux::depuis_systeme(&c, s);
+            } else {
+                envoyer_signal(&c, s);
+            }
             Ok(0)
         }
         CANAL => {
@@ -1289,8 +1322,8 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                 ouverts: [AtomicBool::new(true), AtomicBool::new(true)],
                 signal: Signal::new(),
             });
-            let a0 = p.ajouter(Objet::Canal(Arc::new(Bout { canal: canal.clone(), cote: 0 })))?;
-            let a1 = p.ajouter(Objet::Canal(Arc::new(Bout { canal, cote: 1 })))?;
+            let a0 = p.ajouter(Objet::Canal(Arc::new(Bout { canal: canal.clone(), cote: 0, reste: Verrou::new(VecDeque::new()) })))?;
+            let a1 = p.ajouter(Objet::Canal(Arc::new(Bout { canal, cote: 1, reste: Verrou::new(VecDeque::new()) })))?;
             Ok(a0 | (a1 << 32))
         }
         ENVOYER => {

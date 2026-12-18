@@ -46,6 +46,7 @@ démarrage (`essayer()`, appel `SYSTEME`, 48, qui demande `DROIT_ECRIRE`). C'est
 | Visites et liens chiffrés entre antennes | `antenne::ouvrir`, `visiter`, `dire`, `Lien` | — |
 | Hasard (du processeur) | `tls::hasard` | `voxel_aleatoire` |
 | Une machine virtuelle Linux (le caisson) | `caisson::Caisson::demarrer`, `lire`, `taper`, `demande`, `repondre` | — |
+| Un terminal texte (séquences ANSI, dessin sur l'écran) | `terminal::Terminal::new(colonnes, lignes)`, `recevoir`, `ecrire`, `dessiner` | — |
 
 ### Le réseau
 
@@ -219,8 +220,10 @@ Pour un programme lié dynamiquement, ses bibliothèques sont cherchées dans la
 son environnement comme sous Linux ; ce qu'il écrit sur la sortie va au journal ; ses fichiers sont ceux des
 volumes (`/SYSTEME/…`, `NOM:/…`), avec les droits que la machine lui donne ; fils, verrous, temps et mémoire
 marchent comme d'habitude, et aussi `fork`, `execve`, les tubes : la coquille de busybox tourne
-(`busybox sh -c '… | …'`). Pas encore : signaux, terminal, écran (un
-programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
+(`busybox sh -c '… | …'`), et les signaux (`trap`, `kill`, Ctrl-C). Lancé par un autre programme, ses
+objets 0, 1 et 2 sont l'entrée, la sortie et les erreurs ; un canal y est un flot d'octets (le programme
+`terminal` donne ainsi la coquille de busybox sur un écran du monde). Pas encore : les `ioctl` des terminaux
+(mode brut), l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 
 ## Construire et essayer

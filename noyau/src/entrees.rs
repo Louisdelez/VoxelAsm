@@ -123,10 +123,12 @@ pub fn souris(dx: i32, dy: i32, molette: i32, boutons: u8) {
 fn caractere(usage: u8, modificateurs: u8) -> Option<char> {
     let maj = modificateurs & 3 != 0;
     let altgr = modificateurs & 4 != 0 || (modificateurs & 0x18 == 0x18);
-    if modificateurs & 8 != 0 && !altgr {
-        return None; // raccourci (Ctrl + …)
-    }
+    // Ctrl + lettre : le caractère de contrôle (Ctrl-C : 3), comme un terminal ; Ctrl + autre chose : rien.
+    let ctrl = modificateurs & 8 != 0 && !altgr;
     let d = disposition();
+    if ctrl && !(0x04..=0x1D).contains(&usage) {
+        return None;
+    }
     match usage {
         0x28 | 0x58 => return Some('\n'),
         0x2A => return Some('\u{8}'),
@@ -156,6 +158,9 @@ fn caractere(usage: u8, modificateurs: u8) -> Option<char> {
             (Disposition::Qwertz, 'z') => 'y',
             (_, l) => l,
         };
+        if ctrl {
+            return l.is_ascii_lowercase().then(|| ((l as u8) & 0x1F) as char);
+        }
         if l == ',' {
             return Some(if maj { '?' } else { ',' });
         }

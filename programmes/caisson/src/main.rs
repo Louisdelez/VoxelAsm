@@ -16,6 +16,7 @@ use voxel::caisson::{Caisson, ECRAN_HAUTEUR, ECRAN_LARGEUR, codes_ps2};
 use voxel::contrat::{EFERME, Entree};
 use voxel::documents;
 use voxel::ecran::{self, ENTREE_TOUCHE, Ecran, touches};
+use voxel::terminal::Terminal;
 use voxel::{Erreur, String, ToString, Vec, format, println, temps};
 
 voxel::principal!(principal);
@@ -103,163 +104,6 @@ fn usage_de(c: char) -> Option<(bool, u32)> {
 /// La touche qui passe d'un écran à l'autre.
 const F12: u32 = 0x45;
 
-#[derive(PartialEq)]
-enum Echappement {
-    Non,
-    Esc,
-    Csi,
-}
-
-/// Un terminal simple : texte, retours, effacements, et les séquences ANSI les plus courantes.
-struct Terminal {
-    cases: Vec<char>,
-    x: usize,
-    y: usize,
-    echappement: Echappement,
-    parametres: String,
-    utf8: Vec<u8>,
-    /// La ligne en cours, telle qu'écrite (pour l'essai : invite et réponses).
-    ligne: String,
-    finies: Vec<String>,
-}
-
-impl Terminal {
-    fn new() -> Terminal {
-        Terminal {
-            cases: voxel::vec![' '; COLONNES * LIGNES],
-            x: 0,
-            y: 0,
-            echappement: Echappement::Non,
-            parametres: String::new(),
-            utf8: Vec::new(),
-            ligne: String::new(),
-            finies: Vec::new(),
-        }
-    }
-
-    fn descendre(&mut self) {
-        if self.y + 1 < LIGNES {
-            self.y += 1;
-        } else {
-            self.cases.copy_within(COLONNES.., 0);
-            let n = self.cases.len();
-            self.cases[n - COLONNES..].fill(' ');
-        }
-    }
-
-    fn poser(&mut self, c: char) {
-        if self.x >= COLONNES {
-            self.x = 0;
-            self.descendre();
-        }
-        self.cases[self.y * COLONNES + self.x] = c;
-        self.x += 1;
-        if self.ligne.len() < 400 {
-            self.ligne.push(c);
-        }
-    }
-
-    fn effacer(&mut self, de: usize, a: usize) {
-        self.cases[de.min(COLONNES * LIGNES)..a.min(COLONNES * LIGNES)].fill(' ');
-    }
-
-    fn sequence(&mut self, fin: char) {
-        let p: Vec<usize> = self.parametres.split(';').map(|x| x.parse().unwrap_or(0)).collect();
-        let n = p.first().copied().unwrap_or(0).max(1);
-        let ici = self.y * COLONNES + self.x.min(COLONNES - 1);
-        match fin {
-            'A' => self.y = self.y.saturating_sub(n),
-            'B' => self.y = (self.y + n).min(LIGNES - 1),
-            'C' => self.x = (self.x + n).min(COLONNES - 1),
-            'D' => self.x = self.x.saturating_sub(n),
-            'H' | 'f' => {
-                self.y = (p.first().copied().unwrap_or(1).max(1) - 1).min(LIGNES - 1);
-                self.x = (p.get(1).copied().unwrap_or(1).max(1) - 1).min(COLONNES - 1);
-            }
-            'J' => match p.first().copied().unwrap_or(0) {
-                0 => self.effacer(ici, COLONNES * LIGNES),
-                1 => self.effacer(0, ici + 1),
-                _ => self.effacer(0, COLONNES * LIGNES),
-            },
-            'K' => {
-                let debut = self.y * COLONNES;
-                match p.first().copied().unwrap_or(0) {
-                    0 => self.effacer(ici, debut + COLONNES),
-                    1 => self.effacer(debut, ici + 1),
-                    _ => self.effacer(debut, debut + COLONNES),
-                }
-            }
-            _ => {} // couleurs, modes : ignorés
-        }
-    }
-
-    fn caractere(&mut self, c: char) {
-        match self.echappement {
-            Echappement::Esc => {
-                self.echappement = if c == '[' { Echappement::Csi } else { Echappement::Non };
-                self.parametres.clear();
-                return;
-            }
-            Echappement::Csi => {
-                if c.is_ascii_digit() || c == ';' || c == '?' {
-                    if self.parametres.len() < 32 && c != '?' {
-                        self.parametres.push(c);
-                    }
-                } else {
-                    self.echappement = Echappement::Non;
-                    self.sequence(c);
-                }
-                return;
-            }
-            Echappement::Non => {}
-        }
-        match c {
-            '\x1B' => self.echappement = Echappement::Esc,
-            '\r' => self.x = 0,
-            '\n' => {
-                self.descendre();
-                self.finies.push(core::mem::take(&mut self.ligne));
-            }
-            '\x08' => {
-                self.x = self.x.saturating_sub(1);
-                self.ligne.pop();
-            }
-            '\t' => {
-                for _ in 0..8 - self.x % 8 {
-                    self.poser(' ');
-                }
-            }
-            c if (c as u32) < 32 || c == '\x7F' => {}
-            c => self.poser(c),
-        }
-    }
-
-    fn recevoir(&mut self, d: &[u8]) {
-        for &b in d {
-            if b < 0x80 && self.utf8.is_empty() {
-                self.caractere(b as char);
-                continue;
-            }
-            self.utf8.push(b);
-            let attendu = match self.utf8[0] {
-                0xC0..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                0xF0..=0xF7 => 4,
-                _ => 1,
-            };
-            if self.utf8.len() >= attendu {
-                let c = core::str::from_utf8(&self.utf8).ok().and_then(|s| s.chars().next()).unwrap_or('?');
-                self.utf8.clear();
-                self.caractere(c);
-            }
-        }
-    }
-
-    fn ecrire(&mut self, s: &str) {
-        self.recevoir(s.as_bytes());
-    }
-}
-
 struct Machine {
     ecran: Ecran,
     t: Terminal,
@@ -288,7 +132,7 @@ fn principal() -> i32 {
     let essai = mots.next() == Some("essai");
     let mut suivant = || mots.next().filter(|m| *m != "-").unwrap_or("");
     let commandes = if essai { commandes_essai(suivant(), suivant(), suivant()) } else { Vec::new() };
-    let mut m = Machine { ecran, t: Terminal::new(), linux: None, graphique: false, essai, commandes, etape: 0, attente: 0 };
+    let mut m = Machine { ecran, t: Terminal::new(COLONNES, LIGNES), linux: None, graphique: false, essai, commandes, etape: 0, attente: 0 };
     m.demarrer();
     let mut tampon = voxel::vec![0u8; 16384];
     let mut change = true;
@@ -328,7 +172,7 @@ fn principal() -> i32 {
             // L'essai continue après un redémarrage demandé (`redemarrer`).
             if m.essai {
                 if m.etape < m.commandes.len() {
-                    m.t = Terminal::new();
+                    m.t = Terminal::new(COLONNES, LIGNES);
                     m.demarrer();
                 } else {
                     println!("caisson : essai fini");
@@ -419,7 +263,7 @@ impl Machine {
         }
         let Some(c) = &self.linux else {
             if x.usage == touches::ENTREE || x.usage == touches::ENTREE_PAVE {
-                self.t = Terminal::new();
+                self.t = Terminal::new(COLONNES, LIGNES);
                 self.demarrer();
             }
             return;
@@ -517,19 +361,7 @@ impl Machine {
         let e = &mut self.ecran;
         let etat = if self.linux.is_some() { "LINUX" } else { "ARRETE" };
         e.cadre(&format!("CAISSON - {etat}"), "ECHAP : lacher l'ecran", FOND, BANDEAU);
-        let mut b = [0u8; 4];
-        for y in 0..LIGNES {
-            for x in 0..COLONNES {
-                let c = self.t.cases[y * COLONNES + x];
-                if c != ' ' {
-                    e.texte(4 + x as i32 * 6, 16 + y as i32 * 9, c.encode_utf8(&mut b), 1, TEXTE);
-                }
-            }
-        }
-        if self.linux.is_some() && (temps::ns() / 500_000_000) % 2 == 0 {
-            let (x, y) = (self.t.x.min(COLONNES - 1), self.t.y);
-            e.rectangle(4 + x as i32 * 6, 16 + y as i32 * 9 + 7, 5, 1, TEXTE);
-        }
+        self.t.dessiner(e, 4, 16, TEXTE, self.linux.is_some() && (temps::ns() / 500_000_000) % 2 == 0);
         e.montrer();
     }
 }

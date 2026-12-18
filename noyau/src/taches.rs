@@ -62,6 +62,10 @@ pub struct Tache {
     /// `CLONE_CHILD_CLEARTID`).
     pub fin_tid: AtomicU64,
     pub masque: AtomicU32,
+    /// Programmes Linux : les signaux bloqués de ce fil (bit `s - 1`).
+    pub masque_linux: AtomicU64,
+    /// Le masque à garder dans le cadre du prochain signal (`rt_sigsuspend`), `u64::MAX` : aucun.
+    pub masque_rendu: AtomicU64,
 }
 
 /// Registres x87 et SSE (`fxsave`), à leur état de départ.
@@ -121,6 +125,8 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         fs: AtomicU64::new(0),
         fin_tid: AtomicU64::new(0),
         masque: AtomicU32::new(0),
+        masque_linux: AtomicU64::new(0),
+        masque_rendu: AtomicU64::new(u64::MAX),
     }))
 }
 
@@ -189,7 +195,7 @@ pub fn lancer_fil(p: Arc<Processus>, espace: Arc<Espace>, entree: u64, pile: u64
 /// Lance un fil du processus `p` qui entre dans le programme avec les registres `cadre` (le fil d'un `clone` de
 /// Linux), sa base FS et son adresse de fin ; son numéro est écrit aux adresses `tids` (32 bits) avant son
 /// départ. Rend son numéro.
-pub fn lancer_fil_cadre(p: Arc<Processus>, espace: Arc<Espace>, cadre: Cadre, fs: u64, fin_tid: u64, tids: &[u64]) -> u64 {
+pub fn lancer_fil_cadre(p: Arc<Processus>, espace: Arc<Espace>, cadre: Cadre, fs: u64, fin_tid: u64, tids: &[u64], masque: u64) -> u64 {
     let depart = Box::into_raw(Box::new(cadre));
     let t = nouvelle("programme", None, Some((debut_fil_cadre, depart as usize)));
     let id = unsafe { (*t).id };
@@ -204,6 +210,7 @@ pub fn lancer_fil_cadre(p: Arc<Processus>, espace: Arc<Espace>, cadre: Cadre, fs
         (*t).fpu = Box::into_raw(Fpu::neuf());
         (*t).fs.store(fs, Ordering::Relaxed);
         (*t).fin_tid.store(fin_tid, Ordering::Relaxed);
+        (*t).masque_linux.store(masque, Ordering::Relaxed);
     }
     FILE.prendre().push_back(P(t));
     id

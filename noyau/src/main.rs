@@ -429,7 +429,7 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
 /// programme en C, programme Linux.
 fn lancer_programmes(_: usize) {
     use appels::{DROIT_LANCER, DROIT_LIRE, DROITS_TOUS};
-    let liste: [(&str, &str, u32); 15] = [
+    let liste: [(&str, &str, u32); 16] = [
         ("FILS", "", DROITS_TOUS),
         ("PLANTE", "noyau", 0),
         ("PLANTE", "privilege", 0),
@@ -452,6 +452,8 @@ fn lancer_programmes(_: usize) {
             "sh -c 'echo \"mots : $(echo un deux trois | wc -w)\"; echo \"dans /bin : $(ls /bin | wc -l)\"; grep PRETTY /etc/os-release | tr a-z A-Z; echo \"coquille finie : $(uname -m)\"; exit 3'",
             DROITS_TOUS,
         ),
+        // Le terminal : la coquille de busybox tapée par lui-même (canal, Ctrl-C, signaux de Linux).
+        ("TERMINAL", "essai", DROITS_TOUS),
     ];
     let libres_avant = memoire::bilan().0;
     let mut lances = Vec::new();

@@ -132,6 +132,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal"
+version = "0.1.0"
+dependencies = [
+ "voxel",
+]
+
+[[package]]
 name = "visionneuse"
 version = "0.1.0"
 dependencies = [
