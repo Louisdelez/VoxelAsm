@@ -83,7 +83,8 @@ l'objet arrête la machine virtuelle.
 
 Si le programme a `DROIT_RESEAU`, Linux a une carte réseau (virtio-net) branchée par le noyau sur le réseau de
 la machine : il y prend sa propre adresse par DHCP, comme un ordinateur de plus. Son `init` le fait au démarrage
-et donne `reseau`, `web URL` et `telecharger URL [nom]` (HTTP).
+et donne `reseau`, `web URL [fichier]`, `telecharger URL [nom]` (HTTP et HTTPS, par le TLS 1.3 de la caisse
+`chiffre`, racines de Mozilla) et `confiance certificat` (une racine de plus).
 
 ### Les documents du coffre
 

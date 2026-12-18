@@ -1,6 +1,6 @@
 //! Le réseau du caisson : les modules de la carte virtio-net (pris au disque d'installation de Debian, même
 //! noyau) chargés au démarrage, la carte `eth0` allumée, une adresse demandée par DHCP, puis les commandes
-//! `reseau`, `web` et `telecharger` (HTTP, sans TLS).
+//! `reseau`, `web`, `telecharger` (HTTP et HTTPS : TLS 1.3 par la caisse `chiffre` du système) et `confiance`.
 //!
 //! La carte est branchée par VoxelAsm sur le réseau de la machine (un pont) : le caisson y est une machine de
 //! plus, avec sa propre adresse MAC et sa propre adresse IP.
@@ -246,39 +246,175 @@ pub fn etat() {
     );
 }
 
-/// Une requête HTTP GET : (statut, en-têtes, corps).
-pub fn obtenir(url: &str) -> Result<(String, String, Vec<u8>), String> {
-    let reste = if let Some(r) = url.strip_prefix("http://") {
-        r
-    } else if url.starts_with("https://") {
-        return Err(String::from("https : pas encore (pas de TLS dans le caisson) ; http seulement"));
+/// Les racines de confiance de TLS : celles du système (`/etc/racines.bin`, de Mozilla), plus celles ajoutées
+/// par `confiance` (`/etc/confiance/*.der`), certificats DER bout à bout.
+fn racines() -> Vec<u8> {
+    let mut r = fs::read("/etc/racines.bin").unwrap_or_default();
+    if let Ok(d) = fs::read_dir("/etc/confiance") {
+        for e in d.flatten() {
+            r.extend(fs::read(e.path()).unwrap_or_default());
+        }
+    }
+    r
+}
+
+/// `confiance FICHIER` : ajoute une racine de confiance (certificat DER ou PEM), jusqu'à l'extinction.
+pub fn confiance(chemin: &str) {
+    let d = match fs::read(chemin) {
+        Ok(d) => d,
+        Err(e) => return println!("confiance : {chemin} : {e}"),
+    };
+    let der = if d.starts_with(b"-----BEGIN") { pem(&d) } else { Some(d) };
+    let Some(der) = der.filter(|d| d.len() > 4 && d[0] == 0x30) else {
+        return println!("confiance : {chemin} : pas un certificat");
+    };
+    let _ = fs::create_dir_all("/etc/confiance");
+    let n = fs::read_dir("/etc/confiance").map(|d| d.count()).unwrap_or(0);
+    match fs::write(format!("/etc/confiance/{n}.der"), &der) {
+        Ok(()) => println!("{chemin} : racine de confiance ajoutee ({} octets)", der.len()),
+        Err(e) => println!("confiance : {e}"),
+    }
+}
+
+/// Le premier certificat d'un fichier PEM, en DER.
+fn pem(d: &[u8]) -> Option<Vec<u8>> {
+    let t = std::str::from_utf8(d).ok()?;
+    let debut = t.find("-----BEGIN CERTIFICATE-----")? + 27;
+    let fin = debut + t[debut..].find("-----END")?;
+    let mut sortie = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in t[debut..fin].bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            sortie.push((acc >> bits) as u8);
+        }
+    }
+    Some(sortie)
+}
+
+fn erreur_tls(e: chiffre::tls::Erreur) -> String {
+    match e {
+        chiffre::tls::Erreur::Certificat(c) => format!("TLS : certificat refuse ({c:?})"),
+        e => format!("TLS : {e:?}"),
+    }
+}
+
+/// Une connexion TLS 1.3 (le client de la caisse `chiffre` de VoxelAsm, sur une connexion TCP) : envoie
+/// `requete`, rend tout ce qui revient et ce qui garantit le serveur.
+fn tls(c: &mut TcpStream, hote: &str, requete: &[u8]) -> Result<(Vec<u8>, String), String> {
+    use chiffre::tls::{Client, Options};
+    let racines = racines();
+    if racines.is_empty() {
+        return Err(String::from("pas de racines de confiance"));
+    }
+    let mut hasard = [0u8; 32];
+    appel(318, [hasard.as_mut_ptr() as u64, 32, 0, 0, 0]); // getrandom
+    let date = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let mut client = Client::new(hote, &racines, if date > 1_600_000_000 { date } else { 0 }, &hasard, Options::default());
+    let mut tampon = vec![0u8; 16384];
+    let envoyer = |client: &mut Client, c: &mut TcpStream| {
+        let s = client.a_envoyer();
+        if s.is_empty() { Ok(()) } else { c.write_all(&s).map_err(|e| format!("envoi : {e}")) }
+    };
+    while !client.etabli() {
+        envoyer(&mut client, c)?;
+        let n = c.read(&mut tampon).map_err(|e| format!("poignee de main : {e}"))?;
+        if n == 0 {
+            return Err(String::from("le serveur a ferme pendant la poignee de main"));
+        }
+        let r = client.recevoir(&tampon[..n]);
+        envoyer(&mut client, c)?;
+        r.map_err(erreur_tls)?;
+    }
+    client.ecrire(requete).map_err(erreur_tls)?;
+    envoyer(&mut client, c)?;
+    let mut tout = Vec::new();
+    loop {
+        tout.extend(client.lire());
+        if client.ferme() {
+            break;
+        }
+        let n = c.read(&mut tampon).map_err(|e| format!("lecture : {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let r = client.recevoir(&tampon[..n]);
+        envoyer(&mut client, c)?;
+        r.map_err(erreur_tls)?;
+    }
+    tout.extend(client.lire());
+    let info = format!("TLS 1.3 : suite {:04x}, garanti par « {} »", client.suite(), client.racine());
+    client.fermer();
+    let _ = envoyer(&mut client, c);
+    Ok((tout, info))
+}
+
+/// Une page : son statut, son corps, et pour HTTPS ce qui garantit le serveur.
+pub struct Page {
+    pub statut: String,
+    pub corps: Vec<u8>,
+    pub tls: Option<String>,
+}
+
+/// Une requête HTTP ou HTTPS GET.
+pub fn obtenir(url: &str) -> Result<Page, String> {
+    let (chiffre, reste) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
     } else {
-        url
+        (false, url.strip_prefix("http://").unwrap_or(url))
     };
     let (hote, chemin) = reste.split_once('/').map_or((reste, String::from("/")), |(h, c)| (h, format!("/{c}")));
     let (nom, port) = match hote.rsplit_once(':') {
         Some((n, p)) => (n, p.parse::<u16>().map_err(|_| String::from("port invalide"))?),
-        None => (hote, 80),
+        None => (hote, if chiffre { 443 } else { 80 }),
     };
     let adresse = (nom, port).to_socket_addrs().map_err(|e| format!("{nom} : {e}"))?.next().ok_or(format!("{nom} : introuvable"))?;
     let mut c = TcpStream::connect_timeout(&adresse, Duration::from_secs(10)).map_err(|e| format!("{adresse} : {e}"))?;
-    c.set_read_timeout(Some(Duration::from_secs(20))).map_err(|e| e.to_string())?;
-    write!(c, "GET {chemin} HTTP/1.0\r\nHost: {hote}\r\nUser-Agent: caisson-voxelasm\r\nConnection: close\r\n\r\n")
-        .map_err(|e| e.to_string())?;
-    let mut tout = Vec::new();
-    c.read_to_end(&mut tout).map_err(|e| e.to_string())?;
+    c.set_read_timeout(Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+    let requete = format!("GET {chemin} HTTP/1.0\r\nHost: {hote}\r\nUser-Agent: caisson-voxelasm\r\nConnection: close\r\n\r\n");
+    let (tout, tls) = if chiffre {
+        let (t, info) = tls(&mut c, nom, requete.as_bytes())?;
+        (t, Some(info))
+    } else {
+        c.write_all(requete.as_bytes()).map_err(|e| e.to_string())?;
+        let mut t = Vec::new();
+        c.read_to_end(&mut t).map_err(|e| e.to_string())?;
+        (t, None)
+    };
     let fin = tout.windows(4).position(|w| w == b"\r\n\r\n").ok_or("reponse sans en-tetes")?;
     let entetes = String::from_utf8_lossy(&tout[..fin]).into_owned();
     let statut = entetes.lines().next().unwrap_or("").to_string();
-    Ok((statut, entetes, tout[fin + 4..].to_vec()))
+    Ok(Page { statut, corps: tout[fin + 4..].to_vec(), tls })
 }
 
-/// La commande `web URL` : le statut, la taille et le début de la page.
-pub fn web(url: &str) {
+/// La commande `web URL [fichier]` : le statut, la taille et le début de la page ; avec un fichier, la page y
+/// est écrite.
+pub fn web(reste: &str) {
+    let (url, fichier) = reste.split_once(' ').map_or((reste, ""), |(u, f)| (u, f.trim()));
     match obtenir(url) {
-        Ok((statut, _, corps)) => {
-            println!("{statut} ({} octets)", corps.len());
-            let texte = String::from_utf8_lossy(&corps[..corps.len().min(2000)]).into_owned();
+        Ok(p) => {
+            if let Some(t) = &p.tls {
+                println!("{t}");
+            }
+            println!("{} ({} octets)", p.statut, p.corps.len());
+            if !fichier.is_empty() {
+                match fs::write(fichier, &p.corps) {
+                    Ok(()) => println!("-> {fichier}"),
+                    Err(e) => println!("web : {fichier} : {e}"),
+                }
+                return;
+            }
+            let texte = String::from_utf8_lossy(&p.corps[..p.corps.len().min(2000)]).into_owned();
             for l in texte.lines().take(20) {
                 println!("{l}");
             }

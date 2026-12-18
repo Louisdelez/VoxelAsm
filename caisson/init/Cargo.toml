@@ -6,3 +6,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# La cryptographie du système (TLS 1.3), dans ce dépôt.
+chiffre = { path = "../../chiffre" }

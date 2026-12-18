@@ -28,8 +28,9 @@ const MEMOIRE_MIO: u64 = 256;
 const INVITE: &str = "caisson$ ";
 
 /// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient ; avec un serveur web (`essai
-/// URL`), le réseau aussi : une page lue, un fichier téléchargé dans le coffre.
-fn commandes_essai(web: &str) -> Vec<String> {
+/// URL [URL_TLS]`), le réseau aussi : une page lue, un fichier téléchargé dans le coffre ; avec un serveur TLS
+/// (certificat d'une racine d'essai que sert le serveur web), un refus puis un fichier par HTTPS.
+fn commandes_essai(web: &str, tls: &str) -> Vec<String> {
     let mut c: Vec<String> = [
         "coffre",
         "prendre 1 /tmp/lettre.txt",
@@ -44,6 +45,12 @@ fn commandes_essai(web: &str) -> Vec<String> {
         c.push(String::from("reseau"));
         c.push(format!("web {web}/bonjour"));
         c.push(format!("telecharger {web}/essai/100000 essai.bin"));
+    }
+    if !web.is_empty() && !tls.is_empty() {
+        c.push(format!("web {tls}/gros.bin"));
+        c.push(format!("web {web}/fichier/racine.der /tmp/racine.der"));
+        c.push(String::from("confiance /tmp/racine.der"));
+        c.push(format!("web {tls}/gros.bin /tmp/gros.bin"));
     }
     c.push(String::from("uname"));
     c.push(String::from("eteindre"));
@@ -228,7 +235,7 @@ fn principal() -> i32 {
     let arguments = voxel::arguments();
     let mut mots = arguments.split_whitespace();
     let essai = mots.next() == Some("essai");
-    let commandes = if essai { commandes_essai(mots.next().unwrap_or("")) } else { Vec::new() };
+    let commandes = if essai { commandes_essai(mots.next().unwrap_or(""), mots.next().unwrap_or("")) } else { Vec::new() };
     let mut m = Machine { ecran, t: Terminal::new(), linux: None, essai, commandes, etape: 0 };
     m.demarrer();
     let mut tampon = voxel::vec![0u8; 16384];

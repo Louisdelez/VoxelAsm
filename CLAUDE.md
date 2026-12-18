@@ -169,14 +169,15 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   sur le cœur 0 perd parfois ses tables de pages et la machine redémarre) ; `caisson-coeur=N` l'impose.
 - `caisson/` : espace de travail Cargo à part, l'`init` de Linux (Rust `std`, cible `x86_64-unknown-linux-musl`,
   statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
-  `web`, `telecharger`…), modules réseau chargés et DHCP au démarrage (`reseau.rs`) ; `tools/initramfs.py creer`
-  en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules dans `/modules`). `make` copie le noyau de
+  `web`, `telecharger`, `confiance`…), modules réseau chargés et DHCP au démarrage, HTTPS par la caisse `chiffre`
+  (`reseau.rs`) ; `tools/initramfs.py creer` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules
+  dans `/modules`, racines de confiance en `/etc/racines.bin`). `make` copie le noyau de
   `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
 - La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
   servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut).
 - Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
-  extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL` : page et
-  téléchargement depuis ce serveur). Dans QEMU :
+  extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL[,URL_TLS]` : page
+  et téléchargement depuis ce serveur, et HTTPS). Dans QEMU :
   `-accel tcg -cpu qemu64,+svm,+npt` (macOS ne prête pas la virtualisation imbriquée).
 
 ## Émulation avec un vrai firmware UEFI

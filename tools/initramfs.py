@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """Le disque mémoire du caisson (archive cpio « newc » compressée en gzip, que Linux déballe au démarrage).
 
-initramfs.py creer SORTIE INIT [MODULES] : les dossiers /dev, /proc, /sys, /tmp, la console /dev/console, INIT
-    en /init, et les modules du dossier MODULES (s'il existe) dans /modules.
+initramfs.py creer SORTIE INIT [MODULES [RACINES]] : les dossiers /dev, /proc, /sys, /tmp, /etc, la console
+    /dev/console, INIT en /init, les modules du dossier MODULES (s'il existe) dans /modules, et les racines de
+    confiance de TLS (RACINES.BIN, certificats DER bout à bout) en /etc/racines.bin.
 initramfs.py modules INITRD DOSSIER NOM… : copie les modules NOM.ko de l'archive INITRD (cpio en gzip, comme le
     disque d'installation de Debian ; modules éventuellement compressés en xz) dans DOSSIER, décompressés."""
 
@@ -24,11 +25,11 @@ def entree(nom, mode, donnees=b"", majeur=0, mineur=0, ino=[100]):
     return t
 
 
-def creer(sortie, init, modules=None):
+def creer(sortie, init, modules=None, racines=None):
     with open(init, "rb") as f:
         programme = f.read()
     a = b""
-    for d in ["dev", "proc", "sys", "tmp"]:
+    for d in ["dev", "proc", "sys", "tmp", "etc"]:
         a += entree(d, 0o040755)
     a += entree("dev/console", 0o020600, majeur=5, mineur=1)
     a += entree("init", 0o100755, programme)
@@ -38,6 +39,9 @@ def creer(sortie, init, modules=None):
             if nom.endswith(".ko"):
                 with open(os.path.join(modules, nom), "rb") as f:
                     a += entree("modules/" + nom, 0o100644, f.read())
+    if racines and os.path.isfile(racines):
+        with open(racines, "rb") as f:
+            a += entree("etc/racines.bin", 0o100644, f.read())
     a += entree("TRAILER!!!", 0)
     a += b"\0" * (-len(a) % 512)
     with open(sortie, "wb") as f:
@@ -86,7 +90,7 @@ def modules(initrd, dossier, noms):
 
 
 if sys.argv[1] == "creer":
-    creer(*sys.argv[2:5])
+    creer(*sys.argv[2:6])
 elif sys.argv[1] == "modules":
     modules(sys.argv[2], sys.argv[3], sys.argv[4:])
 else:

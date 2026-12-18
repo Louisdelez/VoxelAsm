@@ -562,7 +562,8 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 # 14. Le caisson : un processeur AMD émulé (TCG), avec SVM et tables imbriquées. L'essai de l'hyperviseur (un
 # petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
 # des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
-# du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU). Puis, sans virtualisation (processeur de l'hôte), le
+# du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
+# HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance). Puis, sans virtualisation (processeur de l'hôte), le
 # caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
@@ -578,7 +579,10 @@ lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt -netdev user,i
 attendre "$OUT/caisson-linux.log" "Caisson : Linux s'est arrete"
 arreter
 servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/caisson-serveur.log"
-image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)) sans-programmes"
+(cd "$PKI" && exec /usr/bin/openssl s_server -quiet -tls1_3 -WWW -accept $((BASE + 443)) -cert feuille.pem -key feuille.key \
+    -CAfile inter.pem > "$ROOT/$OUT/caisson-s_server.txt" 2>&1) &
+SERVEURS="$SERVEURS $!"
+image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)),https://10.0.2.2:$((BASE + 443)) sans-programmes"
 lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
 attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
 capture caisson
@@ -887,6 +891,10 @@ verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 OK \(26 octets\)" 
 verifier caisson-monde "\[caisson\] caisson : \| Bonjour du serveur d'essai" "caisson : contenu de la page affiché"
 verifier caisson-monde "Monde : programme [0-9]+ : cree essai.bin \(100000 octets" "caisson : fichier téléchargé par Linux rangé dans le coffre"
 verifier caisson-serveur "http /essai/100000 200 OK 100000 octets" "caisson : le serveur d'essai a servi Linux"
+verifier caisson-monde "\[caisson\] caisson : \| web : TLS : certificat refuse" "caisson : HTTPS, certificat d'une racine inconnue refusé"
+verifier caisson-monde "\[caisson\] caisson : \| /tmp/racine.der : racine de confiance ajoutee" "caisson : racine de confiance ajoutée (confiance)"
+verifier caisson-monde "\[caisson\] caisson : \| TLS 1\.3 : suite 130[123], garanti par « Racine d'essai »" "caisson : HTTPS, TLS 1.3 du système dans Linux, chaîne vérifiée"
+verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 ok \(1500000 octets\)" "caisson : 1,5 Mo reçus par HTTPS"
 verifier caisson-monde "Caisson : processeur virtuel sur le coeur" "caisson : processeur virtuel fixé sur un cœur"
 verifier caisson-monde "\[caisson\] caisson : \| Caisson VoxelAsm : Linux 6\." "caisson : Linux démarre dans la machine du monde"
 verifier caisson-monde "\[caisson\] caisson : linux regarde le coffre \(1 document" "caisson : Linux liste le coffre voisin (boîte d'échange)"

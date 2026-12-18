@@ -200,11 +200,11 @@ fn telecharger(reste: &str) {
         n => n,
     };
     match reseau::obtenir(url) {
-        Ok((statut, _, corps)) if statut.split_whitespace().nth(1) == Some("200") => match ranger(nom, &corps) {
-            Ok(n) => println!("{url} -> coffre : {nom} ({} octets, document {n})", corps.len()),
+        Ok(p) if p.statut.split_whitespace().nth(1) == Some("200") => match ranger(nom, &p.corps) {
+            Ok(n) => println!("{url} -> coffre : {nom} ({} octets, document {n})", p.corps.len()),
             Err(e) => println!("telecharger : {e}"),
         },
-        Ok((statut, _, _)) => println!("telecharger : {statut}"),
+        Ok(p) => println!("telecharger : {}", p.statut),
         Err(e) => println!("telecharger : {e}"),
     }
 }
@@ -291,7 +291,7 @@ fn essai() {
 
 const AIDE: &str = "commandes : aide, ls [dossier], cat fichier, ecrire fichier texte, echo texte, uname, memoire, \
 processus, date, eteindre, redemarrer ; le coffre voisin : coffre, prendre N [fichier], deposer fichier [nom] ; \
-le reseau : reseau, web URL, telecharger URL [nom] (dans le coffre)";
+le reseau : reseau, web URL [fichier], telecharger URL [nom] (dans le coffre), confiance certificat (http et https)";
 
 fn coquille() {
     println!("Tapez « aide » pour la liste des commandes.");
@@ -341,6 +341,7 @@ fn coquille() {
             "telecharger" => telecharger(reste),
             "web" => reseau::web(reste),
             "reseau" => reseau::etat(),
+            "confiance" => reseau::confiance(reste),
             "uname" => println!("Linux {} {}", lire("/proc/sys/kernel/osrelease").trim(), lire("/proc/sys/kernel/version").trim()),
             "memoire" => {
                 let m = lire("/proc/meminfo");

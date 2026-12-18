@@ -26,7 +26,7 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | L | Réseau et Internet : Ethernet, TCP/IP, TLS 1.3 ; l'antenne : visites entre mondes, lettres chiffrées, mises à jour signées | ✅ |
 | M | Habitants et sécurité : comptes, magasin chiffré (AES-NI), coffres privés, partagés ou publics, droits des programmes, journal | ✅ |
 | N | Installation depuis le monde (disque entier ou à côté d'un autre système, entrée UEFI) ; mises à jour A/B avec retour à la version d'avant | ✅ |
-| O | Virtualisation : hyperviseur AMD-V et Intel VT-x ; le caisson, une machine du monde où tourne Linux, ses fichiers échangés par un coffre, le web (HTTP) par un pont réseau (pas encore Windows) | 🟨 |
+| O | Virtualisation : hyperviseur AMD-V et Intel VT-x ; le caisson, une machine du monde où tourne Linux, ses fichiers échangés par un coffre, le web (HTTP et HTTPS) par un pont réseau (pas encore Windows) | 🟨 |
 | P – Q | Compatibilité, matériel étendu | ⬜ |
 
 ![Phase O : le caisson, Linux sur l'écran d'une machine du monde](docs/images/phase-o.png)
