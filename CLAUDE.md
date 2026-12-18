@@ -108,6 +108,11 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `-target x86_64-unknown-none-elf`, et liée par le `rust-lld` fourni avec Rust). `make` les copie dans
   `VOXELASM/A/PROGRAMMES/NOM.ELF`. Entrée par `syscall` (numéro dans `rax`, arguments dans `rdi rsi rdx r10 r8 r9`) ;
   au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
+  Les programmes **Linux** statiques (ELF x86-64 de Linux, reconnus à leurs entêtes : autre chose que des
+  `PT_LOAD`, ou relogeables) sont lancés de même, sans machine virtuelle : `noyau/src/processus/linux.rs` (pile
+  de départ de Linux, appels système de Linux faits avec les objets, zones, fils et attentes du noyau ; pas
+  encore de liaison dynamique, de `fork`/`execve`, de tubes ni de signaux). Essai : `caisson/linuxessai`
+  (Rust `std`, musl) → `PROGRAMMES/LINUXESSAI.ELF`, lancé au démarrage.
   Chemins : `/SYSTEME/…` est l'emplacement actif (`\VOXELASM\A` ou `B` du volume de démarrage), `/RELEVE/…`
   l'autre, `NOM:/…` un volume nommé, `#N:/…` le volume de la partition N.
   Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,
@@ -173,7 +178,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   ailleurs. Jamais le cœur 0 (il reçoit les interruptions des périphériques ; dans QEMU multi-fil, un invité
   sur le cœur 0 perd parfois ses tables de pages et la machine redémarre) ; `caisson-coeur=N` l'impose.
 - `caisson/` : espace de travail Cargo à part, l'`init` de Linux (Rust `std`, cible `x86_64-unknown-linux-musl`,
-  statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
+  statique ; sorties dans `build/cargo-caisson` ; aussi `linuxessai`, le programme Linux d'essai lancé par le
+  système sans machine virtuelle) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
   `web`, `telecharger`, `confiance`…), modules réseau chargés et DHCP au démarrage, HTTPS par la caisse `chiffre`
   (`reseau.rs`), disque formaté en ext2 s'il est vierge et monté sur `/disque`, Alpine copié dessus
   (`disque.rs`) ; `tools/initramfs.py creer` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules
@@ -232,7 +238,7 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
   dans `rbp`…) sont décrites dans l'historique de ce fichier (étiquette `v1-assembleur`)
 - `assets/` — ressources originales du jeu
 - `docs/` — feuille de route (`PLAN.md`), démarrage, installation, kit de développement (`KIT.md`) ; `docs/historique/` : plan de la version 1
-- `caisson/` — l'`init` du Linux du caisson (espace de travail Cargo à part)
+- `caisson/` — l'`init` du Linux du caisson et le programme Linux d'essai (espace de travail Cargo à part)
 - `tools/` — scripts du projet ; `tools/rust/`, `tools/qemu/`, `tools/nasm/`, `tools/racines/`, `tools/linux/` construits par
   les scripts (ignorés)
 - `cles/` — la clé privée des mises à jour (`maj.cle`, créée par `make`, ignorée par git : ne jamais la publier) ;

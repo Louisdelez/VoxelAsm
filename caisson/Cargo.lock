@@ -12,3 +12,7 @@ version = "0.1.0"
 dependencies = [
  "chiffre",
 ]
+
+[[package]]
+name = "linuxessai"
+version = "0.1.0"

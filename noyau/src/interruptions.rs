@@ -31,7 +31,7 @@ pub const IST_MACHINE: u8 = 3;
 
 /// Ce que l'entrée commune laisse sur la pile.
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Cadre {
     pub r15: u64,
     pub r14: u64,
@@ -179,6 +179,13 @@ pub unsafe extern "sysv64" fn entrer_programme(entree: u64, pile: u64, a: u64, b
         cs = const SEGMENT_PROGRAMME_CODE,
         sortie = sym sortie_commune,
     );
+}
+
+/// Premier passage d'un fil en mode programme avec tous ses registres (`cadre`, posé sur la pile du noyau de la
+/// tâche : tout ce qui est plus haut sur cette pile est abandonné). Le fil d'un `clone` de Linux.
+#[unsafe(naked)]
+pub unsafe extern "sysv64" fn entrer_cadre(cadre: *const Cadre) -> ! {
+    naked_asm!("cli", "mov rsp, rdi", "jmp {sortie}", sortie = sym sortie_commune);
 }
 
 /// Règle `syscall` sur le cœur qui appelle.

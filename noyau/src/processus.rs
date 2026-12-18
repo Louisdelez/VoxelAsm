@@ -28,6 +28,8 @@ use crate::taches::{self, Exclusif, Signal};
 use crate::verrou::Verrou;
 use crate::{cpu, horloge, memoire, rtc, stockage};
 
+mod linux;
+
 /// Pile du fil principal : 256 Kio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
 const PILE_PAGES: u64 = 64;
@@ -51,6 +53,8 @@ enum Objet {
     Prise(Arc<Prise>),
     /// Un autre système dans une machine virtuelle.
     Caisson(Arc<crate::hyperviseur::linux::Caisson>),
+    /// Un dossier ouvert par un programme Linux (ses entrées, pour `getdents64`).
+    Dossier(Arc<Exclusif<linux::Dossier>>),
 }
 
 /// L'appel `CAISSON` : démarrer Linux, lire et taper sur sa console, répondre à ses demandes de fichiers.
@@ -406,6 +410,8 @@ pub struct Processus {
     reponses: Verrou<BTreeMap<u64, (i64, Vec<u8>)>>,
     signal_reponses: Signal,
     prochaine_demande: AtomicU64,
+    /// Un programme Linux : ses appels système sont ceux de Linux ([`linux`]).
+    linux: Option<linux::Linux>,
 }
 
 impl Processus {
@@ -561,21 +567,25 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
     let (volume, fichier) = resoudre(chemin)?;
     let donnees = volume.lire(&fichier).map_err(erreur_fat)?;
     let espace = Espace::new().ok_or(-EMEMOIRE)?;
-    let entree = charger_elf(&espace, &donnees)?;
-    drop(donnees);
-
-    // Pile du fil principal, avec les arguments en haut.
-    espace.projeter_fixe(PILE_HAUT - PILE_PAGES * PAGE, PILE_PAGES, true, false).ok_or(-EMEMOIRE)?;
-    let args = arguments.as_bytes();
-    if args.len() > 16384 {
-        return Err(-ETROP);
-    }
-    let adresse_args = (PILE_HAUT - args.len() as u64 - 1) & !15;
-    espace.ecrire(adresse_args, args);
-    let pile = adresse_args - 16 - 8; // comme après un `call` (adresse de retour nulle)
-
     let nom = fichier.rsplit('/').next().unwrap_or(&fichier);
     let nom = String::from(nom.strip_suffix(".ELF").or_else(|| nom.strip_suffix(".elf")).unwrap_or(nom)).to_lowercase();
+    if arguments.len() > 16384 {
+        return Err(-ETROP);
+    }
+    let (entree, pile, depart, linux) = if linux::est_linux(&donnees) {
+        let (entree, pile, l) = linux::charger(&espace, &donnees, &nom, arguments)?;
+        (entree, pile, [0; 2], Some(l))
+    } else {
+        let entree = charger_elf(&espace, &donnees)?;
+        // Pile du fil principal, avec les arguments en haut.
+        espace.projeter_fixe(PILE_HAUT - PILE_PAGES * PAGE, PILE_PAGES, true, false).ok_or(-EMEMOIRE)?;
+        let args = arguments.as_bytes();
+        let adresse_args = (PILE_HAUT - args.len() as u64 - 1) & !15;
+        espace.ecrire(adresse_args, args);
+        let pile = adresse_args - 16 - 8; // comme après un `call` (adresse de retour nulle)
+        (entree, pile, [adresse_args, args.len() as u64], None)
+    };
+    drop(donnees);
     let pid = PROCHAIN_PID.fetch_add(1, Ordering::Relaxed);
     let mut table = vec![Some(Objet::Entree), Some(Objet::Sortie), Some(Objet::Sortie)];
     let transmis = objets.len() as u64;
@@ -607,19 +617,22 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         reponses: Verrou::new(BTreeMap::new()),
         signal_reponses: Signal::new(),
         prochaine_demande: AtomicU64::new(1),
+        linux,
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
     LANCES.fetch_add(1, Ordering::Relaxed);
     journal!(
-        "Processus {} : {} lancé, {} Kio, droits {:#x}, entrée {:#x}\n",
+        "Processus {} : {} lancé{}, {} Kio, droits {:#x}, entrée {:#x}\n",
         pid,
         p.nom,
+        if p.linux.is_some() { " (programme Linux)" } else { "" },
         espace.pages.load(Ordering::Relaxed) * 4,
         droits,
         entree
     );
-    taches::lancer_fil(p, espace, entree, pile, [adresse_args, args.len() as u64, transmis]);
+    let depart = if p.linux.is_some() { [0; 3] } else { [depart[0], depart[1], transmis] };
+    taches::lancer_fil(p, espace, entree, pile, depart);
     Ok(pid as i64)
 }
 
@@ -945,8 +958,12 @@ fn attendre_sur(p: &Processus, signal: &Signal, delai_ms: u64, mut condition: im
 /// Attentes sur une adresse : un signal par seau.
 static SEAUX: [Signal; 64] = [const { Signal::new() }; 64];
 
+fn index_seau(phys: u64) -> usize {
+    ((phys >> 2) as usize).wrapping_mul(0x9E37_79B9) >> 26 & 63
+}
+
 fn seau(phys: u64) -> &'static Signal {
-    &SEAUX[((phys >> 2) as usize).wrapping_mul(0x9E37_79B9) >> 26 & 63]
+    &SEAUX[index_seau(phys)]
 }
 
 // --- Appels système ---------------------------------------------------------------------------------------------
@@ -978,6 +995,12 @@ fn exiger(p: &Processus, droit: u32) -> Result<(), i64> {
 /// pendant l'appel.
 pub fn appel(cadre: &mut Cadre) {
     cpu::permettre_interruptions();
+    let p = processus_courant();
+    if p.linux.is_some() {
+        linux::appel(cadre, &p);
+        return;
+    }
+    drop(p);
     let n = cadre.rax;
     let r = match n {
         RETOUR_SIGNAL => {
@@ -1045,6 +1068,73 @@ fn masque_mxcsr() -> u32 {
     m
 }
 
+/// Écrit `b` dans un objet (sortie, fichier, canal, connexion TCP) ; rend le nombre d'octets écrits.
+fn ecrire_objet(p: &Processus, o: Objet, b: Vec<u8>) -> R {
+    let n = b.len();
+    match o {
+        Objet::Sortie => {
+            sortie(p, &b);
+            Ok(n as i64)
+        }
+        Objet::Fichier(f) => {
+            let mut f = f.prendre();
+            if !f.ecriture {
+                return Err(-EDROIT);
+            }
+            let pos = f.position;
+            if f.donnees.len() < pos + n {
+                f.donnees.resize(pos + n, 0);
+            }
+            f.donnees[pos..pos + n].copy_from_slice(&b);
+            f.position += n;
+            f.modifie = true;
+            Ok(n as i64)
+        }
+        Objet::Canal(b2) => envoyer(p, &b2, b).map(|_| n as i64),
+        Objet::Prise(x) if x.genre == GenrePrise::Tcp => ecrire_tcp(p, &x, &b),
+        _ => Err(-EOBJET),
+    }
+}
+
+/// Lit au plus `n` octets d'un objet vers `adresse` (entrée : rien ; fichier ; canal ou connexion TCP : attend).
+fn lire_objet(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> R {
+    match o {
+        Objet::Entree => Ok(0),
+        Objet::Fichier(f) => {
+            let mut f = f.prendre();
+            let pos = f.position.min(f.donnees.len());
+            let k = n.min(f.donnees.len() - pos);
+            if !e.ecrire(adresse, &f.donnees[pos..pos + k]) {
+                return Err(-EINVALIDE);
+            }
+            f.position = pos + k;
+            Ok(k as i64)
+        }
+        Objet::Canal(b) => recevoir(p, e, &b, adresse, n, u64::MAX),
+        Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(p, e, &x, adresse, n, u64::MAX),
+        _ => Err(-EOBJET),
+    }
+}
+
+/// Ouvre un fichier (`mode` : `LECTURE`, `ECRITURE` qui le vide, `AJOUT`) ; rend l'objet.
+fn ouvrir_fichier(p: &Processus, chemin: &str, mode: u64) -> Result<Objet, i64> {
+    exiger(p, if mode == LECTURE { DROIT_LIRE } else { DROIT_ECRIRE })?;
+    let (volume, chemin) = resoudre(chemin)?;
+    let donnees = match mode {
+        LECTURE => volume.lire(&chemin).map_err(erreur_fat)?,
+        ECRITURE => Vec::new(),
+        AJOUT => match volume.lire(&chemin) {
+            Ok(d) => d,
+            Err(fat::Erreur::Introuvable) => Vec::new(),
+            Err(x) => return Err(erreur_fat(x)),
+        },
+        _ => return Err(-EINVALIDE),
+    };
+    let position = if mode == AJOUT { donnees.len() } else { 0 };
+    let f = Fichier { volume, chemin, donnees, position, ecriture: mode != LECTURE, modifie: mode == ECRITURE };
+    Ok(Objet::Fichier(Arc::new(Exclusif::new(f))))
+}
+
 fn executer(n: u64, a: [u64; 6]) -> R {
     let t = taches::courante();
     let p = processus_courant();
@@ -1060,67 +1150,13 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             if !e.lire(a[1], &mut b) {
                 return Err(-EINVALIDE);
             }
-            match p.objet(a[0])? {
-                Objet::Sortie => {
-                    sortie(&p, &b);
-                    Ok(n as i64)
-                }
-                Objet::Fichier(f) => {
-                    let mut f = f.prendre();
-                    if !f.ecriture {
-                        return Err(-EDROIT);
-                    }
-                    let pos = f.position;
-                    if f.donnees.len() < pos + n {
-                        f.donnees.resize(pos + n, 0);
-                    }
-                    f.donnees[pos..pos + n].copy_from_slice(&b);
-                    f.position += n;
-                    f.modifie = true;
-                    Ok(n as i64)
-                }
-                Objet::Canal(b2) => envoyer(&p, &b2, b).map(|_| n as i64),
-                Objet::Prise(x) if x.genre == GenrePrise::Tcp => ecrire_tcp(&p, &x, &b),
-                _ => Err(-EOBJET),
-            }
+            ecrire_objet(&p, p.objet(a[0])?, b)
         }
-        LIRE => {
-            let n = a[2].min(1 << 20) as usize;
-            match p.objet(a[0])? {
-                Objet::Entree => Ok(0),
-                Objet::Fichier(f) => {
-                    let mut f = f.prendre();
-                    let pos = f.position.min(f.donnees.len());
-                    let k = n.min(f.donnees.len() - pos);
-                    if !e.ecrire(a[1], &f.donnees[pos..pos + k]) {
-                        return Err(-EINVALIDE);
-                    }
-                    f.position = pos + k;
-                    Ok(k as i64)
-                }
-                Objet::Canal(b) => recevoir(&p, &e, &b, a[1], n, u64::MAX),
-                Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(&p, &e, &x, a[1], n, u64::MAX),
-                _ => Err(-EOBJET),
-            }
-        }
+        LIRE => lire_objet(&p, &e, p.objet(a[0])?, a[1], a[2].min(1 << 20) as usize),
         OUVRIR => {
             let chemin = texte(&e, a[0], a[1])?;
-            let mode = a[2];
-            exiger(&p, if mode == LECTURE { DROIT_LIRE } else { DROIT_ECRIRE })?;
-            let (volume, chemin) = resoudre(&chemin)?;
-            let donnees = match mode {
-                LECTURE => volume.lire(&chemin).map_err(erreur_fat)?,
-                ECRITURE => Vec::new(),
-                AJOUT => match volume.lire(&chemin) {
-                    Ok(d) => d,
-                    Err(fat::Erreur::Introuvable) => Vec::new(),
-                    Err(x) => return Err(erreur_fat(x)),
-                },
-                _ => return Err(-EINVALIDE),
-            };
-            let position = if mode == AJOUT { donnees.len() } else { 0 };
-            let f = Fichier { volume, chemin, donnees, position, ecriture: mode != LECTURE, modifie: mode == ECRITURE };
-            p.ajouter(Objet::Fichier(Arc::new(Exclusif::new(f))))
+            let o = ouvrir_fichier(&p, &chemin, a[2])?;
+            p.ajouter(o)
         }
         FERMER => {
             let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());

@@ -2,7 +2,7 @@
 # espace de travail à part, construit par `make caisson` (sorties dans build/cargo-caisson).
 [workspace]
 resolver = "3"
-members = ["init"]
+members = ["init", "linuxessai"]
 
 [workspace.package]
 version = "0.1.0"

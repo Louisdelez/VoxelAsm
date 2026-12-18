@@ -596,8 +596,23 @@ Fait :
 Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q), plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
 émulé plus complet), et VT-x sur vraie machine.
 
-#### Phase P — Compatibilité et autonomie ⬜
+#### Phase P — Compatibilité et autonomie 🟨 (premier pas)
 - Couche de compatibilité Linux (appels système Linux) pour lancer des programmes Linux sans machine virtuelle.
+
+  **Premier pas (fait) : les programmes Linux statiques.** `noyau/src/processus/linux.rs` : un ELF de Linux est
+  reconnu à ses entêtes (autre chose que des `PT_LOAD`, ou relogeable) et lancé comme les autres programmes
+  (sur un écran du monde, par le noyau), avec la pile de départ de Linux (arguments, environnement, vecteur
+  auxiliaire). Ses appels système (numéros de Linux) sont faits avec ce qu'a déjà le noyau : descripteurs = les
+  objets du processus (0 entrée, 1 et 2 la sortie du journal, fichiers, dossiers pour `getdents64`), `brk` et
+  `mmap` = des zones de son espace, `clone` = un fil qui repart avec les registres de l'appel (pile et TLS à
+  lui), `futex` = l'attente sur une adresse, fichiers et dossiers des volumes avec les droits du processus,
+  temps, hasard, `uname`… (une soixantaine d'appels ; un appel inconnu rend `ENOSYS` et est noté une fois au
+  journal). Essai : `LINUXESSAI.ELF`, un programme Rust `std` ordinaire compilé pour Linux (musl, statique,
+  dans l'espace de travail `caisson/`) : arguments, 64 Mio alloués, quatre fils avec verrou et canal, date,
+  fichier écrit, relu, listé, effacé. 412/412 (7 de plus).
+
+  Pas encore : les programmes liés dynamiquement (`PT_INTERP` : `ld-musl`, pour les paquets d'Alpine), `fork`,
+  `execve` et les tubes (des coquilles comme busybox), les signaux (acceptés, jamais donnés), un terminal.
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 

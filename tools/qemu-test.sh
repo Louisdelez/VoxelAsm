@@ -692,8 +692,15 @@ verifier $P "\\[bonjourc\\] somme des 1/n.+ \\(identiques\\)" "programmes C : de
 verifier $P "\\[bonjourc\\] signaux re.+us : 2, registres flottants intacts" "programmes C : signaux sans perte des registres flottants"
 verifier $P "\\[bonjourc\\] fichier : 2 lignes relues" "programmes C : fichiers (stdio)"
 verifier $P "Programme BONJOURC \\(processus [0-9]+\\) : code 3" "programmes C : code de sortie"
+verifier $P "Processus [0-9]+ : linuxessai lanc.+ \\(programme Linux\\)" "programme Linux : reconnu et chargé (pile de départ de Linux)"
+verifier $P "\\[linuxessai\\] linuxessai : bonjour, je suis un programme Linux ; arguments \\[\"un\", \"deux\"\\]" "programme Linux : bibliothèque standard de Rust (musl), arguments"
+verifier $P "\\[linuxessai\\] linuxessai : memoire : table de 10000 entrees, 64 Mio alloues \\(somme 201326592\\)" "programme Linux : mémoire (brk, mmap)"
+verifier $P "\\[linuxessai\\] linuxessai : fils : 4 fils finis, somme 11999994000000 \\(canal d'accord\\), compteur 80" "programme Linux : fils (clone), verrou et canal (futex)"
+verifier $P "\\[linuxessai\\] linuxessai : temps : 1[0-9]{9} s depuis 1970" "programme Linux : date et horloge"
+verifier $P "\\[linuxessai\\] linuxessai : fichiers : relu pareil \\(29 octets\\), [0-9]+ programmes dont LINUXESSAI.ELF, efface : true" "programme Linux : fichiers et dossiers du système"
+verifier $P "Programme LINUXESSAI \\(processus [0-9]+\\) : code 0" "programme Linux : fini normalement"
 for j in demarrage demarrage-6g; do
-    verifier $j "Programmes : 10 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 11 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"

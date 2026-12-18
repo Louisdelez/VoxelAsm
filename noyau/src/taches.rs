@@ -58,6 +58,9 @@ pub struct Tache {
     pub espace: Option<Arc<Espace>>,
     fpu: *mut Fpu,
     pub fs: AtomicU64,
+    /// Programmes Linux : l'adresse d'un mot mis à zéro (et réveillé) à la fin du fil (`set_tid_address`,
+    /// `CLONE_CHILD_CLEARTID`).
+    pub fin_tid: AtomicU64,
     pub masque: AtomicU32,
 }
 
@@ -116,6 +119,7 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         espace: None,
         fpu: null_mut(),
         fs: AtomicU64::new(0),
+        fin_tid: AtomicU64::new(0),
         masque: AtomicU32::new(0),
     }))
 }
@@ -180,6 +184,36 @@ pub fn lancer_fil(p: Arc<Processus>, espace: Arc<Espace>, entree: u64, pile: u64
     let id = unsafe { (*t).id };
     FILE.prendre().push_back(P(t));
     id
+}
+
+/// Lance un fil du processus `p` qui entre dans le programme avec les registres `cadre` (le fil d'un `clone` de
+/// Linux), sa base FS et son adresse de fin ; son numéro est écrit aux adresses `tids` (32 bits) avant son
+/// départ. Rend son numéro.
+pub fn lancer_fil_cadre(p: Arc<Processus>, espace: Arc<Espace>, cadre: Cadre, fs: u64, fin_tid: u64, tids: &[u64]) -> u64 {
+    let depart = Box::into_raw(Box::new(cadre));
+    let t = nouvelle("programme", None, Some((debut_fil_cadre, depart as usize)));
+    let id = unsafe { (*t).id };
+    for &a in tids {
+        espace.ecrire(a, &(id as u32).to_le_bytes());
+    }
+    let pile_noyau = pile_neuve(t, PAGES_PILE);
+    unsafe {
+        (*t).pile = Some(pile_noyau);
+        (*t).processus = Some(p);
+        (*t).espace = Some(espace);
+        (*t).fpu = Box::into_raw(Fpu::neuf());
+        (*t).fs.store(fs, Ordering::Relaxed);
+        (*t).fin_tid.store(fin_tid, Ordering::Relaxed);
+    }
+    FILE.prendre().push_back(P(t));
+    id
+}
+
+fn debut_fil_cadre(depart: usize) {
+    let cadre = *unsafe { Box::from_raw(depart as *mut Cadre) };
+    // La base FS du fil n'est chargée qu'au changement de tâche : celle-ci vient d'y passer.
+    unsafe { cpu::ecrire_msr(cpu::MSR_FS_BASE, courante().fs.load(Ordering::Relaxed)) };
+    unsafe { crate::interruptions::entrer_cadre(&raw const cadre) }
 }
 
 /// Lance une tâche du moteur du monde : comme une tâche du noyau, mais ses registres x87 et SSE sont sauvés à

@@ -426,10 +426,10 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
 
 /// Programmes d'essai (dans `/SYSTEME/PROGRAMMES`), lancés en même temps : calcul dans plusieurs fils,
 /// fautes de toutes sortes (seul le fautif s'arrête), fichiers, canaux et mémoire partagée, signaux et droits,
-/// programme en C.
+/// programme en C, programme Linux.
 fn lancer_programmes(_: usize) {
     use appels::{DROIT_LANCER, DROIT_LIRE, DROITS_TOUS};
-    let liste: [(&str, &str, u32); 9] = [
+    let liste: [(&str, &str, u32); 10] = [
         ("FILS", "", DROITS_TOUS),
         ("PLANTE", "noyau", 0),
         ("PLANTE", "privilege", 0),
@@ -439,6 +439,8 @@ fn lancer_programmes(_: usize) {
         ("MESSAGER", "", DROIT_LIRE | DROIT_LANCER),
         ("GARDIEN", "", DROIT_LIRE),
         ("BONJOURC", "alpha beta", DROITS_TOUS),
+        // Un programme Linux (Rust std, musl), sans machine virtuelle.
+        ("LINUXESSAI", "un deux", DROITS_TOUS),
     ];
     let mut lances = Vec::new();
     for (nom, arguments, droits) in liste {

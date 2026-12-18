@@ -1,0 +1,6 @@
+[package]
+name = "linuxessai"
+description = "Un programme Linux ordinaire (Rust std, musl, statique) lancé par VoxelAsm sans machine virtuelle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

@@ -78,7 +78,9 @@ CAISSON_ESP   := $(ESP)/VOXELASM/A/CAISSON
 caisson:
 	RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static -C relocation-model=static" \
 		CARGO_TARGET_DIR=$(CAISSON_CARGO) $(CARGO) build $(CARGO_FLAGS) --manifest-path caisson/Cargo.toml --target x86_64-unknown-linux-musl
-	mkdir -p $(CAISSON_ESP)
+	mkdir -p $(CAISSON_ESP) $(PROG_ESP)
+	@# Un programme Linux lancé par VoxelAsm lui-même, sans machine virtuelle (compatibilité Linux du noyau).
+	cp $(CAISSON_CARGO)/x86_64-unknown-linux-musl/release/linuxessai $(PROG_ESP)/LINUXESSAI.ELF
 	/usr/bin/python3 -I tools/initramfs.py creer $(CAISSON_ESP)/INITRD.IMG $(CAISSON_CARGO)/x86_64-unknown-linux-musl/release/init tools/linux/modules \
 		$(ESP)/VOXELASM/A/RACINES.BIN tools/linux/alpine.tar.gz
 	@if [ -f tools/linux/linux ]; then cp tools/linux/linux $(CAISSON_ESP)/LINUX.BIN; \

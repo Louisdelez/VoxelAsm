@@ -187,6 +187,11 @@ impl Espace {
         Some(v)
     }
 
+    /// Le nombre de pages de la zone qui commence à `v`, s'il y en a une.
+    pub fn zone(&self, v: u64) -> Option<u64> {
+        self.carte.prendre().zones.get(&v).map(|z| z.pages)
+    }
+
     /// Retire la zone qui commence à `v` (de `pages` pages).
     pub fn retirer(&self, v: u64, pages: u64) -> bool {
         let mut c = self.carte.prendre();
