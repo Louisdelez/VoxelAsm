@@ -1,0 +1,15 @@
+# Les programmes qui tournent DANS le caisson (sous Linux, cible x86_64-unknown-linux-musl, statiques) : un
+# espace de travail à part, construit par `make caisson` (sorties dans build/cargo-caisson).
+[workspace]
+resolver = "3"
+members = ["init"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true

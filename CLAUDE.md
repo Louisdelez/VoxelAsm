@@ -22,7 +22,8 @@ référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git :
   `fetch-rust.sh` (Rust, version fixée, archives vérifiées ; bibliothèques des cibles UEFI, `none` et
   `linux-musl`), `fetch-qemu.sh` (QEMU + firmware OVMF + libslirp pour le réseau `user`),
   `fetch-racines.sh` (racines de confiance de Mozilla, version et empreinte fixées, dans `tools/racines/`),
-  `fetch-deps.sh` (NASM, pour la version 1). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
+  `fetch-deps.sh` (NASM, pour la version 1), `fetch-linux.sh` (noyau Linux de Debian 13 pour le caisson, pris
+  dans snapshot.debian.org, empreinte fixée, dans `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
 - Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
   et `CARGO_TARGET_DIR` (`build/cargo`) pointés dans le projet ; rien dans `~/.cargo` ni `~/.rustup`.
@@ -52,11 +53,12 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
-  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 7) : numéros des appels système, erreurs,
+  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 8) : numéros des appels système, erreurs,
     droits, signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` :
     documents du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46,
     `DROIT_RESEAU`, module `reseau`), hasard (`ALEATOIRE`), système (`SYSTEME`, 48 : état des emplacements,
-    essayer la relève, `DROIT_ECRIRE`) ;
+    essayer la relève, `DROIT_ECRIRE`), caisson (`CAISSON`, 49, module `caisson` : machine virtuelle Linux, sa
+    console, sa boîte d'échange ; `EVIRTUALISATION`) ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
     options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
@@ -107,7 +109,7 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   Chemins : `/SYSTEME/…` est l'emplacement actif (`\VOXELASM\A` ou `B` du volume de démarrage), `/RELEVE/…`
   l'autre, `NOM:/…` un volume nommé, `#N:/…` le volume de la partition N.
   Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,
-  `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`, `antenne`) avec les droits que leur
+  `calculateur`, `chevalet`, `visionneuse`, `phonographe`, `projecteur`, `antenne`, `caisson`) avec les droits que leur
   propriétaire leur donne (fichiers, `DROIT_DOCUMENTS`, `DROIT_RESEAU`, `DROIT_SON` ; par défaut selon la machine) ;
   l'écran lance celui qu'on choisit. Guide pour en écrire : `docs/KIT.md`. La police de la bibliothèque C
   (`programmes/libc/src/police.h`) est produite par `tools/police-c.py` depuis `noyau/src/police.rs`.
@@ -153,6 +155,25 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   disque possible, sans clavier).
 - `tools/autre-systeme.py` : un disque GPT d'« autre système » pour l'essai de l'installation à côté.
 
+## Virtualisation et caisson (phase O)
+
+- `noyau/src/hyperviseur/` : `svm.rs` (AMD-V : VMCB, tables imbriquées NPT, essayé dans QEMU), `vmx.rs` (Intel
+  VT-x : VMCS, tables étendues EPT ; **jamais essayé** : QEMU sans KVM n'émule pas VT-x, à essayer sur une
+  vraie machine Intel), `pc.rs` (PC émulé : PIC, PIT, port série, CMOS, boîte d'échange `0x5F0`), `linux.rs`
+  (protocole de démarrage x86 en 64 bits, `tsc_early_khz`), `essai.rs`. Le processeur virtuel est une tâche
+  flottante fixée à son cœur (`taches::fixer_sur`) : la VMCB/VMCS et l'état du cœur ne la suivraient pas
+  ailleurs. Jamais le cœur 0 (il reçoit les interruptions des périphériques ; dans QEMU multi-fil, un invité
+  sur le cœur 0 perd parfois ses tables de pages et la machine redémarre) ; `caisson-coeur=N` l'impose.
+- `caisson/` : espace de travail Cargo à part, l'`init` de Linux (Rust `std`, cible `x86_64-unknown-linux-musl`,
+  statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`…) ;
+  `tools/initramfs.py` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip). `make` copie le noyau de
+  `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
+- La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
+  servis à Linux par la boîte d'échange.
+- Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
+  extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées). Dans QEMU :
+  `-accel tcg -cpu qemu64,+svm,+npt` (macOS ne prête pas la virtualisation imbriquée).
+
 ## Émulation avec un vrai firmware UEFI
 
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
@@ -195,7 +216,8 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
   dans `rbp`…) sont décrites dans l'historique de ce fichier (étiquette `v1-assembleur`)
 - `assets/` — ressources originales du jeu
 - `docs/` — feuille de route (`PLAN.md`), démarrage, installation, kit de développement (`KIT.md`) ; `docs/historique/` : plan de la version 1
-- `tools/` — scripts du projet ; `tools/rust/`, `tools/qemu/`, `tools/nasm/`, `tools/racines/` construits par
+- `caisson/` — l'`init` du Linux du caisson (espace de travail Cargo à part)
+- `tools/` — scripts du projet ; `tools/rust/`, `tools/qemu/`, `tools/nasm/`, `tools/racines/`, `tools/linux/` construits par
   les scripts (ignorés)
 - `cles/` — la clé privée des mises à jour (`maj.cle`, créée par `make`, ignorée par git : ne jamais la publier) ;
   sa clé publique (`build/maj.pub`) est fixée dans le programme antenne. `tools/maj.py signer` prépare une
@@ -210,7 +232,8 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 - `make image` — crée `build/voxelasm.img` (`tools/image.py`) : table MBR, partition 1 FAT32 (le système),
   partition 2 magasin du monde (`MAGASIN_MIO`, 256 par défaut), prête à écrire sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min) ; `make racines-deps` —
-  télécharge les racines de confiance de Mozilla dans `tools/racines/` (fait par `make` s'il le faut)
+  télécharge les racines de confiance de Mozilla dans `tools/racines/` (fait par `make` s'il le faut) ;
+  `make linux-deps` — télécharge le noyau Linux du caisson dans `tools/linux/` (fait par `make qemu-test`)
 - `make monde-test` — tests du moteur du monde sur le Mac ; `make magasin-test` — tests du magasin (coupures de
   courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares) ; `make medias-test` — tests des
   médias (fichiers d'essai, et des milliers de copies abîmées) ; `make reseau-test` — tests de la pile TCP/IP ;

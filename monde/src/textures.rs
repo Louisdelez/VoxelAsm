@@ -138,6 +138,7 @@ const RECETTES: [Recette; TEXTURES] = [
     r(0xB8BEC6, 0x8E9298, Circuit, 10, 7, 0),    // tige
     r(0x5A5E66, 0xB06A3A, Circuit, 16, 3, 0),    // socle
     r(0x3A4048, 0x7AD0E8, Machine, 14, 5, 7),    // antenne : mât et ondes
+    r(0x3E3A36, 0xE8B45A, Machine, 14, 5, 8),    // caisson : une caisse et sa fenêtre
 ];
 
 /// Emblèmes des circuits (10 × 10, comme ceux des machines).
@@ -173,7 +174,7 @@ const EMBLEMES_CIRCUITS: [[u16; 10]; 15] = [
 ];
 
 /// Emblèmes des machines (10 × 10, un bit par pixel, ligne par ligne du haut ; bit 9 à gauche).
-const EMBLEMES: [[u16; 10]; 8] = [
+const EMBLEMES: [[u16; 10]; 9] = [
     // console : « >_ »
     [0, 0b1000000000, 0b0100000000, 0b0010000000, 0b0100000000, 0b1000000000, 0, 0, 0b0000111111, 0],
     // pupitre : lignes de texte
@@ -190,6 +191,8 @@ const EMBLEMES: [[u16; 10]; 8] = [
     [0, 0b0000000011, 0b0111000110, 0b1111101100, 0b1111111000, 0b1111111000, 0b1111101100, 0b0111000110, 0b0000000011, 0],
     // antenne : mât et ondes
     [0b1000000001, 0b0100110010, 0b1001001001, 0b0010110100, 0b0000110000, 0b0000110000, 0b0000110000, 0b0001111000, 0b0011111100, 0],
+    // caisson : une caisse cerclée, une fenêtre et son invite
+    [0b1111111111, 0b1000000001, 0b1011111101, 0b1010000101, 0b1010100101, 0b1010010101, 0b1010000101, 0b1011111101, 0b1000000001, 0b1111111111],
 ];
 
 #[inline]

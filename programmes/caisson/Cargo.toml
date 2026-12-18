@@ -1,0 +1,13 @@
+[package]
+name = "caisson"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "caisson"
+test = false
+bench = false
+
+[dependencies]
+voxel = { path = "../voxel" }

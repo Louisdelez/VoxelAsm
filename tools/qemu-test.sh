@@ -24,6 +24,10 @@
 #   - installation depuis la clé, dans le monde (option test-installer) : sur un disque NVMe vide (disque entier),
 #     et à côté d'un « autre système » (sa partition EFI partagée, ses données intactes) ; le disque installé
 #     démarre ensuite seul, par l'entrée de démarrage écrite dans les variables du firmware, avec ce monde.
+#   - le caisson (virtualisation) : QEMU émule un processeur AMD avec SVM et tables imbriquées (TCG, pas de
+#     VT-x imbriqué sous macOS) ; un petit invité d'essai, puis Linux (noyau de Debian, make linux-deps) qui fait
+#     son essai et s'éteint, puis la machine « caisson » du monde : son programme tape des commandes dans Linux,
+#     qui prend un carnet du coffre voisin et y dépose un fichier. Sans virtualisation, le caisson le dit.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -56,7 +60,7 @@ image() {
     [ "${3:-}" != manuel ] && [ "${opt#*test-compte=}" = "$opt" ] && opt="$opt test-compte=essai:mot-de-passe-essai"
     [ -n "$opt" ] && printf '%s\n' "$opt" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
     [ -n "${PREP:-}" ] && (cd "$OUT/esp" && eval "$PREP")
-    hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 64m -format UDTO "$OUT/fat"
+    hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 128m -format UDTO "$OUT/fat"
     /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32 ${GARDER:+garder}
     rm -rf "$OUT/esp" "$OUT/fat.cdr"
 }
@@ -91,9 +95,9 @@ capture() {
         echo "capture impossible : $1"
     fi
 }
-# attendre FICHIER TEXTE [NOMBRE] : au plus 120 s, jusqu'à NOMBRE lignes (1 par défaut)
+# attendre FICHIER TEXTE [NOMBRE] : au plus 120 s (ATTENTE demi-secondes), jusqu'à NOMBRE lignes (1 par défaut)
 attendre() {
-    for i in $(seq 1 240); do
+    for i in $(seq 1 "${ATTENTE:-240}"); do
         if [ "$(LC_ALL=C grep -cE "$2" "$1" 2>/dev/null || true)" -ge "${3:-1}" ]; then sleep 1; return 0; fi
         sleep 0.5
     done
@@ -553,6 +557,36 @@ done
 /usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-a-cote.img" /AUTRE.TXT | sed 's/^/AUTRE.TXT : /' >> "$OUT/installe-a-cote2.log" || true
 gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || true
 
+# 14. Le caisson : un processeur AMD émulé (TCG), avec SVM et tables imbriquées. L'essai de l'hyperviseur (un
+# petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
+# des commandes dans Linux (coffre, prendre, deposer…). Puis, sans virtualisation (processeur de l'hôte), le
+# caisson dit qu'il ne peut pas démarrer.
+# (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
+unset PREP GARDER PERSISTANT
+ACCEL_HOTE=$ACCEL
+ACCEL=tcg
+ATTENTE=1200
+image caisson-essai "test-caisson sans-monde sans-programmes"
+lancer caisson-essai caisson-essai q35 256 -cpu qemu64,+svm,+npt
+attendre "$OUT/caisson-essai.log" "Caisson : 4 Mio"
+arreter
+image caisson-linux "test-linux sans-monde sans-programmes"
+lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt
+attendre "$OUT/caisson-linux.log" "Caisson : Linux s'est arrete"
+arreter
+image caisson-monde "test-caisson-monde sans-programmes"
+lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt
+attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
+capture caisson
+attendre "$OUT/caisson-monde.log" "caisson : linux s'est arrete"
+arreter
+ACCEL=$ACCEL_HOTE
+unset ATTENTE
+image caisson-sans "test-caisson-monde sans-programmes"
+lancer caisson-sans caisson-sans q35 512
+attendre "$OUT/caisson-sans.log" "caisson : linux ne demarre pas"
+arreter
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -827,7 +861,28 @@ verifier installe-entier1 "Installation : volume EFI prepare \(FAT32" "installat
 verifier installe-a-cote1 "Installation : table GPT ecrite \(3 partitions\)" "installation à côté : partition du monde ajoutée dans la place libre"
 verifier installe-a-cote2 "partition de donnees intacte" "installation à côté : données de l'autre système intactes"
 verifier installe-a-cote2 "AUTRE.TXT : un autre systeme" "installation à côté : fichiers de l'autre système intacts"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite ab-repli installation-entier installation-a-cote panne panique ecriture pile; do
+verifier caisson-essai "Hyperviseur : AMD-V, .*tables imbriquees" "caisson : AMD-V et tables imbriquées vus"
+verifier caisson-essai "Caisson : Invite : bonjour du caisson" "caisson : l'invité d'essai écrit sur son port série"
+verifier caisson-essai "Caisson : l'invite voit l'hyperviseur VoxelCaisson" "caisson : cpuid filtré (marque de l'hyperviseur)"
+verifier caisson-essai "Caisson : registre special inconnu : 1 faute" "caisson : registre spécial inconnu, faute rattrapée par l'invité"
+verifier caisson-essai "Caisson : 4 Mio ecrits et relus par l'invite : somme juste ; vus par l'hote : justes" "caisson : mémoire de l'invité (tables imbriquées)"
+verifier caisson-linux "Caisson : \[ +0\.000000\] Linux version 6\." "Linux : le noyau démarre (protocole de démarrage x86, 64 bits)"
+verifier caisson-linux "Caisson : \[ .*\] Run /init as init process" "Linux : disque mémoire déballé, init lancé"
+verifier caisson-linux "Caisson : caisson : processeur .*hyperviseur vu" "Linux : processeur virtuel vu par Linux"
+verifier caisson-linux "Caisson : caisson : fichier ecrit et relu : identique" "Linux : fichiers dans l'invité"
+verifier caisson-linux "Caisson : caisson : deux fils : 25997 et 25997 nombres premiers" "Linux : fils et calcul flottant justes"
+verifier caisson-linux "Caisson : Linux s'est arrete apres [0-9]+ s, [0-9]+ sorties \(arrete\)" "Linux : il s'éteint, la machine virtuelle s'arrête"
+verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x13," "caisson : la machine lance son programme (fichiers, coffre)"
+verifier caisson-monde "Caisson : processeur virtuel sur le coeur" "caisson : processeur virtuel fixé sur un cœur"
+verifier caisson-monde "\[caisson\] caisson : \| Caisson VoxelAsm : Linux 6\." "caisson : Linux démarre dans la machine du monde"
+verifier caisson-monde "\[caisson\] caisson : linux regarde le coffre \(1 document" "caisson : Linux liste le coffre voisin (boîte d'échange)"
+verifier caisson-monde "\[caisson\] caisson : \| Lettre au caisson -> /tmp/lettre.txt \(55 octets\)" "caisson : carnet du coffre copié dans Linux"
+verifier caisson-monde "\[caisson\] caisson : \| Bonjour de la part du monde des blocs" "caisson : carnet relu dans Linux (cat)"
+verifier caisson-monde "Monde : programme [0-9]+ : cree reponse.txt \(30 octets" "caisson : fichier de Linux rangé dans le coffre"
+verifier caisson-monde "\[caisson\] caisson : \| Linux 6\..* #1 SMP" "caisson : commande tapée, réponse affichée (uname)"
+verifier caisson-monde "\[caisson\] caisson : linux s'est arrete" "caisson : Linux éteint depuis la console"
+verifier caisson-sans "\[caisson\] caisson : linux ne demarre pas : pas de virtualisation" "caisson : sans virtualisation, il le dit"
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite ab-repli installation-entier installation-a-cote caisson panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

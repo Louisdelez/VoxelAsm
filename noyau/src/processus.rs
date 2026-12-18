@@ -49,6 +49,96 @@ enum Objet {
     Partage(Arc<Partage>),
     /// Une prise réseau (connexion ou écouteur TCP, prise UDP).
     Prise(Arc<Prise>),
+    /// Un autre système dans une machine virtuelle.
+    Caisson(Arc<crate::hyperviseur::linux::Caisson>),
+}
+
+/// L'appel `CAISSON` : démarrer Linux, lire et taper sur sa console, répondre à ses demandes de fichiers.
+fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
+    use crate::hyperviseur::linux;
+    if a[0] == caisson::DEMARRER {
+        exiger(p, DROIT_LIRE)?;
+        if crate::hyperviseur::genre().is_none() {
+            return Err(-EVIRTUALISATION);
+        }
+        let mio = a[1];
+        if !(64..=2048).contains(&mio) || a[3] > 256 {
+            return Err(-EINVALIDE);
+        }
+        let plus = texte(e, a[2], a[3])?;
+        if plus.bytes().any(|c| !(c.is_ascii_graphic() || c == b' ')) {
+            return Err(-EINVALIDE);
+        }
+        let (Some(image), Some(initrd)) = (linux::fichier("/SYSTEME/CAISSON/LINUX.BIN"), linux::fichier("/SYSTEME/CAISSON/INITRD.IMG"))
+        else {
+            return Err(-EINTROUVABLE);
+        };
+        let ligne = alloc::format!("{} {}", linux::LIGNE_BASE, plus);
+        let c = linux::demarrer(image, initrd, ligne, mio << 20, false).map_err(|x| {
+            journal!("Caisson : processus {} : Linux ne demarre pas ({})\n", p.pid, x);
+            -EMEMOIRE
+        })?;
+        journal!("Caisson : processus {} ({}) : Linux demarre ({} Mio)\n", p.pid, p.nom, mio);
+        return p.ajouter(Objet::Caisson(Arc::new(c)));
+    }
+    let Objet::Caisson(c) = p.objet(a[1])? else { return Err(-EOBJET) };
+    let console = &c.console;
+    match a[0] {
+        caisson::LIRE => {
+            let pret = || !console.sortie.prendre().is_empty() || console.fini.load(Ordering::Acquire);
+            if !attendre_sur(p, &console.signal, a[4], pret)? {
+                return Err(-EVIDE);
+            }
+            let d: Vec<u8> = {
+                let mut s = console.sortie.prendre();
+                let n = s.len().min(a[3] as usize).min(65536);
+                s.drain(..n).collect()
+            };
+            if d.is_empty() {
+                return Err(-EFERME);
+            }
+            if !e.ecrire(a[2], &d) {
+                return Err(-EINVALIDE);
+            }
+            Ok(d.len() as i64)
+        }
+        caisson::TAPER => {
+            if a[3] > 4096 {
+                return Err(-ETROP);
+            }
+            let mut d = vec![0; a[3] as usize];
+            if !e.lire(a[2], &mut d) {
+                return Err(-EINVALIDE);
+            }
+            console.taper(&d);
+            Ok(0)
+        }
+        caisson::DEMANDE => {
+            let r = console.echange.prendre().prendre(a[3] as usize);
+            match r {
+                Ok(d) => {
+                    if !e.ecrire(a[2], &d) {
+                        return Err(-EINVALIDE);
+                    }
+                    Ok(d.len() as i64)
+                }
+                Err(0) => Err(-EVIDE),
+                Err(_) => Err(-ETROP),
+            }
+        }
+        caisson::REPONDRE => {
+            if a[3] as usize > caisson::ECHANGE_MAX {
+                return Err(-ETROP);
+            }
+            let mut d = vec![0; a[3] as usize];
+            if !e.lire(a[2], &mut d) {
+                return Err(-EINVALIDE);
+            }
+            if console.echange.prendre().repondre(d) { Ok(0) } else { Err(-EVIDE) }
+        }
+        caisson::ETAT => Ok(i64::from(console.fini.load(Ordering::Acquire))),
+        _ => Err(-EINVALIDE),
+    }
 }
 
 use crate::reseau::{GenrePrise, Prise, erreur_reseau, pile};
@@ -1084,6 +1174,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             _ => Err(-EOBJET),
         },
         RESEAU_ETAT..=ECHO => appel_reseau(n, a, &p, &e),
+        CAISSON => appel_caisson(a, &p, &e),
         SYSTEME => match a[0] {
             appels::systeme::ETAT => {
                 let e = crate::systeme::emplacement();

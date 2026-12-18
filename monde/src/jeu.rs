@@ -465,6 +465,9 @@ pub fn jouer() -> ! {
     if s().option("test-bureau") && e.b.docs.is_empty() {
         bureau::essai_commencer(&mut e);
     }
+    if s().option("test-caisson-monde") && e.b.machines.is_empty() {
+        bureau::essai_caisson(&mut e);
+    }
     crate::antenne::preparer(&mut e);
 
     let mut avant = ns();
@@ -490,6 +493,7 @@ pub fn jouer() -> ! {
         if e.b.essai.is_some() {
             bureau::essai_avancer(&mut e);
         }
+        bureau::essai_caisson_suivre(&mut e);
         crate::courant::essai(&mut e);
         crate::habitants::avancer(&mut e);
         crate::installer::avancer(&mut e);

@@ -53,6 +53,7 @@ mod espace;
 mod fat;
 mod ecran;
 mod horloge;
+mod hyperviseur;
 mod interruptions;
 mod memoire;
 mod magasin;
@@ -264,6 +265,16 @@ extern "sysv64" fn suite(infos: u64) -> ! {
             let (j, m) = son::bilan();
             journal!("Son : ton d'essai 440 Hz joue ({} trames, {} manquees)\n", j, m);
         }, 0);
+    }
+    hyperviseur::init();
+    if let Some(c) = infos.options().split_ascii_whitespace().find_map(|o| o.strip_prefix("caisson-coeur=")) {
+        hyperviseur::COEUR_IMPOSE.store(c.parse().unwrap_or(u32::MAX), core::sync::atomic::Ordering::Relaxed);
+    }
+    if infos.option("test-caisson") {
+        taches::lancer_flottant("caisson", hyperviseur::essai::essai, 0);
+    }
+    if infos.option("test-linux") {
+        taches::lancer("essai-linux", |_| hyperviseur::linux::essai(), 0);
     }
     if infos.option("test-coupure") {
         taches::lancer("essai-coupure", |_| magasin::essai_coupure(), 0);

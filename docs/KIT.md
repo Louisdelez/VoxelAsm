@@ -45,6 +45,7 @@ démarrage (`essayer()`, appel `SYSTEME`, 48, qui demande `DROIT_ECRIRE`). C'est
 | Connexion chiffrée (TLS 1.3) | `tls::Tls::connecter(nom, port, …)` | — |
 | Visites et liens chiffrés entre antennes | `antenne::ouvrir`, `visiter`, `dire`, `Lien` | — |
 | Hasard (du processeur) | `tls::hasard` | `voxel_aleatoire` |
+| Une machine virtuelle Linux (le caisson) | `caisson::Caisson::demarrer`, `lire`, `taper`, `demande`, `repondre` | — |
 
 ### Le réseau
 
@@ -69,6 +70,16 @@ L'antenne du monde ouvre ses visites sur le port 7700, annonce les mondes ouvert
 et les programmes antenne gardent une boîte aux lettres sur le port 7702. Deux antennes se parlent par un
 `antenne::Lien` : clés éphémères X25519, clés de session tirées du **code d'ami** (HKDF), messages
 ChaCha20-Poly1305. Sans le bon code, le premier message ne s'ouvre pas et l'autre côté ferme.
+
+### Le caisson
+
+`caisson::Caisson::demarrer(mio, ligne)` fait tourner Linux (`/SYSTEME/CAISSON/LINUX.BIN` et son disque
+mémoire `INITRD.IMG`) dans une machine virtuelle du noyau : AMD-V ou Intel VT-x, sinon `EVIRTUALISATION`. Sa
+console est un port série, qu'on lit (`lire`) et où l'on tape (`taper`). Les programmes de Linux demandent des
+fichiers au monde par une **boîte d'échange** (ports `0x5F0`–`0x5F7`, `appels::caisson::BOITE`) : chaque
+demande arrive au programme (`demande`), qui y répond (`repondre`) ; le caisson du monde s'en sert pour les
+documents du coffre voisin (commandes `coffre`, `prendre`, `deposer` de son Linux, dans `caisson/init`). Lâcher
+l'objet arrête la machine virtuelle.
 
 ### Les documents du coffre
 
@@ -202,6 +213,10 @@ nommé par `\VOXELASM\ETAT.TXT`, `actif A` au départ).
   programme (`services::programme_repondre`). Délai d'attente : 10 s.
 - Une machine est isolée comme tout programme : sa mémoire est à elle, une faute ne touche qu'elle, et elle
   ne voit que le coffre posé contre elle.
+- Caisson (appel `CAISSON`, 49) : l'hyperviseur du noyau (`noyau/src/hyperviseur/` : `svm.rs` pour AMD-V et
+  ses tables imbriquées, `vmx.rs` pour Intel VT-x et ses tables étendues) émule un petit PC (contrôleurs
+  d'interruptions, minuterie, port série, horloge CMOS, boîte d'échange) et démarre Linux directement en mode
+  64 bits ; son processeur virtuel est une tâche fixée à un cœur.
 - Réseau : la pile TCP/IP vit dans le noyau (caisse `reseau`, sans entrées-sorties, testée sur le Mac) ; une
   tâche y passe les trames de la carte (virtio-net, Intel e1000 et e1000e, Realtek RTL8111/8168). Les appels
   38 à 46 donnent aux programmes des prises (objets comme les fichiers) ; le moteur du monde a le service

@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -140,6 +140,38 @@ pub const ECHO: u64 = 46;
 pub const ALEATOIRE: u64 = 47;
 /// `(opération)` : les emplacements du système (module [`systeme`]).
 pub const SYSTEME: u64 = 48;
+/// `(opération, …)` : un autre système (Linux) dans une machine virtuelle (module [`caisson`]).
+pub const CAISSON: u64 = 49;
+
+/// Le caisson : Linux (`/SYSTEME/CAISSON/LINUX.BIN`, disque mémoire `INITRD.IMG`) tourne dans une machine
+/// virtuelle (AMD-V ou Intel VT-x ; `EVIRTUALISATION` si le processeur ne le permet pas). Sa console est un
+/// port série : on lit ce qu'il écrit, on lui tape des octets. Ses programmes demandent des fichiers par une boîte d'échange
+/// (ports d'E/S `0x5F0`–`0x5F7`) : le programme du caisson reçoit chaque demande et y répond. Fermer l'objet
+/// arrête la machine virtuelle. Droit : `DROIT_LIRE` (Linux est lu sur le volume du système).
+pub mod caisson {
+    /// `(DEMARRER, mémoire en Mio (64 à 2048), ligne, longueur)` → objet. La ligne s'ajoute à la ligne de
+    /// commande de Linux (au plus 256 octets).
+    pub const DEMARRER: u64 = 0;
+    /// `(LIRE, objet, tampon, capacité, délai ms)` → octets écrits par Linux sur sa console ; `EVIDE` dans le
+    /// délai ; `EFERME` s'il s'est arrêté et que tout a été lu.
+    pub const LIRE: u64 = 1;
+    /// `(TAPER, objet, tampon, n)` : des octets tapés sur sa console.
+    pub const TAPER: u64 = 2;
+    /// `(DEMANDE, objet, tampon, capacité)` → longueur de la demande d'échange en attente (prise), `EVIDE` sans
+    /// demande, `ETROP` si le tampon est trop petit (elle reste).
+    pub const DEMANDE: u64 = 3;
+    /// `(REPONDRE, objet, tampon, n)` : la réponse à la demande prise.
+    pub const REPONDRE: u64 = 4;
+    /// `(ETAT, objet)` → 0 en marche, 1 arrêté.
+    pub const ETAT: u64 = 5;
+    /// Taille maximale d'une demande ou d'une réponse.
+    pub const ECHANGE_MAX: usize = 16 << 20;
+    /// Ports de la boîte d'échange, côté Linux : `BOITE` (octet) ajoute à la demande ou lit la réponse,
+    /// `BOITE + 4` (32 bits) de même par quatre octets ; `BOITE + 1` : écrire 1 envoie la demande, 0 l'efface ;
+    /// lire donne 0 (réponse attendue), 1 (réponse prête), 2 (rien en cours) ; `BOITE + 2` (32 bits) : octets
+    /// de réponse restants.
+    pub const BOITE: u16 = 0x5F0;
+}
 
 /// Le système est rangé deux fois sur son volume (`/VOXELASM/A`, `/VOXELASM/B`). `/SYSTEME/…` est l'emplacement
 /// qui tourne, `/RELEVE/…` l'autre : une mise à jour s'y écrit (droit `DROIT_ECRIRE`), puis demande à être essayée
@@ -295,6 +327,8 @@ pub const ECOUPE: i64 = 19;
 pub const ENOM: i64 = 20;
 /// Port déjà pris.
 pub const EPRIS: i64 = 21;
+/// Pas de virtualisation (processeur sans AMD-V ni VT-x, ou fermée par le firmware).
+pub const EVIRTUALISATION: i64 = 22;
 
 pub fn nom_erreur(e: i64) -> &'static str {
     match e.unsigned_abs() as i64 {
@@ -319,6 +353,7 @@ pub fn nom_erreur(e: i64) -> &'static str {
         ECOUPE => "connexion coupée",
         ENOM => "nom inconnu",
         EPRIS => "port déjà pris",
+        EVIRTUALISATION => "pas de virtualisation",
         _ => "erreur inconnue",
     }
 }

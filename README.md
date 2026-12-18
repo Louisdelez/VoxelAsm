@@ -26,7 +26,10 @@ obligatoire), sans aucune bibliothèque extérieure, et démarre par l'UEFI sur 
 | L | Réseau et Internet : Ethernet, TCP/IP, TLS 1.3 ; l'antenne : visites entre mondes, lettres chiffrées, mises à jour signées | ✅ |
 | M | Habitants et sécurité : comptes, magasin chiffré (AES-NI), coffres privés, partagés ou publics, droits des programmes, journal | ✅ |
 | N | Installation depuis le monde (disque entier ou à côté d'un autre système, entrée UEFI) ; mises à jour A/B avec retour à la version d'avant | ✅ |
-| O – Q | Virtualisation, compatibilité, matériel étendu | ⬜ |
+| O | Virtualisation : hyperviseur AMD-V et Intel VT-x ; le caisson, une machine du monde où tourne Linux, ses fichiers échangés par un coffre (premier pas : ni réseau ni Windows encore) | 🟨 |
+| P – Q | Compatibilité, matériel étendu | ⬜ |
+
+![Phase O : le caisson, Linux sur l'écran d'une machine du monde](docs/images/phase-o.png)
 
 ![Phase N : VoxelAsm installé depuis le monde, à côté d'un autre système](docs/images/phase-n.png)
 
@@ -129,6 +132,7 @@ ancien, pas de Mac Apple Silicon.
 | `services/` | le contrat entre le noyau et le moteur du monde (services du noyau, écran, entrées) |
 | `monde/` | le moteur du monde (`MONDE.ELF`) : génération, lumière, maillage, rendu logiciel, joueur, interface |
 | `appels/` | le contrat entre le noyau et les programmes (numéros des appels système, erreurs, signaux) |
+| `caisson/` | l'`init` du Linux qui tourne dans le caisson (machine virtuelle du monde) |
 | `programmes/` | bibliothèque Rust (`voxel`), bibliothèque C (`libc`), programmes des machines et d'essai (écrire le vôtre : [`docs/KIT.md`](docs/KIT.md)) |
 | `v1/` | la version 1 en assembleur : le jeu, son mode système, son banc d'essai macOS, ses tests |
 | `tools/` | scripts : Rust, QEMU et NASM installés dans le projet, test QEMU |
@@ -140,4 +144,5 @@ Le projet est autonome : tout vit dans son dossier, rien n'est installé dans le
 ## Licence
 
 MIT — voir [LICENSE](LICENSE). Les outils installés dans `tools/` (Rust, NASM, QEMU, OVMF, glib, pixman…)
-gardent leurs propres licences.
+gardent leurs propres licences, comme le noyau Linux de Debian que `make linux-deps` télécharge pour le
+caisson (GPL-2.0 ; il n'est pas dans ce dépôt).

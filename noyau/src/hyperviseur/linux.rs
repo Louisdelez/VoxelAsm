@@ -1,0 +1,174 @@
+//! Démarrer Linux dans le caisson : le protocole de démarrage x86 (noyau `bzImage`, entrée 64 bits), comme le
+//! ferait un chargeur. La page zéro (`boot_params`) est en 0x7000, la ligne de commande en 0x20000, le noyau
+//! à son adresse préférée, le disque mémoire (`initrd`) en haut de la mémoire ; la carte de la mémoire (e820)
+//! dit ce que l'invité peut utiliser. Le processeur part en mode 64 bits, RSI = la page zéro.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use super::pc::{Console, Pc};
+use super::{Depart, Fin, Invite, Memoire};
+use crate::horloge;
+
+const PAGE_ZERO: u64 = 0x7000;
+const LIGNE: u64 = 0x20000;
+const MIO: u64 = 1 << 20;
+
+fn l16(b: &[u8], o: usize) -> u16 {
+    u16::from_le_bytes([b[o], b[o + 1]])
+}
+fn l32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+fn l64(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+
+/// Place le noyau, le disque mémoire et la ligne de commande dans la mémoire de l'invité ; rend son départ.
+pub fn charger(m: &Memoire, image: &[u8], initrd: &[u8], ligne: &str) -> Result<Depart, String> {
+    if image.len() < 0x1000 || &image[0x202..0x206] != b"HdrS" {
+        return Err(String::from("pas un noyau Linux (bzImage)"));
+    }
+    let version = l16(image, 0x206);
+    if version < 0x020C || l16(image, 0x236) & 1 == 0 {
+        return Err(format!("protocole de demarrage {version:#x} sans entree 64 bits"));
+    }
+    let secteurs = match image[0x1F1] {
+        0 => 4,
+        n => usize::from(n),
+    };
+    let debut_pm = (secteurs + 1) * 512;
+    let pm = image.get(debut_pm..).ok_or("noyau tronque")?;
+    let relogeable = image[0x234] != 0;
+    let preferee = l64(image, 0x258);
+    let init_size = u64::from(l32(image, 0x260));
+    let adresse = if relogeable && preferee >= MIO { preferee } else { MIO };
+    let ram = m.taille();
+    let fin_noyau = adresse + init_size.max(pm.len() as u64);
+    if fin_noyau + initrd.len() as u64 + 8 * MIO > ram {
+        return Err(format!("memoire trop petite ({} Mio) pour ce noyau et son disque memoire", ram / MIO));
+    }
+    if !m.ecrire(adresse, pm) {
+        return Err(String::from("noyau hors de la memoire"));
+    }
+
+    // La page zéro : l'entête du noyau recopiée, puis ce que le chargeur remplit.
+    let mut bp = vec_zero(4096);
+    let fin_entete = (0x202 + usize::from(image[0x201])).min(0x280);
+    bp[0x1F1..fin_entete].copy_from_slice(&image[0x1F1..fin_entete]);
+    bp[0x210] = 0xFF; // chargeur inconnu
+    bp[0x211] |= 0x01 | 0x80; // chargé haut, tas utilisable
+    bp[0x224..0x226].copy_from_slice(&(0xFE00u16 - 0x200).to_le_bytes());
+    // Ligne de commande.
+    let max_ligne = l32(image, 0x238) as usize;
+    let mut l = ligne.as_bytes().to_vec();
+    l.truncate(max_ligne.saturating_sub(1).max(255));
+    l.push(0);
+    m.ecrire(LIGNE, &l);
+    bp[0x228..0x22C].copy_from_slice(&(LIGNE as u32).to_le_bytes());
+    // Disque mémoire, en haut de la mémoire (sous la limite du noyau).
+    if !initrd.is_empty() {
+        let max = u64::from(l32(image, 0x22C)) + 1;
+        let haut = ram.min(max).min(1 << 32);
+        let a = (haut - initrd.len() as u64) & !0xFFF;
+        if a < fin_noyau {
+            return Err(String::from("disque memoire trop gros"));
+        }
+        m.ecrire(a, initrd);
+        bp[0x218..0x21C].copy_from_slice(&(a as u32).to_le_bytes());
+        bp[0x21C..0x220].copy_from_slice(&(initrd.len() as u32).to_le_bytes());
+    }
+    // La carte de la mémoire (e820) : 1 = utilisable, 2 = réservée.
+    let carte: [(u64, u64, u32); 4] = [(0, 0x9FC00, 1), (0x9FC00, 0x400, 2), (0xF0000, 0x10000, 2), (MIO, ram - MIO, 1)];
+    for (i, (debut, taille, genre)) in carte.iter().enumerate() {
+        let o = 0x2D0 + 20 * i;
+        bp[o..o + 8].copy_from_slice(&debut.to_le_bytes());
+        bp[o + 8..o + 16].copy_from_slice(&taille.to_le_bytes());
+        bp[o + 16..o + 20].copy_from_slice(&genre.to_le_bytes());
+    }
+    bp[0x1E8] = carte.len() as u8;
+    m.ecrire(PAGE_ZERO, &bp);
+
+    let (cr3, gdt) = m.preparer_long();
+    Ok(Depart { rip: adresse + 0x200, rsp: 0x8000, rsi: PAGE_ZERO, cr3, gdt })
+}
+
+fn vec_zero(n: usize) -> Vec<u8> {
+    alloc::vec![0u8; n]
+}
+
+/// La ligne de commande de Linux dans le caisson : console sur le port série, ni ACPI, ni APIC, ni PCI.
+pub const LIGNE_BASE: &str = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 acpi=off noapic nolapic pci=off \
+    tsc=reliable nokaslr i8042.noaux i8042.nokbd panic=-1 rdinit=/init";
+
+/// Un Linux qui tourne dans un caisson ; il s'arrête quand on le lâche.
+pub struct Caisson {
+    pub console: Arc<Console>,
+}
+
+impl Drop for Caisson {
+    fn drop(&mut self) {
+        self.console.arreter.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Démarre Linux dans une tâche à lui (`memoire` octets) ; rend sa console. Avec `journal`, tout ce qu'il écrit
+/// va aussi au journal du noyau, et sa fin.
+pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, journal: bool) -> Result<Caisson, String> {
+    let mut invite = Invite::nouveau(memoire).map_err(String::from)?;
+    // L'invité lit le même TSC que l'hôte : sa fréquence, déjà mesurée par le noyau, lui évite de l'étalonner
+    // (avec la minuterie émulée, chaque lecture sort vers l'hôte et l'étalonnage échoue).
+    let ligne = format!("{ligne} tsc_early_khz={}", horloge::tsc_hz() / 1000);
+    let depart = charger(&invite.memoire, &image, &initrd, &ligne)?;
+    drop((image, initrd));
+    invite.demarrer_long(&depart);
+    let console = Console::nouvelle();
+    let pc = Pc::nouveau(console.clone(), journal);
+    let tache = Box::into_raw(Box::new((invite, pc, console.clone())));
+    crate::taches::lancer_flottant("caisson", tourner, tache as usize);
+    Ok(Caisson { console })
+}
+
+/// Lit un fichier du système (`/SYSTEME/…`).
+pub fn fichier(chemin: &str) -> Option<Vec<u8>> {
+    let (v, c) = crate::processus::resoudre(chemin).ok()?;
+    v.lire(&c).ok()
+}
+
+/// L'essai de l'option `test-linux` : Linux démarre, son programme init fait son essai (`voxel.essai`) et éteint.
+pub fn essai() {
+    let (Some(image), Some(initrd)) = (fichier("/SYSTEME/CAISSON/LINUX.BIN"), fichier("/SYSTEME/CAISSON/INITRD.IMG")) else {
+        journal!("Caisson : pas de Linux dans /SYSTEME/CAISSON\n");
+        return;
+    };
+    journal!("Caisson : Linux {} Kio, disque memoire {} Kio\n", image.len() / 1024, initrd.len() / 1024);
+    let ligne = format!("{LIGNE_BASE} voxel.essai");
+    match demarrer(image, initrd, ligne, 256 * MIO, true) {
+        // Lâché, le caisson s'arrêterait : on attend la fin de Linux.
+        Ok(c) => {
+            while !c.console.fini.load(core::sync::atomic::Ordering::Acquire) {
+                crate::taches::dormir_ms(100);
+            }
+        }
+        Err(e) => journal!("Caisson : Linux ne peut pas demarrer ({})\n", e),
+    }
+}
+
+fn tourner(arg: usize) {
+    let (mut invite, mut pc, console) = *unsafe { Box::from_raw(arg as *mut (Invite, Pc, Arc<Console>)) };
+    let debut = horloge::ns();
+    let fin = invite.tourner(&mut pc);
+    let s = (horloge::ns() - debut) / 1_000_000_000;
+    let raison = match (&fin, pc.redemarrage) {
+        (_, true) => String::from("redemarrage demande"),
+        (Fin::Arret, _) => String::from("arrete"),
+        (Fin::Panne(p), _) => format!("panne : {p}"),
+    };
+    journal!("Caisson : Linux s'est arrete apres {} s, {} sorties ({})\n", s, invite.sorties(), raison);
+    drop(invite); // sa mémoire est rendue avant qu'on le dise fini
+    console.fini.store(true, core::sync::atomic::Ordering::Release);
+    console.signal.signaler();
+}

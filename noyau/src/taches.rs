@@ -48,6 +48,8 @@ pub struct Tache {
     signal: AtomicPtr<AtomicU64>,
     signal_vu: AtomicU64,
     pub coeur: AtomicU32,
+    /// Le seul cœur où elle peut tourner (`u32::MAX` : n'importe lequel).
+    fixe: AtomicU32,
     pile: Option<(u64, u64)>,
     entree: Option<(fn(usize), usize)>,
     /// Fil d'un programme : son processus, son espace mémoire, ses registres flottants, sa base FS, les signaux
@@ -107,6 +109,7 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         signal: AtomicPtr::new(null_mut()),
         signal_vu: AtomicU64::new(0),
         coeur: AtomicU32::new(0),
+        fixe: AtomicU32::new(u32::MAX),
         pile,
         entree,
         processus: None,
@@ -185,6 +188,33 @@ pub fn lancer_monde(f: extern "sysv64" fn(usize), arg: usize) -> u64 {
     let depart = Box::into_raw(Box::new((f, arg)));
     let t = nouvelle("monde", None, Some((debut_monde, depart as usize)));
     let pile = pile_neuve(t, PAGES_PILE_MONDE);
+    unsafe {
+        (*t).pile = Some(pile);
+        (*t).fpu = Box::into_raw(Fpu::neuf());
+    }
+    let id = unsafe { (*t).id };
+    FILE.prendre().push_back(P(t));
+    id
+}
+
+/// La tâche courante ne tournera plus que sur le cœur `coeur`, et y va (un processeur virtuel : l'état de
+/// virtualisation et les traductions mises en cache restent sur un cœur). Rend le cœur.
+pub fn fixer_sur(coeur: u32) -> u32 {
+    // Lue sur n'importe quel cœur, la tâche courante est celle-ci.
+    let t = coeurs::courant().tache.load(Ordering::Relaxed);
+    unsafe { (*t).fixe.store(coeur, Ordering::Relaxed) };
+    // Les autres cœurs ne la reprennent plus : céder la laisse partir sur le sien.
+    while coeurs::courant().index != coeur {
+        ceder();
+    }
+    coeur
+}
+
+/// Lance une tâche du noyau dont les registres x87 et SSE sont sauvés à chaque changement : celle d'un
+/// processeur virtuel (le système invité s'en sert ; le noyau, lui, n'y touche pas). Rend son numéro.
+pub fn lancer_flottant(nom: &'static str, f: fn(usize), arg: usize) -> u64 {
+    let t = nouvelle(nom, None, Some((f, arg)));
+    let pile = pile_neuve(t, PAGES_PILE);
     unsafe {
         (*t).pile = Some(pile);
         (*t).fpu = Box::into_raw(Fpu::neuf());
@@ -362,6 +392,10 @@ fn attendait(t: &Tache) -> bool {
 
 /// Une tâche peut repartir : son heure de réveil est passée, ou le signal qu'elle attend a changé.
 fn prete(t: &Tache, maintenant: u64) -> bool {
+    let fixe = t.fixe.load(Ordering::Relaxed);
+    if fixe != u32::MAX && fixe != coeurs::courant().index {
+        return false;
+    }
     if t.reveil.load(Ordering::Relaxed) <= maintenant {
         return true;
     }

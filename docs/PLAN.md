@@ -519,10 +519,39 @@ Fait :
 
 ### Plus loin qu'un OS classique
 
-#### Phase O — Virtualisation ⬜
+#### Phase O — Virtualisation 🟨 (premier pas)
 - Intel VT-x et AMD-V : hyperviseur dans le noyau (VMCS/VMCB, EPT/NPT), périphériques virtuels (virtio).
 - Le **caisson** : une machine du monde qui fait tourner un autre système (Linux, Windows…) sur son écran,
   avec ses fichiers échangés par des coffres. Premier accès complet au web et aux logiciels existants.
+
+Fait :
+- **L'hyperviseur** (`noyau/src/hyperviseur/`). AMD-V : VMCB, tables imbriquées (NPT), `vmsave`/`vmload`
+  autour de `vmrun`, interruptions virtuelles, événements interrompus redonnés. Intel VT-x : VMCS, tables
+  étendues (EPT), registres échangés à la main, contrôles ajustés aux possibilités du processeur ; **écrit
+  sans banc d'essai** (QEMU sans KVM n'émule pas VT-x, et macOS ne prête pas la virtualisation imbriquée) :
+  à essayer sur une vraie machine Intel. `cpuid` filtré (marque `VoxelCaisson`, ni MCE ni MCA), registres
+  spéciaux connus ou faute rattrapée par l'invité. Le processeur virtuel est une tâche fixée à un cœur, jamais
+  le cœur 0 qui reçoit les interruptions des périphériques (dans QEMU multi-fil, un invité sur ce cœur perd
+  parfois la vue de ses tables de pages et la machine redémarre ; pas en mono-fil) : à revoir sur vraie
+  machine AMD.
+- **Un petit PC émulé** : contrôleurs d'interruptions, minuterie (tous ses modes), port série 16550, horloge
+  CMOS, remise à zéro, et une **boîte d'échange** (ports `0x5F0`–`0x5F7`) par laquelle l'invité demande des
+  fichiers au programme qui le fait tourner. Linux démarre directement en mode 64 bits (protocole de démarrage
+  x86), avec son disque mémoire.
+- **Le caisson**, machine du monde (écran, coffre, fer, éclats de cristal) : son programme montre la console de
+  Linux sur un terminal 80 × 25 (couleurs ANSI de base, UTF-8), y tape au clavier et sert les documents du
+  coffre voisin. L'`init` de Linux (`caisson/`, Rust `std` pour Linux, statique) donne la coquille `caisson$` :
+  `coffre`, `prendre`, `deposer`, `ls`, `cat`, `ecrire`, `processus`, `memoire`, `eteindre`… Le noyau Linux
+  est celui de Debian 13 (`make linux-deps`, empreinte vérifiée, GPL-2.0).
+- Appel `CAISSON` (49, `appels` version 8), erreur `EVIRTUALISATION` ; module `voxel::caisson`.
+- `make qemu-test` : 377/377 (22 vérifications nouvelles) dans un processeur AMD émulé (TCG, `+svm,+npt`) :
+  l'invité d'essai, Linux seul (son essai : processeur vu, fichiers, deux fils, extinction), puis le caisson du
+  monde : Linux démarre sur son écran, prend un carnet du coffre, le relit, y dépose un fichier, répond à
+  `uname`, s'éteint ; sans virtualisation, le caisson le dit.
+
+Pas encore : périphériques virtio (disque, réseau, écran) et donc le web dans le caisson, plusieurs
+processeurs virtuels, Windows (il faudrait un firmware et un PC émulé plus complet), et VT-x sur vraie
+machine.
 
 #### Phase P — Compatibilité et autonomie ⬜
 - Couche de compatibilité Linux (appels système Linux) pour lancer des programmes Linux sans machine virtuelle.

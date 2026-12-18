@@ -19,7 +19,7 @@ MONDE     := $(CARGO_TARGET_DIR)/x86_64-unknown-linux-musl/release/monde
 QEMU      := tools/qemu/bin/qemu-system-x86_64
 OVMF      := tools/qemu/share/qemu/edk2-x86_64-code.fd
 
-.PHONY: all systeme programmes image clean rust-deps deps qemu-deps racines-deps qemu qemu-test monde-test magasin-test medias-test \
+.PHONY: all systeme programmes caisson image clean rust-deps deps qemu-deps racines-deps linux-deps qemu qemu-test monde-test magasin-test medias-test \
 	reseau-test chiffre-test installation-test v1 v1-%
 
 all: systeme
@@ -41,6 +41,10 @@ racines-deps:
 tools/racines/cacert.pem:
 	./tools/fetch-racines.sh
 
+# Un noyau Linux pour le caisson (noyau de Debian 13, archive figée, empreinte vérifiée), une seule fois.
+linux-deps:
+	./tools/fetch-linux.sh
+
 # Chargeur UEFI, noyau et programmes (Cargo sait ce qui est à refaire), puis l'arborescence de la partition EFI :
 #   EFI/BOOT/BOOTX64.EFI  le chargeur
 #   VOXELASM/A/  l'emplacement A du système (le B reçoit les mises à jour : demarrage/src/ab.rs) :
@@ -48,6 +52,7 @@ tools/racines/cacert.pem:
 #     MONDE.ELF  le moteur du monde (compilé à part, avec SSE : cible x86_64-unknown-linux-musl, sans Linux)
 #     PROGRAMMES/*.ELF  les programmes (Rust et C)
 #     RACINES.BIN  les racines de confiance de TLS (certificats DER bout à bout)
+#     CAISSON/  ce que le caisson démarre : LINUX.BIN (si make linux-deps l'a téléchargé), INITRD.IMG
 systeme: tools/racines/cacert.pem | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
@@ -64,6 +69,19 @@ systeme: tools/racines/cacert.pem | $(BUILD)
 	cp $(MONDE) $(ESP)/VOXELASM/A/MONDE.ELF
 	/usr/bin/python3 -I tools/racines.py tools/racines/cacert.pem $(ESP)/VOXELASM/A/RACINES.BIN
 	$(MAKE) --no-print-directory programmes
+	$(MAKE) --no-print-directory caisson
+
+# Le caisson : son disque mémoire (le programme init de caisson/, sous Linux : cible x86_64-unknown-linux-musl,
+# statique ; RUSTFLAGS remplace les réglages de cette cible, faits pour le moteur du monde) et le noyau Linux.
+CAISSON_CARGO := $(CURDIR)/$(BUILD)/cargo-caisson
+CAISSON_ESP   := $(ESP)/VOXELASM/A/CAISSON
+caisson:
+	RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static -C relocation-model=static" \
+		CARGO_TARGET_DIR=$(CAISSON_CARGO) $(CARGO) build $(CARGO_FLAGS) --manifest-path caisson/Cargo.toml --target x86_64-unknown-linux-musl
+	mkdir -p $(CAISSON_ESP)
+	/usr/bin/python3 -I tools/initramfs.py $(CAISSON_ESP)/INITRD.IMG $(CAISSON_CARGO)/x86_64-unknown-linux-musl/release/init
+	@if [ -f tools/linux/linux ]; then cp tools/linux/linux $(CAISSON_ESP)/LINUX.BIN; \
+	else rm -f $(CAISSON_ESP)/LINUX.BIN; echo "Linux absent (make linux-deps) : le caisson n'aura pas de systeme"; fi
 
 # Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
 # programmes/libc, compilée par le clang de Xcode et liée par le rust-lld de tools/rust). Placés à 4 Mio
@@ -71,7 +89,7 @@ systeme: tools/racines/cacert.pem | $(BUILD)
 LLD        := tools/rust/lib/rustlib/x86_64-apple-darwin/bin/rust-lld
 PROG_CARGO := $(CURDIR)/$(BUILD)/cargo-programmes
 PROG_RUST  := bonjour fils plante messager echo gardien ardoise console pupitre calculateur chevalet visionneuse \
-              phonographe projecteur sonde antenne
+              phonographe projecteur sonde antenne caisson
 PROG_C     := $(basename $(notdir $(wildcard programmes/c/*.c)))
 PROG_ESP   := $(ESP)/VOXELASM/A/PROGRAMMES
 CFLAGS_PROG := -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlibinc \
@@ -104,7 +122,7 @@ MAGASIN_MIO ?= 256
 image: systeme
 	rm -f $(IMAGE) $(BUILD)/voxelasm.cdr
 	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
-		-layout NONE -size 64m -format UDTO $(BUILD)/voxelasm
+		-layout NONE -size 128m -format UDTO $(BUILD)/voxelasm
 	/usr/bin/python3 -I tools/image.py $(IMAGE) $(BUILD)/voxelasm.cdr $(MAGASIN_MIO)
 	rm -f $(BUILD)/voxelasm.cdr
 	@echo "Image prête : $(IMAGE)"
@@ -120,7 +138,7 @@ qemu: systeme
 	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
 	rm -f $(BUILD)/qemu-fat.cdr $(if $(QEMU_NEUF),$(BUILD)/qemu.img)
 	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
-		-layout NONE -size 64m -format UDTO $(BUILD)/qemu-fat
+		-layout NONE -size 128m -format UDTO $(BUILD)/qemu-fat
 	/usr/bin/python3 -I tools/image.py $(BUILD)/qemu.img $(BUILD)/qemu-fat.cdr $(MAGASIN_MIO) garder
 	rm -f $(BUILD)/qemu-fat.cdr
 	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa -serial stdio \
@@ -158,7 +176,7 @@ chiffre-test: tools/racines/cacert.pem
 	VOXEL_RACINES=$(CURDIR)/tools/racines/cacert.pem $(CARGO) test --offline --locked --release -p chiffre --target x86_64-apple-darwin
 
 # Test automatique dans QEMU (sans fenêtre) : démarrage, écran d'erreur. Captures et journaux dans build/qemu/.
-qemu-test: monde-test magasin-test medias-test reseau-test chiffre-test installation-test systeme
+qemu-test: linux-deps monde-test magasin-test medias-test reseau-test chiffre-test installation-test systeme
 	ACCEL=$(ACCEL) SMP=$(SMP) ./tools/qemu-test.sh
 
 # Version 1 : make v1 (construire), make v1-run, make v1-qemu-test, make v1-qemu-test-systeme…

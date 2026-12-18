@@ -254,7 +254,7 @@ const OUTILS_1: [Recette; 4] = outils!(1);
 const OUTILS_2: [Recette; 4] = outils!(2);
 const OUTILS_3: [Recette; 4] = outils!(3);
 
-const AUTRES: [Recette; 43] = [
+const AUTRES: [Recette; 44] = [
     r(PL, 4, &[(TRONC as Objet, 1)], Poste::Aucun),
     r(BATON, 4, &[(PL, 2)], Poste::Aucun),
     r(ETABLI as Objet, 1, &[(PL, 4)], Poste::Aucun),
@@ -284,6 +284,7 @@ const AUTRES: [Recette; 43] = [
     r(PHONOGRAPHE as Objet, 1, &[(ECRAN as Objet, 1), (LINGOT_FER, 2), (PL, 2)], Poste::Etabli),
     r(PROJECTEUR as Objet, 1, &[(ECRAN as Objet, 1), (ECLAT_CRISTAL, 2), (LINGOT_FER, 2)], Poste::Etabli),
     r(ANTENNE as Objet, 1, &[(ECRAN as Objet, 1), (LINGOT_FER, 3), (ECLAT_CRISTAL, 1)], Poste::Etabli),
+    r(CAISSON as Objet, 1, &[(ECRAN as Objet, 1), (COFFRE as Objet, 1), (LINGOT_FER, 4), (ECLAT_CRISTAL, 2)], Poste::Etabli),
     // Les circuits (phase K) : le cuivre vient du minerai de fer fondu (lingots), la logique de l'éclat sombre.
     r(CABLE as Objet, 8, &[(LINGOT_FER, 1)], Poste::Etabli),
     r(LEVIER as Objet, 1, &[(BATON, 1), (PAVES as Objet, 1), (CABLE as Objet, 1)], Poste::Etabli),
@@ -352,7 +353,7 @@ mod tests {
     fn machines() {
         // Chaque machine (phase J) : une recette à l'établi (un écran et ce qui fait son métier), un programme,
         // une face à elle, une dureté et la pioche pour la casser ; on la fabrique, on la pose, elle s'allume.
-        for b in CONSOLE..=PROJECTEUR {
+        for b in (CONSOLE..=PROJECTEUR).chain([ANTENNE, CAISSON]) {
             let r = recette(b as Objet);
             assert_eq!(r.poste, Poste::Etabli, "{}", NOMS[b as usize]);
             assert!(r.ingredients.iter().any(|&(o, _)| o == ECRAN as Objet));
@@ -367,7 +368,7 @@ mod tests {
             assert!(r.faire(&mut sac, (true, false)) && sac.compter(b as Objet) == 1);
         }
         // Les noms des programmes sont distincts ; l'écran nu n'en a pas (on le choisit).
-        let noms: Vec<_> = (CONSOLE..=PROJECTEUR).filter_map(programme).collect();
+        let noms: Vec<_> = (CONSOLE..=PROJECTEUR).chain([ANTENNE, CAISSON]).filter_map(programme).collect();
         assert!(noms.iter().enumerate().all(|(k, n)| !noms[..k].contains(n)));
         assert!(programme(ECRAN).is_none() && a_ecran(ECRAN) && !a_ecran(INDEX));
     }

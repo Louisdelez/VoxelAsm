@@ -78,6 +78,8 @@ pub struct Bureau {
     pub corbeille_changee: bool,
     pub machines: BTreeMap<Position, Machine>,
     machines_changees: BTreeSet<Position>,
+    /// Essai du caisson : l'écran à prendre en main dès qu'il montre une image.
+    pub essai_caisson: Option<Position>,
     /// Coffre que l'index montre (chemin affiché).
     pub guide: Option<(Position, String)>,
     /// Coffre où une ficelle est attachée.
@@ -692,6 +694,11 @@ pub fn ouvrir_programmes(e: &mut Etat, p: Position) {
 
 /// Lance le programme `nom` sur l'écran `p`.
 pub fn lancer(e: &mut Etat, p: Position, nom: &str) {
+    lancer_avec(e, p, nom, "");
+}
+
+/// Lance le programme `nom` sur l'écran `p`, avec des arguments.
+pub fn lancer_avec(e: &mut Etat, p: Position, nom: &str, arguments: &str) {
     let chemin = format!("{PROGRAMMES}/{nom}");
     // Les droits que son propriétaire a donnés à la machine.
     let droits = crate::habitants::droits_programme(e, p);
@@ -699,7 +706,7 @@ pub fn lancer(e: &mut Etat, p: Position, nom: &str) {
     if let Some(pid) = m.pid.take() {
         (s().programme_arreter)(pid);
     }
-    let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), core::ptr::null(), 0, droits);
+    let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), arguments.as_ptr(), arguments.len(), droits);
     m.chemin = chemin;
     m.numero = 0;
     m.tuiles.clear();
@@ -1066,6 +1073,52 @@ fn essai_machines(e: &mut Etat, s_: &Essai) {
     e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
     lancer(e, p, "REGISTRE.ELF");
     journal!("Monde : essai : {} machines posees\n", MACHINES.len() + 1);
+}
+
+/// Essai du caisson (option `test-caisson-monde`) : un caisson posé sur un coffre où attend un carnet. Son
+/// programme, lancé avec l'argument `essai`, tape lui-même ses commandes dans Linux (prendre le carnet, en
+/// déposer un autre) puis l'éteint.
+pub fn essai_caisson(e: &mut Etat) {
+    e.changer_mode(monde::survie::Mode::Creation);
+    e.joueur.lacet = 0.0;
+    e.joueur.tangage = -0.1;
+    let (x, y, z) = e.joueur.yeux();
+    let (x, y, z) = (monde::math::plancher64(x) as i32, monde::math::plancher64(y) as i32, monde::math::plancher64(z) as i32);
+    let p = (x, y, z - 3);
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in 1..=3 {
+                if e.carte.bloc(x + dx, y + dy, z - dz) != monde::blocs::AIR {
+                    changer(e, x + dx, y + dy, z - dz, monde::blocs::AIR);
+                }
+            }
+        }
+    }
+    let c = (p.0, p.1 - 1, p.2);
+    changer(e, c.0, c.1, c.2, COFFRE);
+    let _ = e.coffre(c);
+    e.sac.cases[20] = Some(Pile::new(objets::CARNET, 1));
+    let id = ecrire_carnet(e, 20, "Lettre au caisson\nBonjour de la part du monde des blocs").unwrap_or(0);
+    if let Some(i) = e.sac.cases.iter().position(|x| x.is_some_and(|x| x.doc == id)) {
+        let pile = e.sac.cases[i].take();
+        e.coffre(c).cases[0] = pile;
+    }
+    e.coffre_change(c);
+    changer(e, p.0, p.1, p.2, monde::blocs::CAISSON);
+    e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
+    e.b.machines_changees.insert(p);
+    lancer_avec(e, p, "CAISSON.ELF", "essai");
+    e.b.essai_caisson = Some(p);
+    journal!("Monde : essai du caisson, carnet {} dans le coffre\n", id);
+}
+
+/// Essai du caisson : son écran pris en main dès sa première image.
+pub fn essai_caisson_suivre(e: &mut Etat) {
+    let Some(p) = e.b.essai_caisson else { return };
+    if e.ecran == Ecran::Jeu && e.b.machines.get(&p).is_some_and(|m| m.l > 0) {
+        e.b.essai_caisson = None;
+        utiliser_ecran(e, p, 0, 0);
+    }
 }
 
 /// Tape un texte sur une machine (`\n` : la touche Entrée).
