@@ -24,7 +24,8 @@ référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git :
   `fetch-racines.sh` (racines de confiance de Mozilla, version et empreinte fixées, dans `tools/racines/`),
   `fetch-deps.sh` (NASM, pour la version 1), `fetch-linux.sh` (noyau Linux de Debian 13 pour le caisson et le
   disque mémoire de son installation réseau, d'où il tire les modules `virtio_net` ; pris dans
-  snapshot.debian.org, empreintes fixées, dans `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
+  snapshot.debian.org ; et le « minirootfs » d'Alpine Linux, les logiciels du caisson ; empreintes fixées, dans
+  `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
 - Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
   et `CARGO_TARGET_DIR` (`build/cargo`) pointés dans le projet ; rien dans `~/.cargo` ni `~/.rustup`.
@@ -171,13 +172,15 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
   `web`, `telecharger`, `confiance`…), modules réseau chargés et DHCP au démarrage, HTTPS par la caisse `chiffre`
   (`reseau.rs`) ; `tools/initramfs.py creer` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules
-  dans `/modules`, racines de confiance en `/etc/racines.bin`). `make` copie le noyau de
+  dans `/modules`, racines de confiance en `/etc/racines.bin`, Alpine déballé dans `/alpine` : commande
+  `alpine [commande]`, par `chroot`). `make` copie le noyau de
   `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
 - La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
   servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut).
 - Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
   extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL[,URL_TLS]` : page
-  et téléchargement depuis ce serveur, et HTTPS). Dans QEMU :
+  et téléchargement depuis ce serveur, et HTTPS ; `caisson-plus=CMD;CMD` : commandes de plus, `_` pour les
+  espaces). Dans QEMU :
   `-accel tcg -cpu qemu64,+svm,+npt` (macOS ne prête pas la virtualisation imbriquée).
 
 ## Émulation avec un vrai firmware UEFI

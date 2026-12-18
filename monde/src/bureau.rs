@@ -1078,7 +1078,7 @@ fn essai_machines(e: &mut Etat, s_: &Essai) {
 /// Essai du caisson (option `test-caisson-monde`) : un caisson posé sur un coffre où attend un carnet. Son
 /// programme, lancé avec l'argument `essai`, tape lui-même ses commandes dans Linux (prendre le carnet, en
 /// déposer un autre ; avec l'option `caisson-web=URL[,URL_TLS]`, lire une page et télécharger un fichier de ce
-/// serveur, et par HTTPS)
+/// serveur, et par HTTPS ; avec `caisson-plus=…`, des commandes de plus)
 /// puis l'éteint.
 pub fn essai_caisson(e: &mut Etat) {
     e.changer_mode(monde::survie::Mode::Creation);
@@ -1109,9 +1109,13 @@ pub fn essai_caisson(e: &mut Etat) {
     changer(e, p.0, p.1, p.2, monde::blocs::CAISSON);
     e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
     e.b.machines_changees.insert(p);
-    // caisson-web=URL[,URL_TLS]
-    let web = s().options().split_ascii_whitespace().find_map(|o| o.strip_prefix("caisson-web=")).map(|w| w.replace(',', " ")).unwrap_or_default();
-    lancer_avec(e, p, "CAISSON.ELF", format!("essai {web}").trim());
+    // caisson-web=URL[,URL_TLS] ; caisson-plus=CMD;CMD… (« _ » pour les espaces) : commandes en plus.
+    let option = |nom: &str| s().options().split_ascii_whitespace().find_map(|o| o.strip_prefix(nom)).map(String::from);
+    let web = option("caisson-web=").unwrap_or_default();
+    let (http, tls) = web.split_once(',').unwrap_or((&web, ""));
+    let vide = |x: &str| if x.is_empty() { String::from("-") } else { String::from(x) };
+    let plus = option("caisson-plus=").unwrap_or_default();
+    lancer_avec(e, p, "CAISSON.ELF", &format!("essai {} {} {}", vide(http), vide(tls), vide(&plus)));
     e.b.essai_caisson = Some(p);
     journal!("Monde : essai du caisson, carnet {} dans le coffre\n", id);
 }

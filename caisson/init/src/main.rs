@@ -192,6 +192,61 @@ fn deposer(reste: &str) {
     }
 }
 
+/// `alpine [commande]` : Alpine Linux (déballé dans `/alpine` du disque mémoire, voir `tools/fetch-linux.sh`),
+/// sa coquille (`exit` pour revenir) ou une commande. On y entre par `chroot`, avec `/proc`, `/sys`, `/dev`,
+/// `/tmp` et le serveur de noms de l'init ; la coquille prend la console (Ctrl-C l'atteint).
+fn alpine(reste: &str) {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PRET: AtomicBool = AtomicBool::new(false);
+    if fs::metadata("/alpine/bin/busybox").is_err() {
+        println!("alpine : absent de ce disque memoire (make linux-deps)");
+        return;
+    }
+    if !PRET.swap(true, Ordering::Relaxed) {
+        monter("proc", "/alpine/proc", "proc");
+        monter("sysfs", "/alpine/sys", "sysfs");
+        monter("devtmpfs", "/alpine/dev", "devtmpfs");
+        monter("tmpfs", "/alpine/tmp", "tmpfs");
+        let nom = b"caisson";
+        appel(170, [nom.as_ptr() as u64, nom.len() as u64, 0, 0, 0]); // sethostname
+        let _ = fs::write("/alpine/etc/hostname", "caisson\n");
+    }
+    if let Ok(r) = fs::read("/etc/resolv.conf") {
+        let _ = fs::write("/alpine/etc/resolv.conf", r);
+    }
+    let mut c = std::process::Command::new("/bin/sh");
+    if reste.trim().is_empty() {
+        c.arg("-l");
+    } else {
+        c.args(["-c", reste]);
+    }
+    c.env_clear()
+        .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("HOME", "/root")
+        .env("TERM", "vt100")
+        .env("LANG", "C.UTF-8");
+    let racine = b"/alpine\0";
+    let barre = b"/\0";
+    // SAFETY: entre fork et exec, seulement des appels système directs (rien n'est alloué).
+    unsafe {
+        c.pre_exec(move || {
+            if appel(161, [racine.as_ptr() as u64, 0, 0, 0, 0]) < 0 || appel(80, [barre.as_ptr() as u64, 0, 0, 0, 0]) < 0 {
+                return Err(io::Error::other("chroot"));
+            }
+            // Une session à elle, la console pour terminal (Ctrl-C, contrôle des tâches).
+            appel(112, [0; 5]); // setsid
+            appel(16, [0, 0x540E, 1, 0, 0]); // ioctl(0, TIOCSCTTY, 1)
+            Ok(())
+        });
+    }
+    match c.status() {
+        Ok(e) if !reste.trim().is_empty() && !e.success() => println!("alpine : {e}"),
+        Ok(_) => {}
+        Err(e) => println!("alpine : {e}"),
+    }
+}
+
 /// `telecharger URL [nom]` : le fichier va droit dans le coffre.
 fn telecharger(reste: &str) {
     let (url, nom) = reste.split_once(' ').unwrap_or((reste, ""));
@@ -291,7 +346,8 @@ fn essai() {
 
 const AIDE: &str = "commandes : aide, ls [dossier], cat fichier, ecrire fichier texte, echo texte, uname, memoire, \
 processus, date, eteindre, redemarrer ; le coffre voisin : coffre, prendre N [fichier], deposer fichier [nom] ; \
-le reseau : reseau, web URL [fichier], telecharger URL [nom] (dans le coffre), confiance certificat (http et https)";
+le reseau : reseau, web URL [fichier], telecharger URL [nom] (dans le coffre), confiance certificat (http et https) ; \
+les logiciels : alpine [commande] (Alpine Linux : apk, busybox… ; exit pour revenir)";
 
 fn coquille() {
     println!("Tapez « aide » pour la liste des commandes.");
@@ -342,6 +398,7 @@ fn coquille() {
             "web" => reseau::web(reste),
             "reseau" => reseau::etat(),
             "confiance" => reseau::confiance(reste),
+            "alpine" => alpine(reste),
             "uname" => println!("Linux {} {}", lire("/proc/sys/kernel/osrelease").trim(), lire("/proc/sys/kernel/version").trim()),
             "memoire" => {
                 let m = lire("/proc/meminfo");

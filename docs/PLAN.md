@@ -555,6 +555,11 @@ Fait :
   système (caisse `chiffre`), avec les racines de Mozilla (`/etc/racines.bin` du disque mémoire) et celles
   qu'on ajoute (`confiance certificat`). Le caisson n'a le réseau que si sa machine en a le droit (par défaut
   oui).
+- **Les logiciels de Linux : Alpine Linux** (3.25, « minirootfs » : busybox, musl, `apk`), téléchargé par
+  `make linux-deps` (empreinte fixée) et déballé dans le disque mémoire (`/alpine`). La commande
+  `alpine [commande]` y entre (`chroot`, avec `/proc`, `/sys`, `/dev`, `/tmp` et le serveur de noms) : sa
+  coquille prend la console. Essayé à la main : `apk add curl` installe 9 paquets depuis les serveurs d'Alpine,
+  et `curl` lit une page HTTPS d'Internet. Tout vit en mémoire : perdu à l'extinction.
 - Appel `CAISSON` (49, `appels` version 8), erreur `EVIRTUALISATION` ; module `voxel::caisson`.
 - `make qemu-test` : 377/377 (22 vérifications nouvelles) dans un processeur AMD émulé (TCG, `+svm,+npt`) :
   l'invité d'essai, Linux seul (son essai : processeur vu, fichiers, deux fils, extinction), puis le caisson du
@@ -564,8 +569,11 @@ Fait :
   modules, prend son adresse par DHCP (le réseau `user` de QEMU) ; dans le monde, il lit une page du serveur
   d'essai du Mac et en télécharge 100 000 octets, rangés dans le coffre. HTTPS : 390/390 (4 de plus) : un
   certificat d'une racine inconnue refusé, puis, la racine d'essai ajoutée, 1,5 Mo reçus d'`openssl s_server`.
+  Alpine : 394/394 (4 de plus) : sa version, `apk`, et son `wget` contre le serveur d'essai (les essais
+  automatiques restent sans Internet).
 
-Pas encore : logiciels de Linux (il faudrait un disque virtio et une distribution), écran virtio, plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
+Pas encore : un disque virtio (pour garder les logiciels installés et les fichiers après l'extinction), écran
+virtio, plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
 émulé plus complet), et VT-x sur vraie machine.
 
 #### Phase P — Compatibilité et autonomie ⬜

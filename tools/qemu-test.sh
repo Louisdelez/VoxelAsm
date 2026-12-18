@@ -563,7 +563,8 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 # petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
 # des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
 # du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
-# HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance). Puis, sans virtualisation (processeur de l'hôte), le
+# HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance ; Alpine
+# Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai). Puis, sans virtualisation (processeur de l'hôte), le
 # caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
@@ -891,6 +892,10 @@ verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 OK \(26 octets\)" 
 verifier caisson-monde "\[caisson\] caisson : \| Bonjour du serveur d'essai" "caisson : contenu de la page affiché"
 verifier caisson-monde "Monde : programme [0-9]+ : cree essai.bin \(100000 octets" "caisson : fichier téléchargé par Linux rangé dans le coffre"
 verifier caisson-serveur "http /essai/100000 200 OK 100000 octets" "caisson : le serveur d'essai a servi Linux"
+verifier caisson-monde "\[caisson\] caisson : \| 3\.[0-9]+\.[0-9]+" "caisson : Alpine Linux (chroot du disque mémoire)"
+verifier caisson-monde "\[caisson\] caisson : \| apk-tools [0-9]" "caisson : le gestionnaire de paquets d'Alpine répond"
+verifier caisson-monde "\[caisson\] caisson : \| +1234" "caisson : wget d'Alpine par le réseau (1234 octets reçus)"
+verifier caisson-serveur "http /essai/1234 200 OK 1234 octets" "caisson : le serveur d'essai a servi Alpine"
 verifier caisson-monde "\[caisson\] caisson : \| web : TLS : certificat refuse" "caisson : HTTPS, certificat d'une racine inconnue refusé"
 verifier caisson-monde "\[caisson\] caisson : \| /tmp/racine.der : racine de confiance ajoutee" "caisson : racine de confiance ajoutée (confiance)"
 verifier caisson-monde "\[caisson\] caisson : \| TLS 1\.3 : suite 130[123], garanti par « Racine d'essai »" "caisson : HTTPS, TLS 1.3 du système dans Linux, chaîne vérifiée"

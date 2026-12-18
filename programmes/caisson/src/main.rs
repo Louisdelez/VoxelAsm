@@ -27,10 +27,11 @@ const BANDEAU: u32 = 0x4A3A22;
 const MEMOIRE_MIO: u64 = 256;
 const INVITE: &str = "caisson$ ";
 
-/// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient ; avec un serveur web (`essai
+/// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient (dont deux logiciels d'Alpine) ;
+/// avec un serveur web (`essai
 /// URL [URL_TLS]`), le réseau aussi : une page lue, un fichier téléchargé dans le coffre ; avec un serveur TLS
 /// (certificat d'une racine d'essai que sert le serveur web), un refus puis un fichier par HTTPS.
-fn commandes_essai(web: &str, tls: &str) -> Vec<String> {
+fn commandes_essai(web: &str, tls: &str, plus: &str) -> Vec<String> {
     let mut c: Vec<String> = [
         "coffre",
         "prendre 1 /tmp/lettre.txt",
@@ -41,7 +42,10 @@ fn commandes_essai(web: &str, tls: &str) -> Vec<String> {
     .iter()
     .map(|s| String::from(*s))
     .collect();
+    c.push(String::from("alpine cat /etc/alpine-release"));
+    c.push(String::from("alpine apk --version"));
     if !web.is_empty() {
+        c.push(format!("alpine wget -q -O - {web}/essai/1234 | wc -c"));
         c.push(String::from("reseau"));
         c.push(format!("web {web}/bonjour"));
         c.push(format!("telecharger {web}/essai/100000 essai.bin"));
@@ -52,6 +56,8 @@ fn commandes_essai(web: &str, tls: &str) -> Vec<String> {
         c.push(String::from("confiance /tmp/racine.der"));
         c.push(format!("web {tls}/gros.bin /tmp/gros.bin"));
     }
+    // Les commandes de plus (option caisson-plus du monde : « ; » entre elles, « _ » pour les espaces).
+    c.extend(plus.split(';').filter(|x| !x.is_empty()).map(|x| x.replace('_', " ")));
     c.push(String::from("uname"));
     c.push(String::from("eteindre"));
     c
@@ -235,7 +241,8 @@ fn principal() -> i32 {
     let arguments = voxel::arguments();
     let mut mots = arguments.split_whitespace();
     let essai = mots.next() == Some("essai");
-    let commandes = if essai { commandes_essai(mots.next().unwrap_or(""), mots.next().unwrap_or("")) } else { Vec::new() };
+    let mut suivant = || mots.next().filter(|m| *m != "-").unwrap_or("");
+    let commandes = if essai { commandes_essai(suivant(), suivant(), suivant()) } else { Vec::new() };
     let mut m = Machine { ecran, t: Terminal::new(), linux: None, essai, commandes, etape: 0 };
     m.demarrer();
     let mut tampon = voxel::vec![0u8; 16384];

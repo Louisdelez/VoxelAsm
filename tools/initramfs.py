@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """Le disque mémoire du caisson (archive cpio « newc » compressée en gzip, que Linux déballe au démarrage).
 
-initramfs.py creer SORTIE INIT [MODULES [RACINES]] : les dossiers /dev, /proc, /sys, /tmp, /etc, la console
-    /dev/console, INIT en /init, les modules du dossier MODULES (s'il existe) dans /modules, et les racines de
-    confiance de TLS (RACINES.BIN, certificats DER bout à bout) en /etc/racines.bin.
+initramfs.py creer SORTIE INIT [MODULES [RACINES [ALPINE]]] : les dossiers /dev, /proc, /sys, /tmp, /etc, la
+    console /dev/console, INIT en /init, les modules du dossier MODULES (s'il existe) dans /modules, les racines
+    de confiance de TLS (RACINES.BIN, certificats DER bout à bout) en /etc/racines.bin, et l'archive ALPINE (le
+    « minirootfs » d'Alpine Linux, .tar.gz : fichiers, dossiers et liens seulement) déballée dans /alpine.
 initramfs.py modules INITRD DOSSIER NOM… : copie les modules NOM.ko de l'archive INITRD (cpio en gzip, comme le
     disque d'installation de Debian ; modules éventuellement compressés en xz) dans DOSSIER, décompressés."""
 
@@ -11,6 +12,7 @@ import gzip
 import lzma
 import os
 import sys
+import tarfile
 
 
 def entree(nom, mode, donnees=b"", majeur=0, mineur=0, ino=[100]):
@@ -25,7 +27,30 @@ def entree(nom, mode, donnees=b"", majeur=0, mineur=0, ino=[100]):
     return t
 
 
-def creer(sortie, init, modules=None, racines=None):
+def alpine(archive):
+    """Les entrées cpio de l'archive tar, sous alpine/ (rien d'autre que fichiers, dossiers et liens symboliques ;
+    aucun chemin qui sorte de alpine/)."""
+    a = entree("alpine", 0o040755)
+    with tarfile.open(archive, "r:gz") as t:
+        for m in t.getmembers():
+            nom = os.path.normpath(m.name)
+            if nom == ".":
+                continue
+            if nom.startswith("..") or os.path.isabs(nom):
+                raise SystemExit(f"alpine : chemin refusé : {m.name}")
+            droits = m.mode & 0o7777
+            if m.isdir():
+                a += entree("alpine/" + nom, 0o040000 | droits)
+            elif m.issym():
+                a += entree("alpine/" + nom, 0o120000 | 0o777, m.linkname.encode())
+            elif m.isfile():
+                a += entree("alpine/" + nom, 0o100000 | droits, t.extractfile(m).read())
+            else:
+                raise SystemExit(f"alpine : entrée inattendue : {m.name}")
+    return a
+
+
+def creer(sortie, init, modules=None, racines=None, archive=None):
     with open(init, "rb") as f:
         programme = f.read()
     a = b""
@@ -42,6 +67,8 @@ def creer(sortie, init, modules=None, racines=None):
     if racines and os.path.isfile(racines):
         with open(racines, "rb") as f:
             a += entree("etc/racines.bin", 0o100644, f.read())
+    if archive and os.path.isfile(archive):
+        a += alpine(archive)
     a += entree("TRAILER!!!", 0)
     a += b"\0" * (-len(a) % 512)
     with open(sortie, "wb") as f:
@@ -90,7 +117,7 @@ def modules(initrd, dossier, noms):
 
 
 if sys.argv[1] == "creer":
-    creer(*sys.argv[2:6])
+    creer(*sys.argv[2:7])
 elif sys.argv[1] == "modules":
     modules(sys.argv[2], sys.argv[3], sys.argv[4:])
 else:

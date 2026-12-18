@@ -30,3 +30,20 @@ echo "linux : $(wc -c < "$D/linux" | tr -d ' ') octets (Debian 13, $DATE)"
 # Le disque d'installation réseau : on n'en garde que les modules de la carte réseau virtio (même noyau).
 prendre initrd.gz "$SHA256_INITRD"
 /usr/bin/python3 -I "$ROOT/tools/initramfs.py" modules "$D/initrd.gz-debian-$DATE" "$D/modules" failover net_failover virtio_net
+
+# Alpine Linux (« minirootfs » : busybox, musl, apk), les logiciels du caisson : déballé dans son disque mémoire
+# (/alpine), Linux y entre par la commande alpine. Empreinte : celle de latest-releases.yaml d'Alpine, fixée
+# ici. Licences : celles de ses paquets (busybox GPL-2.0, musl MIT, apk-tools GPL-2.0) ; sources :
+# https://gitlab.alpinelinux.org/alpine/aports (même version).
+ALPINE=3.25.1
+SHA256_ALPINE=b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53
+F="$D/alpine-minirootfs-$ALPINE-x86_64.tar.gz"
+if [ ! -f "$F" ]; then
+    echo "téléchargement : Alpine $ALPINE (minirootfs)"
+    curl -fL --proto '=https' -o "$F.part" "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE%.*}/releases/x86_64/alpine-minirootfs-$ALPINE-x86_64.tar.gz"
+    echo "$SHA256_ALPINE  $F.part" | shasum -a 256 -c - >/dev/null || { rm -f "$F.part"; echo "empreinte fausse : Alpine"; exit 1; }
+    mv "$F.part" "$F"
+fi
+echo "$SHA256_ALPINE  $F" | shasum -a 256 -c - >/dev/null
+ln -sf "alpine-minirootfs-$ALPINE-x86_64.tar.gz" "$D/alpine.tar.gz"
+echo "alpine : $(wc -c < "$F" | tr -d ' ') octets (Alpine $ALPINE)"
