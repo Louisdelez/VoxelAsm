@@ -329,7 +329,7 @@ pub fn droits_par_defaut(b: u8) -> u8 {
         // Les mises à jour (signées) s'écrivent sur le volume du système.
         ANTENNE => D_FICHIERS | D_COFFRE | D_RESEAU,
         // Le caisson lit son système dans /SYSTEME/CAISSON ; ses fichiers passent par le coffre voisin.
-        CAISSON => D_FICHIERS | D_COFFRE,
+        CAISSON => D_FICHIERS | D_COFFRE | D_RESEAU,
         _ => D_TOUS,
     }
 }

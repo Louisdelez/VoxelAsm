@@ -79,7 +79,7 @@ caisson:
 	RUSTFLAGS="-C linker-flavor=ld.lld -C link-self-contained=yes -C target-feature=+crt-static -C relocation-model=static" \
 		CARGO_TARGET_DIR=$(CAISSON_CARGO) $(CARGO) build $(CARGO_FLAGS) --manifest-path caisson/Cargo.toml --target x86_64-unknown-linux-musl
 	mkdir -p $(CAISSON_ESP)
-	/usr/bin/python3 -I tools/initramfs.py $(CAISSON_ESP)/INITRD.IMG $(CAISSON_CARGO)/x86_64-unknown-linux-musl/release/init
+	/usr/bin/python3 -I tools/initramfs.py creer $(CAISSON_ESP)/INITRD.IMG $(CAISSON_CARGO)/x86_64-unknown-linux-musl/release/init tools/linux/modules
 	@if [ -f tools/linux/linux ]; then cp tools/linux/linux $(CAISSON_ESP)/LINUX.BIN; \
 	else rm -f $(CAISSON_ESP)/LINUX.BIN; echo "Linux absent (make linux-deps) : le caisson n'aura pas de systeme"; fi
 

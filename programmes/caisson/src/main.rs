@@ -27,16 +27,28 @@ const BANDEAU: u32 = 0x4A3A22;
 const MEMOIRE_MIO: u64 = 256;
 const INVITE: &str = "caisson$ ";
 
-/// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient.
-const ESSAI: [&str; 7] = [
-    "coffre",
-    "prendre 1 /tmp/lettre.txt",
-    "cat /tmp/lettre.txt",
-    "ecrire /tmp/reponse.txt Bonjour du caisson, ici Linux",
-    "deposer /tmp/reponse.txt",
-    "uname",
-    "eteindre",
-];
+/// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient ; avec un serveur web (`essai
+/// URL`), le réseau aussi : une page lue, un fichier téléchargé dans le coffre.
+fn commandes_essai(web: &str) -> Vec<String> {
+    let mut c: Vec<String> = [
+        "coffre",
+        "prendre 1 /tmp/lettre.txt",
+        "cat /tmp/lettre.txt",
+        "ecrire /tmp/reponse.txt Bonjour du caisson, ici Linux",
+        "deposer /tmp/reponse.txt",
+    ]
+    .iter()
+    .map(|s| String::from(*s))
+    .collect();
+    if !web.is_empty() {
+        c.push(String::from("reseau"));
+        c.push(format!("web {web}/bonjour"));
+        c.push(format!("telecharger {web}/essai/100000 essai.bin"));
+    }
+    c.push(String::from("uname"));
+    c.push(String::from("eteindre"));
+    c
+}
 
 #[derive(PartialEq)]
 enum Echappement {
@@ -200,7 +212,8 @@ struct Machine {
     t: Terminal,
     linux: Option<Caisson>,
     essai: bool,
-    /// Prochaine commande de l'essai.
+    /// Les commandes de l'essai, et la prochaine.
+    commandes: Vec<String>,
     etape: usize,
 }
 
@@ -212,8 +225,11 @@ fn principal() -> i32 {
             return 1;
         }
     };
-    let essai = voxel::arguments().trim() == "essai";
-    let mut m = Machine { ecran, t: Terminal::new(), linux: None, essai, etape: 0 };
+    let arguments = voxel::arguments();
+    let mut mots = arguments.split_whitespace();
+    let essai = mots.next() == Some("essai");
+    let commandes = if essai { commandes_essai(mots.next().unwrap_or("")) } else { Vec::new() };
+    let mut m = Machine { ecran, t: Terminal::new(), linux: None, essai, commandes, etape: 0 };
     m.demarrer();
     let mut tampon = voxel::vec![0u8; 16384];
     let mut change = true;
@@ -323,9 +339,9 @@ impl Machine {
         }
         if self.t.ligne.ends_with(INVITE)
             && let Some(c) = &self.linux
-            && self.etape < ESSAI.len()
+            && self.etape < self.commandes.len()
         {
-            let commande = ESSAI[self.etape];
+            let commande = self.commandes[self.etape].clone();
             self.etape += 1;
             println!("caisson : essai : {}", commande);
             let _ = c.taper(commande.as_bytes());

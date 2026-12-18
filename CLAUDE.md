@@ -22,8 +22,9 @@ référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git :
   `fetch-rust.sh` (Rust, version fixée, archives vérifiées ; bibliothèques des cibles UEFI, `none` et
   `linux-musl`), `fetch-qemu.sh` (QEMU + firmware OVMF + libslirp pour le réseau `user`),
   `fetch-racines.sh` (racines de confiance de Mozilla, version et empreinte fixées, dans `tools/racines/`),
-  `fetch-deps.sh` (NASM, pour la version 1), `fetch-linux.sh` (noyau Linux de Debian 13 pour le caisson, pris
-  dans snapshot.debian.org, empreinte fixée, dans `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
+  `fetch-deps.sh` (NASM, pour la version 1), `fetch-linux.sh` (noyau Linux de Debian 13 pour le caisson et le
+  disque mémoire de son installation réseau, d'où il tire les modules `virtio_net` ; pris dans
+  snapshot.debian.org, empreintes fixées, dans `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
 - Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
   et `CARGO_TARGET_DIR` (`build/cargo`) pointés dans le projet ; rien dans `~/.cargo` ni `~/.rustup`.
@@ -159,19 +160,23 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 
 - `noyau/src/hyperviseur/` : `svm.rs` (AMD-V : VMCB, tables imbriquées NPT, essayé dans QEMU), `vmx.rs` (Intel
   VT-x : VMCS, tables étendues EPT ; **jamais essayé** : QEMU sans KVM n'émule pas VT-x, à essayer sur une
-  vraie machine Intel), `pc.rs` (PC émulé : PIC, PIT, port série, CMOS, boîte d'échange `0x5F0`), `linux.rs`
+  vraie machine Intel), `pc.rs` (PC émulé : PIC, PIT, port série, CMOS, boîte d'échange `0x5F0`, bus PCI),
+  `carte.rs` (carte virtio-net « ancienne », IRQ 11, branchée sur le pont de `noyau/src/reseau.rs` : la vraie
+  carte reçoit tout, l'invité a sa MAC `02:56:…` et son DHCP), `linux.rs`
   (protocole de démarrage x86 en 64 bits, `tsc_early_khz`), `essai.rs`. Le processeur virtuel est une tâche
   flottante fixée à son cœur (`taches::fixer_sur`) : la VMCB/VMCS et l'état du cœur ne la suivraient pas
   ailleurs. Jamais le cœur 0 (il reçoit les interruptions des périphériques ; dans QEMU multi-fil, un invité
   sur le cœur 0 perd parfois ses tables de pages et la machine redémarre) ; `caisson-coeur=N` l'impose.
 - `caisson/` : espace de travail Cargo à part, l'`init` de Linux (Rust `std`, cible `x86_64-unknown-linux-musl`,
-  statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`…) ;
-  `tools/initramfs.py` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip). `make` copie le noyau de
+  statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
+  `web`, `telecharger`…), modules réseau chargés et DHCP au démarrage (`reseau.rs`) ; `tools/initramfs.py creer`
+  en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules dans `/modules`). `make` copie le noyau de
   `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
 - La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
-  servis à Linux par la boîte d'échange.
+  servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut).
 - Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
-  extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées). Dans QEMU :
+  extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL` : page et
+  téléchargement depuis ce serveur). Dans QEMU :
   `-accel tcg -cpu qemu64,+svm,+npt` (macOS ne prête pas la virtualisation imbriquée).
 
 ## Émulation avec un vrai firmware UEFI

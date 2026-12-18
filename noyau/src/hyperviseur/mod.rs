@@ -8,6 +8,7 @@
 //! il voit un processeur sans virtualisation, sans AVX ni `xsave` (l'hôte ne sauve que les registres SSE), avec
 //! la marque « VoxelCaisson ».
 
+pub mod carte;
 pub mod essai;
 pub mod linux;
 pub mod pc;
@@ -15,6 +16,7 @@ mod svm;
 mod vmx;
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::cpu;
@@ -153,28 +155,17 @@ impl Memoire {
 
     /// Copie dans la mémoire de l'invité ; faux si elle déborde.
     pub fn ecrire(&self, gpa: u64, d: &[u8]) -> bool {
-        let mut fait = 0;
-        while fait < d.len() {
-            let a = gpa + fait as u64;
-            let Some(h) = self.hpa(a) else { return false };
-            let n = ((PAGE - a % PAGE) as usize).min(d.len() - fait);
-            unsafe { core::ptr::copy_nonoverlapping(d[fait..].as_ptr(), memoire::ptr::<u8>(h), n) };
-            fait += n;
-        }
-        true
+        copier_vers(&self.pages, gpa, d)
     }
 
     /// Copie depuis la mémoire de l'invité ; faux si elle déborde.
     pub fn lire(&self, gpa: u64, d: &mut [u8]) -> bool {
-        let mut fait = 0;
-        while fait < d.len() {
-            let a = gpa + fait as u64;
-            let Some(h) = self.hpa(a) else { return false };
-            let n = ((PAGE - a % PAGE) as usize).min(d.len() - fait);
-            unsafe { core::ptr::copy_nonoverlapping(memoire::ptr::<u8>(h), d[fait..].as_mut_ptr(), n) };
-            fait += n;
-        }
-        true
+        copier_depuis(&self.pages, gpa, d)
+    }
+
+    /// La mémoire vue par les périphériques de l'invité.
+    pub fn vue(&self) -> Vue {
+        Vue { pages: Arc::new(self.pages.clone()) }
     }
 
     pub fn ecrire64(&self, gpa: u64, v: u64) -> bool {
@@ -206,6 +197,47 @@ impl Memoire {
         }
         (PML4, GDT)
     }
+}
+
+/// La mémoire de l'invité vue par ses périphériques (ses cadres, page par page) : à n'utiliser que tant que
+/// l'invité existe (ses cadres sont rendus avec lui).
+#[derive(Clone)]
+pub struct Vue {
+    pages: Arc<Vec<u64>>,
+}
+
+impl Vue {
+    pub fn ecrire(&self, gpa: u64, d: &[u8]) -> bool {
+        copier_vers(&self.pages, gpa, d)
+    }
+
+    pub fn lire(&self, gpa: u64, d: &mut [u8]) -> bool {
+        copier_depuis(&self.pages, gpa, d)
+    }
+}
+
+fn copier_vers(pages: &[u64], gpa: u64, d: &[u8]) -> bool {
+    let mut fait = 0;
+    while fait < d.len() {
+        let a = gpa + fait as u64;
+        let Some(&h) = pages.get((a / PAGE) as usize) else { return false };
+        let n = ((PAGE - a % PAGE) as usize).min(d.len() - fait);
+        unsafe { core::ptr::copy_nonoverlapping(d[fait..].as_ptr(), memoire::ptr::<u8>(h + a % PAGE), n) };
+        fait += n;
+    }
+    true
+}
+
+fn copier_depuis(pages: &[u64], gpa: u64, d: &mut [u8]) -> bool {
+    let mut fait = 0;
+    while fait < d.len() {
+        let a = gpa + fait as u64;
+        let Some(&h) = pages.get((a / PAGE) as usize) else { return false };
+        let n = ((PAGE - a % PAGE) as usize).min(d.len() - fait);
+        unsafe { core::ptr::copy_nonoverlapping(memoire::ptr::<u8>(h + a % PAGE), d[fait..].as_mut_ptr(), n) };
+        fait += n;
+    }
+    true
 }
 
 impl Drop for Memoire {

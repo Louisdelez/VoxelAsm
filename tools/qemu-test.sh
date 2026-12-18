@@ -27,7 +27,9 @@
 #   - le caisson (virtualisation) : QEMU émule un processeur AMD avec SVM et tables imbriquées (TCG, pas de
 #     VT-x imbriqué sous macOS) ; un petit invité d'essai, puis Linux (noyau de Debian, make linux-deps) qui fait
 #     son essai et s'éteint, puis la machine « caisson » du monde : son programme tape des commandes dans Linux,
-#     qui prend un carnet du coffre voisin et y dépose un fichier. Sans virtualisation, le caisson le dit.
+#     qui prend un carnet du coffre voisin et y dépose un fichier ; branché sur le réseau par le pont du noyau
+#     (carte virtio-net émulée, adresse par DHCP), il lit une page web et en télécharge un fichier dans le coffre.
+#     Sans virtualisation, le caisson le dit.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -559,7 +561,8 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 
 # 14. Le caisson : un processeur AMD émulé (TCG), avec SVM et tables imbriquées. L'essai de l'hyperviseur (un
 # petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
-# des commandes dans Linux (coffre, prendre, deposer…). Puis, sans virtualisation (processeur de l'hôte), le
+# des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
+# du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU). Puis, sans virtualisation (processeur de l'hôte), le
 # caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
@@ -571,15 +574,17 @@ lancer caisson-essai caisson-essai q35 256 -cpu qemu64,+svm,+npt
 attendre "$OUT/caisson-essai.log" "Caisson : 4 Mio"
 arreter
 image caisson-linux "test-linux sans-monde sans-programmes"
-lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt
+lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
 attendre "$OUT/caisson-linux.log" "Caisson : Linux s'est arrete"
 arreter
-image caisson-monde "test-caisson-monde sans-programmes"
-lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt
+servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/caisson-serveur.log"
+image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)) sans-programmes"
+lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
 attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
 capture caisson
 attendre "$OUT/caisson-monde.log" "caisson : linux s'est arrete"
 arreter
+fin_serveurs
 ACCEL=$ACCEL_HOTE
 unset ATTENTE
 image caisson-sans "test-caisson-monde sans-programmes"
@@ -872,7 +877,16 @@ verifier caisson-linux "Caisson : caisson : processeur .*hyperviseur vu" "Linux 
 verifier caisson-linux "Caisson : caisson : fichier ecrit et relu : identique" "Linux : fichiers dans l'invité"
 verifier caisson-linux "Caisson : caisson : deux fils : 25997 et 25997 nombres premiers" "Linux : fils et calcul flottant justes"
 verifier caisson-linux "Caisson : Linux s'est arrete apres [0-9]+ s, [0-9]+ sorties \(arrete\)" "Linux : il s'éteint, la machine virtuelle s'arrête"
-verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x13," "caisson : la machine lance son programme (fichiers, coffre)"
+verifier caisson-linux "Caisson : carte reseau 02:56:[0-9a-f:]+ branchee sur le pont" "réseau du caisson : carte branchée sur le pont du noyau"
+verifier caisson-linux "pci 0000:00:03.0: \[1af4:1000\] type 00 class 0x020000" "réseau du caisson : Linux voit la carte sur le bus PCI émulé"
+verifier caisson-linux "Caisson : caisson : reseau : adresse 10\.0\.2\.[0-9]+, passerelle 10\.0\.2\.2" "réseau du caisson : modules chargés, sa propre adresse par DHCP"
+verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
+verifier caisson-monde "Linux demarre \(256 Mio, reseau branche\)" "caisson : Linux branché sur le réseau (droit au réseau)"
+verifier caisson-monde "\[caisson\] caisson : \| eth0 : 02:56:[0-9a-f:]+ \(up\)" "caisson : commande reseau (carte allumée)"
+verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 OK \(26 octets\)" "caisson : page web lue par Linux (TCP par le pont)"
+verifier caisson-monde "\[caisson\] caisson : \| Bonjour du serveur d'essai" "caisson : contenu de la page affiché"
+verifier caisson-monde "Monde : programme [0-9]+ : cree essai.bin \(100000 octets" "caisson : fichier téléchargé par Linux rangé dans le coffre"
+verifier caisson-serveur "http /essai/100000 200 OK 100000 octets" "caisson : le serveur d'essai a servi Linux"
 verifier caisson-monde "Caisson : processeur virtuel sur le coeur" "caisson : processeur virtuel fixé sur un cœur"
 verifier caisson-monde "\[caisson\] caisson : \| Caisson VoxelAsm : Linux 6\." "caisson : Linux démarre dans la machine du monde"
 verifier caisson-monde "\[caisson\] caisson : linux regarde le coffre \(1 document" "caisson : Linux liste le coffre voisin (boîte d'échange)"

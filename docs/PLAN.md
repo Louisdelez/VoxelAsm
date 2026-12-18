@@ -543,15 +543,28 @@ Fait :
   coffre voisin. L'`init` de Linux (`caisson/`, Rust `std` pour Linux, statique) donne la coquille `caisson$` :
   `coffre`, `prendre`, `deposer`, `ls`, `cat`, `ecrire`, `processus`, `memoire`, `eteindre`… Le noyau Linux
   est celui de Debian 13 (`make linux-deps`, empreinte vérifiée, GPL-2.0).
+- **Le réseau du caisson** : un bus PCI émulé (ports `0xCF8`/`0xCFC`) porte une carte **virtio-net**
+  (`noyau/src/hyperviseur/carte.rs`, version « ancienne » : registres en ports d'E/S, files en mémoire de
+  l'invité, interruption 11). Le noyau la branche sur un **pont** (`noyau/src/reseau.rs`) : la vraie carte
+  passe en mode « tout recevoir », le caisson a sa propre adresse MAC (`02:56:…`) et prend sa propre adresse
+  par DHCP sur le réseau local, comme une machine de plus ; les trames vers lui ne vont qu'à lui, les
+  diffusions à tous. Les modules `virtio_net` de Linux (absents du noyau de Debian) viennent du disque
+  d'installation réseau de Debian, même version (`make linux-deps`, empreinte vérifiée) ; l'`init` les charge,
+  allume `eth0`, fait son DHCP et règle route et serveur de noms. Commandes `reseau`, `web URL` (HTTP) et
+  `telecharger URL [nom]` (droit dans le coffre). Le caisson n'a le réseau que si sa machine en a le droit (par
+  défaut oui).
 - Appel `CAISSON` (49, `appels` version 8), erreur `EVIRTUALISATION` ; module `voxel::caisson`.
 - `make qemu-test` : 377/377 (22 vérifications nouvelles) dans un processeur AMD émulé (TCG, `+svm,+npt`) :
   l'invité d'essai, Linux seul (son essai : processeur vu, fichiers, deux fils, extinction), puis le caisson du
   monde : Linux démarre sur son écran, prend un carnet du coffre, le relit, y dépose un fichier, répond à
   `uname`, s'éteint ; sans virtualisation, le caisson le dit.
+- Réseau : 386/386 (9 vérifications nouvelles) : Linux voit la carte sur le bus PCI émulé, charge ses
+  modules, prend son adresse par DHCP (le réseau `user` de QEMU) ; dans le monde, il lit une page du serveur
+  d'essai du Mac et en télécharge 100 000 octets, rangés dans le coffre.
 
-Pas encore : périphériques virtio (disque, réseau, écran) et donc le web dans le caisson, plusieurs
-processeurs virtuels, Windows (il faudrait un firmware et un PC émulé plus complet), et VT-x sur vraie
-machine.
+Pas encore : HTTPS dans le caisson (pas de TLS dans son `init` : il faudrait des logiciels de Linux, donc un
+disque), disque et écran virtio, plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
+émulé plus complet), et VT-x sur vraie machine.
 
 #### Phase P — Compatibilité et autonomie ⬜
 - Couche de compatibilité Linux (appels système Linux) pour lancer des programmes Linux sans machine virtuelle.

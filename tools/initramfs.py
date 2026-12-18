@@ -1,8 +1,14 @@
 #!/usr/bin/python3
-"""initramfs.py SORTIE INIT : le disque mémoire du caisson (archive cpio « newc » compressée en gzip, que Linux
-déballe au démarrage) : les dossiers /dev, /proc, /sys, /tmp, la console /dev/console, et INIT en /init."""
+"""Le disque mémoire du caisson (archive cpio « newc » compressée en gzip, que Linux déballe au démarrage).
+
+initramfs.py creer SORTIE INIT [MODULES] : les dossiers /dev, /proc, /sys, /tmp, la console /dev/console, INIT
+    en /init, et les modules du dossier MODULES (s'il existe) dans /modules.
+initramfs.py modules INITRD DOSSIER NOM… : copie les modules NOM.ko de l'archive INITRD (cpio en gzip, comme le
+    disque d'installation de Debian ; modules éventuellement compressés en xz) dans DOSSIER, décompressés."""
 
 import gzip
+import lzma
+import os
 import sys
 
 
@@ -18,8 +24,7 @@ def entree(nom, mode, donnees=b"", majeur=0, mineur=0, ino=[100]):
     return t
 
 
-def main():
-    sortie, init = sys.argv[1], sys.argv[2]
+def creer(sortie, init, modules=None):
     with open(init, "rb") as f:
         programme = f.read()
     a = b""
@@ -27,10 +32,62 @@ def main():
         a += entree(d, 0o040755)
     a += entree("dev/console", 0o020600, majeur=5, mineur=1)
     a += entree("init", 0o100755, programme)
+    if modules and os.path.isdir(modules):
+        a += entree("modules", 0o040755)
+        for nom in sorted(os.listdir(modules)):
+            if nom.endswith(".ko"):
+                with open(os.path.join(modules, nom), "rb") as f:
+                    a += entree("modules/" + nom, 0o100644, f.read())
     a += entree("TRAILER!!!", 0)
     a += b"\0" * (-len(a) % 512)
     with open(sortie, "wb") as f:
         f.write(gzip.compress(a, mtime=0))
 
 
-main()
+def lire_cpio(d):
+    """Les fichiers d'une archive cpio newc : (chemin, données)."""
+    i = 0
+    while i + 110 <= len(d):
+        if d[i:i + 6] not in (b"070701", b"070702"):
+            raise SystemExit("archive cpio illisible a %d" % i)
+        champs = [int(d[i + 6 + 8 * k:i + 14 + 8 * k], 16) for k in range(13)]
+        mode, taille, lnom = champs[1], champs[6], champs[11]
+        nom = d[i + 110:i + 110 + lnom - 1].decode("utf-8", "replace")
+        i += 110 + lnom
+        i += -i % 4
+        donnees = d[i:i + taille]
+        i += taille
+        i += -i % 4
+        if nom == "TRAILER!!!":
+            return
+        if mode & 0o170000 == 0o100000:
+            yield nom, donnees
+
+
+def modules(initrd, dossier, noms):
+    with open(initrd, "rb") as f:
+        d = gzip.decompress(f.read())
+    os.makedirs(dossier, exist_ok=True)
+    trouves = {}
+    for chemin, donnees in lire_cpio(d):
+        base = os.path.basename(chemin)
+        for n in noms:
+            if base in (n + ".ko", n + ".ko.xz"):
+                if base.endswith(".xz"):
+                    donnees = lzma.decompress(donnees)
+                trouves[n] = (chemin, donnees)
+    for n in noms:
+        if n not in trouves:
+            raise SystemExit("module absent de %s : %s" % (initrd, n))
+        chemin, donnees = trouves[n]
+        with open(os.path.join(dossier, n + ".ko"), "wb") as f:
+            f.write(donnees)
+        print("module %s : %d octets (%s)" % (n, len(donnees), chemin))
+
+
+if sys.argv[1] == "creer":
+    creer(*sys.argv[2:5])
+elif sys.argv[1] == "modules":
+    modules(sys.argv[2], sys.argv[3], sys.argv[4:])
+else:
+    raise SystemExit(__doc__)

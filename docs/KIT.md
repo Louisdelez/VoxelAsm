@@ -81,6 +81,10 @@ demande arrive au programme (`demande`), qui y répond (`repondre`) ; le caisson
 documents du coffre voisin (commandes `coffre`, `prendre`, `deposer` de son Linux, dans `caisson/init`). Lâcher
 l'objet arrête la machine virtuelle.
 
+Si le programme a `DROIT_RESEAU`, Linux a une carte réseau (virtio-net) branchée par le noyau sur le réseau de
+la machine : il y prend sa propre adresse par DHCP, comme un ordinateur de plus. Son `init` le fait au démarrage
+et donne `reseau`, `web URL` et `telecharger URL [nom]` (HTTP).
+
 ### Les documents du coffre
 
 Les documents d'une machine sont ceux du **coffre posé contre elle** : sur un côté, dessous ou dessus. Ranger
@@ -216,7 +220,9 @@ nommé par `\VOXELASM\ETAT.TXT`, `actif A` au départ).
 - Caisson (appel `CAISSON`, 49) : l'hyperviseur du noyau (`noyau/src/hyperviseur/` : `svm.rs` pour AMD-V et
   ses tables imbriquées, `vmx.rs` pour Intel VT-x et ses tables étendues) émule un petit PC (contrôleurs
   d'interruptions, minuterie, port série, horloge CMOS, boîte d'échange) et démarre Linux directement en mode
-  64 bits ; son processeur virtuel est une tâche fixée à un cœur.
+  64 bits ; son processeur virtuel est une tâche fixée à un cœur. Sa carte réseau virtio-net (bus PCI émulé)
+  passe par un pont du noyau : la vraie carte reçoit tout, les trames du caisson (sa propre adresse MAC) ne
+  vont qu'à lui.
 - Réseau : la pile TCP/IP vit dans le noyau (caisse `reseau`, sans entrées-sorties, testée sur le Mac) ; une
   tâche y passe les trames de la carte (virtio-net, Intel e1000 et e1000e, Realtek RTL8111/8168). Les appels
   38 à 46 donnent aux programmes des prises (objets comme les fichiers) ; le moteur du monde a le service

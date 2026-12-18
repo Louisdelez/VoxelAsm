@@ -2,8 +2,9 @@
 //! la minuterie 8254 (canal 0 : interruption 0 ; canal 2 et port 0x61 : l'étalonnage du TSC par Linux), le
 //! port série 16550 (COM1, interruption 4 : la console du caisson), l'horloge CMOS (date de l'hôte) et le
 //! contrôleur du clavier (absent, sauf sa commande de redémarrage), et la boîte d'échange du caisson (ports
-//! `0x5F0`–`0x5F7`, `appels::caisson::BOITE`) par laquelle Linux demande des fichiers. Les bus PCI et les autres
-//! ports répondent « rien ».
+//! `0x5F0`–`0x5F7`, `appels::caisson::BOITE`) par laquelle Linux demande des fichiers. Un bus PCI (accès par
+//! les ports `0xCF8`/`0xCFC`) porte un pont vers l'hôte et, si le caisson a le réseau, la carte virtio-net
+//! ([`super::carte`], interruption 11). Les autres ports répondent « rien ».
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -12,6 +13,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::Bus;
+use super::carte::{self, CarteReseau};
 use crate::horloge;
 use crate::taches::{self, Signal};
 use crate::verrou::Verrou;
@@ -355,10 +357,24 @@ pub struct Pc {
     /// Ce que l'invité écrit va aussi au journal du noyau, ligne à ligne (essais).
     journal: bool,
     ligne: String,
+    /// L'adresse de configuration PCI choisie (port 0xCF8).
+    pci: u32,
+    /// La carte réseau (bus 0, appareil 3) : elle-même, son registre de commande, sa zone de ports (BAR 0),
+    /// sa ligne d'interruption.
+    carte: Option<CarteReseau>,
+    carte_commande: u16,
+    carte_bar: u32,
+    carte_irq: u8,
 }
 
+/// L'interruption de la carte réseau (contrôleur esclave).
+const IRQ_CARTE: u8 = 11;
+/// Appareils du bus PCI : le pont vers l'hôte (0) et la carte réseau (3).
+const PCI_PONT: u32 = 0;
+const PCI_CARTE: u32 = 3;
+
 impl Pc {
-    pub fn nouveau(console: Arc<Console>, journal: bool) -> Pc {
+    pub fn nouveau(console: Arc<Console>, journal: bool, carte: Option<CarteReseau>) -> Pc {
         Pc {
             console,
             maitre: Pic { imr: 0xFF, ..Pic::default() },
@@ -372,6 +388,73 @@ impl Pc {
             redemarrage: false,
             journal,
             ligne: String::new(),
+            pci: 0,
+            carte,
+            carte_commande: 0,
+            carte_bar: 0xC001,
+            carte_irq: IRQ_CARTE,
+        }
+    }
+
+    /// Un mot de 32 bits de la configuration PCI (`registre` multiple de 4) ; tout à 1 : pas d'appareil.
+    fn pci_lire(&self, adresse: u32) -> u32 {
+        let (bus, appareil, fonction, r) = ((adresse >> 16) & 0xFF, (adresse >> 11) & 0x1F, (adresse >> 8) & 7, adresse & 0xFC);
+        if bus != 0 || fonction != 0 {
+            return u32::MAX;
+        }
+        match appareil {
+            // Pont vers l'hôte (identifiant du pont « générique » de QEMU, sans particularités pour Linux).
+            PCI_PONT => match r {
+                0x00 => 0x0008_1B36,
+                0x08 => 0x0600_0000,
+                _ => 0,
+            },
+            // virtio-net « à l'ancienne » : 1AF4:1000, révision 0, sous-système 1 (réseau).
+            PCI_CARTE if self.carte.is_some() => match r {
+                0x00 => 0x1000_1AF4,
+                0x04 => u32::from(self.carte_commande),
+                0x08 => 0x0200_0000,
+                0x10 => self.carte_bar,
+                0x2C => 0x0001_1AF4,
+                0x3C => 0x0100 | u32::from(self.carte_irq),
+                _ => 0,
+            },
+            _ => u32::MAX,
+        }
+    }
+
+    fn pci_ecrire(&mut self, adresse: u32, octet: u32, taille: u8, valeur: u32) {
+        if (adresse >> 8) & 0xFFFF != PCI_CARTE << 3 || self.carte.is_none() {
+            return;
+        }
+        // Les octets écrits remplacent ceux du mot.
+        let r = adresse & 0xFC;
+        let masque = (if taille >= 4 { u32::MAX } else { (1u32 << (8 * taille)) - 1 }) << (8 * octet);
+        let v = (self.pci_lire(adresse) & !masque) | ((valeur << (8 * octet)) & masque);
+        match r {
+            0x04 => self.carte_commande = (v & 0x7) as u16,
+            // Zone de ports de 32 octets (l'invité y écrit tout à 1 pour en lire la taille).
+            0x10 => self.carte_bar = (v & !(u32::from(carte::PORTS) - 1)) | 1,
+            0x3C => self.carte_irq = v as u8,
+            _ => {}
+        }
+    }
+
+    /// Le registre de la carte réseau derrière un port, si c'en est un.
+    fn carte_registre(&self, port: u16) -> Option<u16> {
+        let base = (self.carte_bar & 0xFFFC) as u16;
+        (self.carte.is_some() && self.carte_commande & 1 != 0 && (base..base + carte::PORTS).contains(&port)).then(|| port - base)
+    }
+
+    /// La carte veut une interruption (front montant).
+    fn carte_interruption(&mut self) {
+        if let Some(c) = self.carte.as_mut() {
+            if core::mem::take(&mut c.lever) {
+                let irq = self.carte_irq;
+                if irq < 16 {
+                    self.lever(irq);
+                }
+            }
         }
     }
 
@@ -542,7 +625,22 @@ impl Bus for Pc {
                 if e.prete { (e.reponse.len() - e.lu) as u32 } else { 0 }
             }
             p if p == BOITE + 4 => self.console.echange.prendre().lire(usize::from(taille)),
-            _ => 0xFFFF_FFFF,
+            0xCF8 if taille == 4 => self.pci,
+            0xCFC..=0xCFF => {
+                if self.pci & (1 << 31) == 0 {
+                    u32::MAX
+                } else {
+                    self.pci_lire(self.pci) >> (8 * u32::from(port - 0xCFC))
+                }
+            }
+            p => match self.carte_registre(p) {
+                Some(r) => {
+                    let v = self.carte.as_mut().map_or(0, |c| c.lire(r, taille));
+                    self.carte_interruption();
+                    v
+                }
+                None => 0xFFFF_FFFF,
+            },
         };
         match taille {
             1 => v & 0xFF,
@@ -612,6 +710,10 @@ impl Bus for Pc {
             0x70 => self.cmos = v,
             0x64 if v == 0xFE => self.redemarrage = true,
             0xCF9 if v & 4 != 0 => self.redemarrage = true,
+            0xCF8 if taille == 4 => self.pci = valeur,
+            0xCFC..=0xCFF if self.pci & (1 << 31) != 0 => {
+                self.pci_ecrire(self.pci, u32::from(port - 0xCFC), taille, valeur);
+            }
             p if p == BOITE || p == BOITE + 4 => {
                 let mut e = self.console.echange.prendre();
                 let n = if p == BOITE { 1 } else { usize::from(taille) };
@@ -631,7 +733,14 @@ impl Bus for Pc {
                     e.effacer();
                 }
             }
-            _ => {}
+            p => {
+                if let Some(r) = self.carte_registre(p) {
+                    if let Some(c) = self.carte.as_mut() {
+                        c.ecrire(r, valeur);
+                    }
+                    self.carte_interruption();
+                }
+            }
         }
     }
 
@@ -663,6 +772,10 @@ impl Bus for Pc {
             }
         }
         self.uart_ligne();
+        if let Some(c) = self.carte.as_mut() {
+            c.recevoir();
+        }
+        self.carte_interruption();
     }
 
     fn en_attente(&self) -> bool {
@@ -694,7 +807,11 @@ impl Bus for Pc {
             }
         }
         // L'invité attend : on dort, par tranches d'1 ms, jusqu'à son échéance ou une touche.
-        while horloge::ns() < fin && self.console.entree.prendre().is_empty() && !self.arret() {
+        while horloge::ns() < fin
+            && self.console.entree.prendre().is_empty()
+            && !self.arret()
+            && !self.carte.as_ref().is_some_and(|c| c.en_attente())
+        {
             taches::dormir_ms(1);
         }
     }

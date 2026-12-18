@@ -1,9 +1,15 @@
 //! Le réseau : les cartes Ethernet (virtio-net, Intel e1000 et e1000e, Realtek RTL8111/8168) et la pile
 //! (`reseau`, sans entrées-sorties). Une tâche lit les trames reçues, fait avancer les minuteries et envoie ce
 //! que la pile a préparé ; les programmes et le monde s'en servent sous un verrou, puis attendent sur un signal.
+//!
+//! Le **pont** : une machine virtuelle (le caisson) se branche sur le même réseau que la carte, avec sa propre
+//! adresse MAC ([`brancher`]) ; elle reçoit les trames qui lui sont adressées et les diffusions, et envoie les
+//! siennes telles quelles. La carte passe alors en mode « tout recevoir » ; la pile ne garde que les siennes.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering, fence};
 
@@ -25,6 +31,107 @@ pub trait Carte: Send {
     fn envoyer(&mut self, trame: &[u8]) -> bool;
     /// Donne les trames reçues à `f`.
     fn recevoir(&mut self, f: &mut dyn FnMut(&[u8]));
+    /// Recevoir aussi les trames adressées à d'autres (le pont).
+    fn tout_recevoir(&mut self, _oui: bool) {}
+}
+
+/// Un port du pont : une machine virtuelle branchée sur le réseau de la carte.
+pub struct Port {
+    pub mac: Mac,
+    recues: Verrou<VecDeque<Vec<u8>>>,
+    /// Trames reçues, perdues (file pleine), envoyées.
+    pub compteurs: [AtomicU64; 3],
+}
+
+/// Trames gardées pour un port qui ne les lit pas assez vite.
+const PORT_FILE: usize = 256;
+
+impl Port {
+    /// La plus ancienne trame reçue.
+    pub fn prendre(&self) -> Option<Vec<u8>> {
+        self.recues.prendre().pop_front()
+    }
+
+    pub fn en_attente(&self) -> bool {
+        !self.recues.prendre().is_empty()
+    }
+
+    fn deposer(&self, t: &[u8]) {
+        let mut f = self.recues.prendre();
+        if f.len() >= PORT_FILE {
+            f.pop_front();
+            self.compteurs[1].fetch_add(1, Ordering::Relaxed);
+        }
+        f.push_back(t.to_vec());
+        self.compteurs[0].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Envoie une trame de la machine virtuelle sur le réseau ; faux si la carte est pleine (ou absente).
+    pub fn emettre(&self, t: &[u8]) -> bool {
+        if t.len() < 14 || t.len() > 1514 {
+            return false;
+        }
+        let mut g = INTERFACE.prendre();
+        let Some(i) = g.as_mut() else { return false };
+        let bon = i.carte.envoyer(t);
+        if bon {
+            self.compteurs[2].fetch_add(1, Ordering::Relaxed);
+            TRAMES[1].fetch_add(1, Ordering::Relaxed);
+        }
+        bon
+    }
+}
+
+static PORTS: Verrou<Vec<Arc<Port>>> = Verrou::new(Vec::new());
+/// Les adresses déjà données aux ports (une par caisson lancé depuis le démarrage).
+static PORTS_DONNES: AtomicU64 = AtomicU64::new(0);
+
+/// Branche une machine virtuelle sur le réseau ; `None` sans carte. Son adresse MAC est tirée de celle de la
+/// carte (bit « administrée localement », un numéro par port).
+pub fn brancher() -> Option<Arc<Port>> {
+    let mac = {
+        let mut g = INTERFACE.prendre();
+        let i = g.as_mut()?;
+        i.carte.tout_recevoir(true);
+        i.carte.mac()
+    };
+    let n = PORTS_DONNES.fetch_add(1, Ordering::Relaxed) as u8;
+    let mac = [0x02, 0x56 ^ n, mac[2], mac[3], mac[4], mac[5]];
+    let p = Arc::new(Port { mac, recues: Verrou::new(VecDeque::new()), compteurs: [const { AtomicU64::new(0) }; 3] });
+    PORTS.prendre().push(p.clone());
+    Some(p)
+}
+
+/// Débranche un port ; la carte ne reçoit plus tout quand il n'en reste aucun.
+pub fn debrancher(p: &Arc<Port>) {
+    let vide = {
+        let mut ports = PORTS.prendre();
+        ports.retain(|q| !Arc::ptr_eq(q, p));
+        ports.is_empty()
+    };
+    if vide {
+        if let Some(i) = INTERFACE.prendre().as_mut() {
+            i.carte.tout_recevoir(false);
+        }
+    }
+}
+
+/// Une trame reçue par la carte : aux ports concernés (diffusions : à tous), et à la pile sauf si elle est
+/// pour un port.
+fn aiguiller(t: &[u8], pile: &mut Pile, maintenant: u64) {
+    if t.len() >= 14 {
+        let dst = &t[..6];
+        let ports = PORTS.prendre();
+        if dst[0] & 1 != 0 {
+            for p in ports.iter() {
+                p.deposer(t);
+            }
+        } else if let Some(p) = ports.iter().find(|p| p.mac == dst) {
+            p.deposer(t);
+            return;
+        }
+    }
+    pile.recevoir(t, maintenant);
 }
 
 struct Interface {
@@ -171,7 +278,7 @@ fn tache(_: usize) {
             let t = horloge::ms();
             let Interface { carte, pile } = i;
             carte.recevoir(&mut |trame| {
-                pile.recevoir(trame, t);
+                aiguiller(trame, pile, t);
                 recues += 1;
             });
             pile.minuter(t);
@@ -531,6 +638,12 @@ impl Carte for E1000 {
     fn lien(&self) -> bool {
         self.l(e1000::STATUT) & 2 != 0
     }
+    fn tout_recevoir(&mut self, oui: bool) {
+        // UPE et MPE : toutes les trames, pas seulement les nôtres.
+        let r = self.l(e1000::RCTL);
+        self.e(e1000::RCTL, if oui { r | (1 << 3) | (1 << 4) } else { r & !((1 << 3) | (1 << 4)) });
+    }
+
     fn envoyer(&mut self, t: &[u8]) -> bool {
         let d = (self.tx_d.1 + 16 * self.tx_k as u64) as *mut u8;
         unsafe {
@@ -602,6 +715,9 @@ impl Rtl8168 {
     fn e32(&self, r: u64, v: u32) {
         unsafe { ((self.r + r) as *mut u32).write_volatile(v) }
     }
+    fn l32(&self, r: u64) -> u32 {
+        unsafe { ((self.r + r) as *const u32).read_volatile() }
+    }
 
     fn ouvrir(f: &Fonction) -> Result<Rtl8168, &'static str> {
         f.activer();
@@ -658,6 +774,12 @@ impl Carte for Rtl8168 {
     fn lien(&self) -> bool {
         self.l8(0x6C) & 2 != 0
     }
+    fn tout_recevoir(&mut self, oui: bool) {
+        // AcceptAllPhys.
+        let r = self.l32(0x44);
+        self.e32(0x44, if oui { r | 1 } else { r & !1 });
+    }
+
     fn envoyer(&mut self, t: &[u8]) -> bool {
         let d = (self.tx_d.1 + 16 * self.tx_k as u64) as *mut u32;
         let fin = if self.tx_k == ANNEAU - 1 { EOR } else { 0 };

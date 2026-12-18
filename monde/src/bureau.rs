@@ -1077,7 +1077,8 @@ fn essai_machines(e: &mut Etat, s_: &Essai) {
 
 /// Essai du caisson (option `test-caisson-monde`) : un caisson posé sur un coffre où attend un carnet. Son
 /// programme, lancé avec l'argument `essai`, tape lui-même ses commandes dans Linux (prendre le carnet, en
-/// déposer un autre) puis l'éteint.
+/// déposer un autre ; avec l'option `caisson-web=URL`, lire une page et télécharger un fichier de ce serveur)
+/// puis l'éteint.
 pub fn essai_caisson(e: &mut Etat) {
     e.changer_mode(monde::survie::Mode::Creation);
     e.joueur.lacet = 0.0;
@@ -1107,7 +1108,8 @@ pub fn essai_caisson(e: &mut Etat) {
     changer(e, p.0, p.1, p.2, monde::blocs::CAISSON);
     e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
     e.b.machines_changees.insert(p);
-    lancer_avec(e, p, "CAISSON.ELF", "essai");
+    let web = s().options().split_ascii_whitespace().find_map(|o| o.strip_prefix("caisson-web=")).map(String::from).unwrap_or_default();
+    lancer_avec(e, p, "CAISSON.ELF", format!("essai {web}").trim());
     e.b.essai_caisson = Some(p);
     journal!("Monde : essai du caisson, carnet {} dans le coffre\n", id);
 }

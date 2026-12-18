@@ -9,6 +9,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use super::carte::CarteReseau;
 use super::pc::{Console, Pc};
 use super::{Depart, Fin, Invite, Memoire};
 use crate::horloge;
@@ -100,13 +101,16 @@ fn vec_zero(n: usize) -> Vec<u8> {
     alloc::vec![0u8; n]
 }
 
-/// La ligne de commande de Linux dans le caisson : console sur le port série, ni ACPI, ni APIC, ni PCI.
-pub const LIGNE_BASE: &str = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 acpi=off noapic nolapic pci=off \
+/// La ligne de commande de Linux dans le caisson : console sur le port série, ni ACPI ni APIC ; le bus PCI par
+/// les ports 0xCF8/0xCFC.
+pub const LIGNE_BASE: &str = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 acpi=off noapic nolapic pci=conf1 \
     tsc=reliable nokaslr i8042.noaux i8042.nokbd panic=-1 rdinit=/init";
 
 /// Un Linux qui tourne dans un caisson ; il s'arrête quand on le lâche.
 pub struct Caisson {
     pub console: Arc<Console>,
+    /// Une carte réseau est branchée sur le pont.
+    pub reseau: bool,
 }
 
 impl Drop for Caisson {
@@ -116,8 +120,9 @@ impl Drop for Caisson {
 }
 
 /// Démarre Linux dans une tâche à lui (`memoire` octets) ; rend sa console. Avec `journal`, tout ce qu'il écrit
-/// va aussi au journal du noyau, et sa fin.
-pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, journal: bool) -> Result<Caisson, String> {
+/// va aussi au journal du noyau, et sa fin. Avec `reseau`, une carte réseau branchée sur le pont (s'il y a une
+/// carte sur la machine).
+pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, journal: bool, reseau: bool) -> Result<Caisson, String> {
     let mut invite = Invite::nouveau(memoire).map_err(String::from)?;
     // L'invité lit le même TSC que l'hôte : sa fréquence, déjà mesurée par le noyau, lui évite de l'étalonner
     // (avec la minuterie émulée, chaque lecture sort vers l'hôte et l'étalonnage échoue).
@@ -126,10 +131,20 @@ pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, jo
     drop((image, initrd));
     invite.demarrer_long(&depart);
     let console = Console::nouvelle();
-    let pc = Pc::nouveau(console.clone(), journal);
+    let carte = if reseau { crate::reseau::brancher() } else { None };
+    if let Some(p) = &carte {
+        let m = p.mac;
+        journal!(
+            "Caisson : carte reseau {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} branchee sur le pont\n",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        );
+    }
+    let reseau = carte.is_some();
+    let carte = carte.map(|p| CarteReseau::nouvelle(p, invite.memoire.vue()));
+    let pc = Pc::nouveau(console.clone(), journal, carte);
     let tache = Box::into_raw(Box::new((invite, pc, console.clone())));
     crate::taches::lancer_flottant("caisson", tourner, tache as usize);
-    Ok(Caisson { console })
+    Ok(Caisson { console, reseau })
 }
 
 /// Lit un fichier du système (`/SYSTEME/…`).
@@ -146,7 +161,7 @@ pub fn essai() {
     };
     journal!("Caisson : Linux {} Kio, disque memoire {} Kio\n", image.len() / 1024, initrd.len() / 1024);
     let ligne = format!("{LIGNE_BASE} voxel.essai");
-    match demarrer(image, initrd, ligne, 256 * MIO, true) {
+    match demarrer(image, initrd, ligne, 256 * MIO, true, true) {
         // Lâché, le caisson s'arrêterait : on attend la fin de Linux.
         Ok(c) => {
             while !c.console.fini.load(core::sync::atomic::Ordering::Acquire) {
@@ -168,7 +183,9 @@ fn tourner(arg: usize) {
         (Fin::Panne(p), _) => format!("panne : {p}"),
     };
     journal!("Caisson : Linux s'est arrete apres {} s, {} sorties ({})\n", s, invite.sorties(), raison);
-    drop(invite); // sa mémoire est rendue avant qu'on le dise fini
+    // Ses périphériques (qui voient sa mémoire), puis sa mémoire, sont rendus avant qu'on le dise fini.
+    drop(pc);
+    drop(invite);
     console.fini.store(true, core::sync::atomic::Ordering::Release);
     console.signal.signaler();
 }

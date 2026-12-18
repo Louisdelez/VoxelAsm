@@ -74,11 +74,19 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
             return Err(-EINTROUVABLE);
         };
         let ligne = alloc::format!("{} {}", linux::LIGNE_BASE, plus);
-        let c = linux::demarrer(image, initrd, ligne, mio << 20, false).map_err(|x| {
+        // Le réseau (une carte branchée sur le pont) si le programme y a droit.
+        let reseau = p.droits & DROIT_RESEAU != 0;
+        let c = linux::demarrer(image, initrd, ligne, mio << 20, false, reseau).map_err(|x| {
             journal!("Caisson : processus {} : Linux ne demarre pas ({})\n", p.pid, x);
             -EMEMOIRE
         })?;
-        journal!("Caisson : processus {} ({}) : Linux demarre ({} Mio)\n", p.pid, p.nom, mio);
+        journal!(
+            "Caisson : processus {} ({}) : Linux demarre ({} Mio, {})\n",
+            p.pid,
+            p.nom,
+            mio,
+            if c.reseau { "reseau branche" } else { "sans reseau" }
+        );
         return p.ajouter(Objet::Caisson(Arc::new(c)));
     }
     let Objet::Caisson(c) = p.objet(a[1])? else { return Err(-EOBJET) };

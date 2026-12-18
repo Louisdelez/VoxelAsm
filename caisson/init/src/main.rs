@@ -4,7 +4,10 @@
 //!   fichiers, deux fils de calcul), puis il éteint la machine virtuelle ;
 //! - sinon, la **coquille** : quelques commandes sur la console (le port série, vu dans le monde), dont
 //!   `coffre`, `prendre` et `deposer`, qui échangent des fichiers avec le coffre voisin du caisson par la boîte
-//!   d'échange (ports d'E/S 0x5F0 à 0x5F7, voir `appels::caisson` dans VoxelAsm).
+//!   d'échange (ports d'E/S 0x5F0 à 0x5F7, voir `appels::caisson` dans VoxelAsm), et `reseau`, `web`,
+//!   `telecharger` quand le caisson a le réseau (module `reseau`).
+
+mod reseau;
 
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -160,6 +163,19 @@ fn prendre(reste: &str) {
     }
 }
 
+/// Range `contenu` dans le coffre sous le nom `nom` ; rend le numéro du document.
+fn ranger(nom: &str, contenu: &[u8]) -> Result<u32, String> {
+    let mut q = vec![b'W'];
+    q.extend_from_slice(&(nom.len().min(255) as u16).to_le_bytes());
+    q.extend_from_slice(&nom.as_bytes()[..nom.len().min(255)]);
+    q.extend_from_slice(contenu);
+    match boite::demander(&q) {
+        Ok(r) if r.len() >= 4 => Ok(u32::from_le_bytes(r[..4].try_into().unwrap())),
+        Ok(_) => Err(String::from("reponse invalide")),
+        Err(e) => Err(e),
+    }
+}
+
 fn deposer(reste: &str) {
     let (chemin, nom) = reste.split_once(' ').unwrap_or((reste, ""));
     let contenu = match fs::read(chemin) {
@@ -170,16 +186,26 @@ fn deposer(reste: &str) {
         }
     };
     let nom = if nom.trim().is_empty() { chemin.rsplit('/').next().unwrap_or(chemin) } else { nom.trim() };
-    let mut q = vec![b'W'];
-    q.extend_from_slice(&(nom.len().min(255) as u16).to_le_bytes());
-    q.extend_from_slice(&nom.as_bytes()[..nom.len().min(255)]);
-    q.extend_from_slice(&contenu);
-    match boite::demander(&q) {
-        Ok(r) if r.len() >= 4 => {
-            println!("{chemin} depose dans le coffre : {nom} (document {})", u32::from_le_bytes(r[..4].try_into().unwrap()))
-        }
-        Ok(_) => println!("deposer : reponse invalide"),
+    match ranger(nom, &contenu) {
+        Ok(n) => println!("{chemin} depose dans le coffre : {nom} (document {n})"),
         Err(e) => println!("deposer : {e}"),
+    }
+}
+
+/// `telecharger URL [nom]` : le fichier va droit dans le coffre.
+fn telecharger(reste: &str) {
+    let (url, nom) = reste.split_once(' ').unwrap_or((reste, ""));
+    let nom = match nom.trim() {
+        "" => url.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty() && !n.contains(':')).unwrap_or("page.html"),
+        n => n,
+    };
+    match reseau::obtenir(url) {
+        Ok((statut, _, corps)) if statut.split_whitespace().nth(1) == Some("200") => match ranger(nom, &corps) {
+            Ok(n) => println!("{url} -> coffre : {nom} ({} octets, document {n})", corps.len()),
+            Err(e) => println!("telecharger : {e}"),
+        },
+        Ok((statut, _, _)) => println!("telecharger : {statut}"),
+        Err(e) => println!("telecharger : {e}"),
     }
 }
 
@@ -264,7 +290,8 @@ fn essai() {
 }
 
 const AIDE: &str = "commandes : aide, ls [dossier], cat fichier, ecrire fichier texte, echo texte, uname, memoire, \
-processus, date, eteindre, redemarrer ; le coffre voisin : coffre, prendre N [fichier], deposer fichier [nom]";
+processus, date, eteindre, redemarrer ; le coffre voisin : coffre, prendre N [fichier], deposer fichier [nom] ; \
+le reseau : reseau, web URL, telecharger URL [nom] (dans le coffre)";
 
 fn coquille() {
     println!("Tapez « aide » pour la liste des commandes.");
@@ -311,6 +338,9 @@ fn coquille() {
             "coffre" => coffre(),
             "prendre" => prendre(reste),
             "deposer" => deposer(reste),
+            "telecharger" => telecharger(reste),
+            "web" => reseau::web(reste),
+            "reseau" => reseau::etat(),
             "uname" => println!("Linux {} {}", lire("/proc/sys/kernel/osrelease").trim(), lire("/proc/sys/kernel/version").trim()),
             "memoire" => {
                 let m = lire("/proc/meminfo");
@@ -342,6 +372,10 @@ fn main() {
     monter("sysfs", "/sys", "sysfs");
     monter("tmpfs", "/tmp", "tmpfs");
     presenter();
+    match reseau::demarrer() {
+        Ok(a) => println!("caisson : reseau : adresse {}, passerelle {}, noms {}", a.ip, a.passerelle, a.dns),
+        Err(e) => println!("caisson : reseau : {e}"),
+    }
     if lire("/proc/cmdline").split_whitespace().any(|m| m == "voxel.essai") {
         essai();
         arreter(false);
