@@ -15,6 +15,7 @@ pub mod circuits;
 pub mod comptes;
 pub mod ciel;
 pub mod creatures;
+pub mod disque;
 pub mod documents;
 pub mod dessin;
 pub mod generation;

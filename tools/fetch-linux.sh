@@ -29,7 +29,26 @@ ln -sf "linux-debian-$DATE" "$D/linux"
 echo "linux : $(wc -c < "$D/linux" | tr -d ' ') octets (Debian 13, $DATE)"
 # Le disque d'installation réseau : on n'en garde que les modules de la carte réseau virtio (même noyau).
 prendre initrd.gz "$SHA256_INITRD"
-/usr/bin/python3 -I "$ROOT/tools/initramfs.py" modules "$D/initrd.gz-debian-$DATE" "$D/modules" failover net_failover virtio_net
+/usr/bin/python3 -I "$ROOT/tools/initramfs.py" modules "$D/initrd.gz-debian-$DATE" "$D/modules" failover net_failover virtio_net \
+    crc16 mbcache crc32c_generic
+# Le disque du caisson : virtio_blk et ext4 (avec jbd2), dans deux paquets de l'installateur de Debian (même
+# noyau ; empreintes : celles de son index dists/trixie/main/debian-installer/binary-amd64/Packages).
+POOL=https://snapshot.debian.org/archive/debian/$DATE/pool/main/l/linux-signed-amd64
+# udeb NOM EMPREINTE : NOM-6.12.57+deb13-amd64-di_6.12.57-1_amd64.udeb dans tools/linux/
+udeb() {
+    F="$D/$1-6.12.57+deb13-amd64-di_6.12.57-1_amd64.udeb"
+    if [ ! -f "$F" ]; then
+        echo "téléchargement : $1 (installateur de Debian 13, $DATE)"
+        curl -fL --proto '=https' -o "$F.part" "$POOL/$1-6.12.57%2Bdeb13-amd64-di_6.12.57-1_amd64.udeb"
+        echo "$2  $F.part" | shasum -a 256 -c - >/dev/null || { rm -f "$F.part"; echo "empreinte fausse : $1"; exit 1; }
+        mv "$F.part" "$F"
+    fi
+    echo "$2  $F" | shasum -a 256 -c - >/dev/null
+}
+udeb scsi-modules d5c56625ff3933fc9e378fd5cbf8b01ad30a8af88b3b664a1618d312c77d3d3b
+udeb ext4-modules ab58d610648521c3fe426086df75748e1d280946643ddc9c8ee46a61ddd9e6a4
+/usr/bin/python3 -I "$ROOT/tools/initramfs.py" modules "$D/scsi-modules-6.12.57+deb13-amd64-di_6.12.57-1_amd64.udeb" "$D/modules" virtio_blk
+/usr/bin/python3 -I "$ROOT/tools/initramfs.py" modules "$D/ext4-modules-6.12.57+deb13-amd64-di_6.12.57-1_amd64.udeb" "$D/modules" jbd2 ext4
 
 # Alpine Linux (« minirootfs » : busybox, musl, apk), les logiciels du caisson : déballé dans son disque mémoire
 # (/alpine), Linux y entre par la commande alpine. Empreinte : celle de latest-releases.yaml d'Alpine, fixée

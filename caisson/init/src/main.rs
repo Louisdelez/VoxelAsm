@@ -7,6 +7,7 @@
 //!   d'échange (ports d'E/S 0x5F0 à 0x5F7, voir `appels::caisson` dans VoxelAsm), et `reseau`, `web`,
 //!   `telecharger` quand le caisson a le réseau (module `reseau`).
 
+mod disque;
 mod reseau;
 
 use std::fs;
@@ -38,7 +39,7 @@ fn monter(source: &str, cible: &str, genre: &str) {
 
 /// Éteint (ou redémarre) la machine virtuelle.
 fn arreter(redemarrer: bool) -> ! {
-    appel(162, [0; 5]); // sync
+    disque::fermer();
     let commande = if redemarrer { 0x0123_4567 } else { 0x4321_FEDC };
     appel(169, [0xFEE1_DEAD, 672_274_793, commande, 0, 0]);
     loop {
@@ -193,27 +194,38 @@ fn deposer(reste: &str) {
 }
 
 /// `alpine [commande]` : Alpine Linux (déballé dans `/alpine` du disque mémoire, voir `tools/fetch-linux.sh`),
-/// sa coquille (`exit` pour revenir) ou une commande. On y entre par `chroot`, avec `/proc`, `/sys`, `/dev`,
-/// `/tmp` et le serveur de noms de l'init ; la coquille prend la console (Ctrl-C l'atteint).
+/// sa coquille (`exit` pour revenir) ou une commande. Avec un disque, Alpine y est copié la première fois et
+/// tourne de là (ce qu'on y installe est gardé) ; sinon depuis la mémoire. On y entre par `chroot`, avec
+/// `/proc`, `/sys`, `/dev`, `/tmp` et le serveur de noms de l'init ; la coquille prend la console (Ctrl-C).
 fn alpine(reste: &str) {
     use std::os::unix::process::CommandExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static PRET: AtomicBool = AtomicBool::new(false);
     if fs::metadata("/alpine/bin/busybox").is_err() {
         println!("alpine : absent de ce disque memoire (make linux-deps)");
         return;
     }
-    if !PRET.swap(true, Ordering::Relaxed) {
-        monter("proc", "/alpine/proc", "proc");
-        monter("sysfs", "/alpine/sys", "sysfs");
-        monter("devtmpfs", "/alpine/dev", "devtmpfs");
-        monter("tmpfs", "/alpine/tmp", "tmpfs");
+    let racine = if disque::monte() {
+        if fs::metadata("/disque/alpine/bin/busybox").is_err() {
+            println!("alpine : installation sur le disque...");
+            match disque::installer_alpine() {
+                Ok(n) => println!("alpine : installe sur le disque ({n} entrees)"),
+                Err(e) => println!("alpine : installation impossible ({e}) : il tourne en memoire"),
+            }
+        }
+        if fs::metadata("/disque/alpine/bin/busybox").is_ok() { "/disque/alpine" } else { "/alpine" }
+    } else {
+        "/alpine"
+    };
+    if fs::metadata(format!("{racine}/proc/self")).is_err() {
+        monter("proc", &format!("{racine}/proc"), "proc");
+        monter("sysfs", &format!("{racine}/sys"), "sysfs");
+        monter("devtmpfs", &format!("{racine}/dev"), "devtmpfs");
+        monter("tmpfs", &format!("{racine}/tmp"), "tmpfs");
         let nom = b"caisson";
         appel(170, [nom.as_ptr() as u64, nom.len() as u64, 0, 0, 0]); // sethostname
-        let _ = fs::write("/alpine/etc/hostname", "caisson\n");
+        let _ = fs::write(format!("{racine}/etc/hostname"), "caisson\n");
     }
     if let Ok(r) = fs::read("/etc/resolv.conf") {
-        let _ = fs::write("/alpine/etc/resolv.conf", r);
+        let _ = fs::write(format!("{racine}/etc/resolv.conf"), r);
     }
     let mut c = std::process::Command::new("/bin/sh");
     if reste.trim().is_empty() {
@@ -226,7 +238,7 @@ fn alpine(reste: &str) {
         .env("HOME", "/root")
         .env("TERM", "vt100")
         .env("LANG", "C.UTF-8");
-    let racine = b"/alpine\0";
+    let racine = format!("{racine}\0").into_bytes();
     let barre = b"/\0";
     // SAFETY: entre fork et exec, seulement des appels système directs (rien n'est alloué).
     unsafe {
@@ -347,7 +359,8 @@ fn essai() {
 const AIDE: &str = "commandes : aide, ls [dossier], cat fichier, ecrire fichier texte, echo texte, uname, memoire, \
 processus, date, eteindre, redemarrer ; le coffre voisin : coffre, prendre N [fichier], deposer fichier [nom] ; \
 le reseau : reseau, web URL [fichier], telecharger URL [nom] (dans le coffre), confiance certificat (http et https) ; \
-les logiciels : alpine [commande] (Alpine Linux : apk, busybox… ; exit pour revenir)";
+les logiciels : alpine [commande] (Alpine Linux : apk, busybox… ; exit pour revenir) ; disque (gardé dans \
+le monde)";
 
 fn coquille() {
     println!("Tapez « aide » pour la liste des commandes.");
@@ -399,6 +412,7 @@ fn coquille() {
             "reseau" => reseau::etat(),
             "confiance" => reseau::confiance(reste),
             "alpine" => alpine(reste),
+            "disque" => disque::etat(),
             "uname" => println!("Linux {} {}", lire("/proc/sys/kernel/osrelease").trim(), lire("/proc/sys/kernel/version").trim()),
             "memoire" => {
                 let m = lire("/proc/meminfo");
@@ -433,6 +447,10 @@ fn main() {
     match reseau::demarrer() {
         Ok(a) => println!("caisson : reseau : adresse {}, passerelle {}, noms {}", a.ip, a.passerelle, a.dns),
         Err(e) => println!("caisson : reseau : {e}"),
+    }
+    match disque::demarrer() {
+        Ok(x) => println!("caisson : disque : {x}"),
+        Err(e) => println!("caisson : disque : {e}"),
     }
     if lire("/proc/cmdline").split_whitespace().any(|m| m == "voxel.essai") {
         essai();

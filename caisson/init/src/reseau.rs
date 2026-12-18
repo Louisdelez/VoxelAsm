@@ -27,17 +27,7 @@ pub struct Adresses {
 
 /// Charge les modules de la carte (s'ils sont dans `/modules`) ; vrai si `eth0` est là.
 pub fn charger_modules() -> bool {
-    for m in MODULES {
-        let chemin = format!("/modules/{m}.ko");
-        let Ok(f) = fs::File::open(&chemin) else { return false };
-        // finit_module(fd, "", 0) ; déjà là (-17) : bien.
-        let r = appel(313, [f.as_raw_fd() as u64, b"\0".as_ptr() as u64, 0, 0, 0]);
-        if r < 0 && r != -17 {
-            println!("caisson : module {m} non charge ({r})");
-            return false;
-        }
-    }
-    fs::metadata(format!("/sys/class/net/{CARTE}")).is_ok()
+    crate::disque::charger(&MODULES) && fs::metadata(format!("/sys/class/net/{CARTE}")).is_ok()
 }
 
 fn ifreq(nom: &str) -> [u8; 40] {

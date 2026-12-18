@@ -9,10 +9,12 @@
 //! la marque « VoxelCaisson ».
 
 pub mod carte;
+pub mod disque;
 pub mod essai;
 pub mod linux;
 pub mod pc;
 mod svm;
+mod virtio;
 mod vmx;
 
 use alloc::string::String;

@@ -55,6 +55,28 @@ fn demander_avec(requete: &[u8], place: usize) -> Resultat<Vec<u8>> {
     }
 }
 
+/// Lit le disque du caisson de la machine (au plus `appels::monde::LIRE_MAX` octets ; des zéros là où rien n'a
+/// été écrit).
+pub fn disque_lire(decalage: u64, longueur: u32) -> Resultat<Vec<u8>> {
+    let mut q = Vec::from([appels::monde::DISQUE_LIRE]);
+    q.extend_from_slice(&decalage.to_le_bytes());
+    q.extend_from_slice(&longueur.to_le_bytes());
+    let r = demander_avec(&q, longueur as usize)?;
+    if r.len() != longueur as usize {
+        return Err(Erreur(-EINVALIDE));
+    }
+    Ok(r)
+}
+
+/// Écrit sur le disque du caisson de la machine (tout ou rien).
+pub fn disque_ecrire(decalage: u64, donnees: &[u8]) -> Resultat<()> {
+    let mut q = Vec::with_capacity(9 + donnees.len());
+    q.push(appels::monde::DISQUE_ECRIRE);
+    q.extend_from_slice(&decalage.to_le_bytes());
+    q.extend_from_slice(donnees);
+    demander(&q).map(|_| ())
+}
+
 fn lire_u32(d: &[u8], i: usize) -> Resultat<u32> {
     Ok(u32::from_le_bytes(d.get(i..i + 4).ok_or(Erreur(-EINVALIDE))?.try_into().unwrap()))
 }

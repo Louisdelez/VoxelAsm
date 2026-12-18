@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use monde::disque;
 use monde::documents::{self, Doc, Genre, Position};
 use monde::sauvegarde::Transaction;
 
@@ -24,6 +25,12 @@ pub enum Travail {
     Lire { pid: u64, req: u64, doc: Doc, decalage: u64, longueur: u32 },
     /// Écrit un document pour un programme (son contenu, puis sa fiche) ; il ira dans `coffre`.
     Ecrire { pid: u64, req: u64, coffre: Position, doc: Doc, contenu: Vec<u8> },
+    /// Lit le disque du caisson `machine`, pour son programme (réponse directe).
+    DisqueLire { pid: u64, req: u64, machine: Position, decalage: u64, longueur: u32 },
+    /// Écrit sur le disque du caisson `machine` (tout ou rien), pour son programme (réponse directe).
+    DisqueEcrire { pid: u64, req: u64, machine: Position, decalage: u64, donnees: Vec<u8> },
+    /// Efface le disque du caisson `machine` (cassé).
+    DisqueEffacer { machine: Position },
 }
 
 pub enum Fini {
@@ -114,6 +121,31 @@ fn faire(t: Travail) -> Fini {
             }
             Fini::Rien
         }
+        Travail::DisqueLire { pid, req, machine, decalage, longueur } => {
+            match disque_lire(machine, decalage, longueur) {
+                Ok(o) => crate::machines::repondre(pid, req, Ok(&o)),
+                Err(_) => crate::machines::repondre(pid, req, Err(services::appels::EDISQUE)),
+            }
+            Fini::Rien
+        }
+        Travail::DisqueEcrire { pid, req, machine, decalage, donnees } => {
+            match disque_ecrire(machine, decalage, &donnees) {
+                Ok(()) => crate::machines::repondre(pid, req, Ok(&[])),
+                Err(x) => {
+                    crate::journal!("Monde : disque du caisson {},{},{} : {}\n", machine.0, machine.1, machine.2, x);
+                    crate::machines::repondre(pid, req, Err(services::appels::EPLEIN))
+                }
+            }
+            Fini::Rien
+        }
+        Travail::DisqueEffacer { machine } => {
+            match disque_effacer(machine) {
+                Ok(n) if n > 0 => crate::journal!("Monde : disque du caisson {},{},{} efface ({} morceaux)\n", machine.0, machine.1, machine.2, n),
+                Ok(_) => {}
+                Err(x) => crate::journal!("Monde : disque du caisson {},{},{} : {}\n", machine.0, machine.1, machine.2, x),
+            }
+            Fini::Rien
+        }
         Travail::Ecrire { pid, req, coffre, doc, contenu } => {
             let existait = matches!(crate::surete::lire_brut(documents::cle_doc(doc.id).as_bytes()), Ok(Some(_)));
             let r = ecrire_document(&doc, &contenu, existait);
@@ -123,6 +155,60 @@ fn faire(t: Travail) -> Fini {
             Fini::Ecrit { pid, req, coffre, doc, texte, r }
         }
     }
+}
+
+/// Un morceau du disque d'un caisson (des zéros s'il n'a jamais été écrit).
+fn disque_morceau(machine: Position, k: u64) -> Result<Vec<u8>, String> {
+    match crate::surete::lire(disque::cle(machine, k).as_bytes()) {
+        Ok(Some(m)) if m.len() == disque::MORCEAU => Ok(m),
+        Ok(None) => Ok(vec![0u8; disque::MORCEAU]),
+        _ => Err(String::from("morceau illisible")),
+    }
+}
+
+fn disque_lire(machine: Position, decalage: u64, longueur: u32) -> Result<Vec<u8>, String> {
+    let mut r = Vec::with_capacity(longueur as usize);
+    for (k, debut, n) in disque::decouper(decalage, u64::from(longueur)) {
+        let m = disque_morceau(machine, k)?;
+        r.extend_from_slice(&m[debut..debut + n]);
+    }
+    Ok(r)
+}
+
+/// Tous les morceaux touchés changent dans une seule transaction.
+fn disque_ecrire(machine: Position, decalage: u64, donnees: &[u8]) -> Result<(), String> {
+    let mut t = Transaction::default();
+    let mut fait = 0usize;
+    for (k, debut, n) in disque::decouper(decalage, donnees.len() as u64) {
+        let mut m = if n == disque::MORCEAU { vec![0u8; disque::MORCEAU] } else { disque_morceau(machine, k)? };
+        m[debut..debut + n].copy_from_slice(&donnees[fait..fait + n]);
+        fait += n;
+        let cle = disque::cle(machine, k);
+        match disque::a_garder(&m) {
+            Some(m) => t.poser(cle.as_bytes(), m),
+            None => t.supprimer(cle.as_bytes()),
+        }
+    }
+    ecrire_transaction(&t)
+}
+
+/// Rend le nombre de morceaux effacés.
+fn disque_effacer(machine: Position) -> Result<usize, String> {
+    let cles = crate::surete::cles(disque::prefixe(machine).as_bytes()).map_err(erreur)?;
+    let mut t = Transaction::default();
+    let mut n = 0;
+    let mut i = 0;
+    while i + 2 <= cles.len() {
+        let l = usize::from(u16::from_le_bytes([cles[i], cles[i + 1]]));
+        let Some(c) = cles.get(i + 2..i + 2 + l) else { break };
+        t.supprimer(c);
+        n += 1;
+        i += 2 + l;
+    }
+    if n > 0 {
+        ecrire_transaction(&t)?;
+    }
+    Ok(n)
 }
 
 /// `longueur` octets du document depuis `decalage` (moins à la fin).

@@ -86,6 +86,36 @@ fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
             repondre(pid, id, Ok(&[]));
             return;
         }
+        // Le disque du caisson : attaché à la machine, sans coffre.
+        m::DISQUE_LIRE | m::DISQUE_ECRIRE => {
+            let Some(decalage) = d.get(1..9).map(|x| u64::from_le_bytes(x.try_into().unwrap())) else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            if e.carte.bloc(p.0, p.1, p.2) != monde::blocs::CAISSON {
+                repondre(pid, id, Err(EDROIT));
+                return;
+            }
+            if d[0] == m::DISQUE_LIRE {
+                let Some(longueur) = u32_(d, 9).filter(|&n| n <= m::LIRE_MAX) else {
+                    repondre(pid, id, Err(EINVALIDE));
+                    return;
+                };
+                if decalage.saturating_add(u64::from(longueur)) > m::DISQUE_OCTETS {
+                    repondre(pid, id, Err(EINVALIDE));
+                    return;
+                }
+                travaux::confier(Travail::DisqueLire { pid, req: id, machine: p, decalage, longueur });
+            } else {
+                let donnees = d[9..].to_vec();
+                if decalage.saturating_add(donnees.len() as u64) > m::DISQUE_OCTETS || donnees.len() > m::LIRE_MAX as usize {
+                    repondre(pid, id, Err(EINVALIDE));
+                    return;
+                }
+                travaux::confier(Travail::DisqueEcrire { pid, req: id, machine: p, decalage, donnees });
+            }
+            return;
+        }
         m::ANTENNE => {
             let texte = d.get(2..).and_then(|x| core::str::from_utf8(x).ok()).unwrap_or("").trim();
             let r = match d.get(1).copied() {

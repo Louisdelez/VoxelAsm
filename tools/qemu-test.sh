@@ -564,7 +564,8 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 # des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
 # du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
 # HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance ; Alpine
-# Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai). Puis, sans virtualisation (processeur de l'hôte), le
+# Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai ; le disque, rangé dans le
+# magasin du monde : formaté, Alpine copié dessus, un fichier écrit, Linux redémarré, le fichier relu). Puis, sans virtualisation (processeur de l'hôte), le
 # caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
@@ -587,7 +588,7 @@ image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80
 lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
 attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
 capture caisson
-attendre "$OUT/caisson-monde.log" "caisson : linux s'est arrete"
+attendre "$OUT/caisson-monde.log" "caisson : essai fini"
 arreter
 fin_serveurs
 ACCEL=$ACCEL_HOTE
@@ -886,7 +887,13 @@ verifier caisson-linux "Caisson : carte reseau 02:56:[0-9a-f:]+ branchee sur le 
 verifier caisson-linux "pci 0000:00:03.0: \[1af4:1000\] type 00 class 0x020000" "réseau du caisson : Linux voit la carte sur le bus PCI émulé"
 verifier caisson-linux "Caisson : caisson : reseau : adresse 10\.0\.2\.[0-9]+, passerelle 10\.0\.2\.2" "réseau du caisson : modules chargés, sa propre adresse par DHCP"
 verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
-verifier caisson-monde "Linux demarre \(256 Mio, reseau branche\)" "caisson : Linux branché sur le réseau (droit au réseau)"
+verifier caisson-monde "Linux demarre \(256 Mio, reseau branche, disque de 1024 Mio\)" "caisson : Linux branché sur le réseau (droit au réseau), avec un disque"
+verifier caisson-monde "virtio_blk virtio[0-9]: \[vda\] 2097152 512-byte" "caisson : Linux voit son disque (virtio-blk émulé)"
+verifier caisson-monde "\[caisson\] caisson : \| caisson : disque : formate, monte sur /disque" "caisson : disque vierge formaté en ext2 et monté"
+verifier caisson-monde "\[caisson\] caisson : \| alpine : installe sur le disque \([0-9]+ entrees\)" "caisson : Alpine copié sur le disque"
+verifier caisson-monde "\[caisson\] caisson : \| caisson : disque : monte sur /disque" "caisson : disque retrouvé au redémarrage de Linux"
+verifier caisson-monde "\[caisson\] caisson : \| garde_sur_le_disque" "caisson : fichier écrit avant le redémarrage relu après (gardé dans le monde)"
+verifier caisson-monde "EXT4-fs \(vda\): unmounting filesystem" "caisson : disque démonté proprement avant l'arrêt"
 verifier caisson-monde "\[caisson\] caisson : \| eth0 : 02:56:[0-9a-f:]+ \(up\)" "caisson : commande reseau (carte allumée)"
 verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 OK \(26 octets\)" "caisson : page web lue par Linux (TCP par le pont)"
 verifier caisson-monde "\[caisson\] caisson : \| Bonjour du serveur d'essai" "caisson : contenu de la page affiché"

@@ -85,7 +85,13 @@ Si le programme a `DROIT_RESEAU`, Linux a une carte réseau (virtio-net) branch�
 la machine : il y prend sa propre adresse par DHCP, comme un ordinateur de plus. Son `init` le fait au démarrage
 et donne `reseau`, `web URL [fichier]`, `telecharger URL [nom]` (HTTP et HTTPS, par le TLS 1.3 de la caisse
 `chiffre`, racines de Mozilla) et `confiance certificat` (une racine de plus). `alpine [commande]` entre dans
-Alpine Linux (dans le disque mémoire) : `apk add …` y installe les logiciels d'Alpine, jusqu'à l'extinction.
+Alpine Linux : `apk add …` y installe les logiciels d'Alpine.
+
+`Caisson::demarrer_avec_disque(mio, ligne, disque_mio)` donne aussi un disque à Linux (`/dev/vda`) ; ses
+demandes arrivent au programme (`disque_demande`, réponse par `disque_finir`), qui les fait faire au monde
+(`documents::disque_lire`, `disque_ecrire` : le disque de la machine, rangé dans le magasin, effacé quand on
+la casse). Le caisson du monde le fait (1 Gio) : son Linux le formate en ext2, le monte sur `/disque` et y
+installe Alpine, qui y garde ce qu'on installe.
 
 ### Les documents du coffre
 
@@ -224,7 +230,8 @@ nommé par `\VOXELASM\ETAT.TXT`, `actif A` au départ).
   d'interruptions, minuterie, port série, horloge CMOS, boîte d'échange) et démarre Linux directement en mode
   64 bits ; son processeur virtuel est une tâche fixée à un cœur. Sa carte réseau virtio-net (bus PCI émulé)
   passe par un pont du noyau : la vraie carte reçoit tout, les trames du caisson (sa propre adresse MAC) ne
-  vont qu'à lui.
+  vont qu'à lui. Son disque virtio-blk ne garde rien dans le noyau : chaque demande va au programme, puis au
+  monde.
 - Réseau : la pile TCP/IP vit dans le noyau (caisse `reseau`, sans entrées-sorties, testée sur le Mac) ; une
   tâche y passe les trames de la carte (virtio-net, Intel e1000 et e1000e, Realtek RTL8111/8168). Les appels
   38 à 46 donnent aux programmes des prises (objets comme les fichiers) ; le moteur du monde a le service

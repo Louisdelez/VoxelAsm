@@ -62,7 +62,7 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
             return Err(-EVIRTUALISATION);
         }
         let mio = a[1];
-        if !(64..=2048).contains(&mio) || a[3] > 256 {
+        if !(64..=2048).contains(&mio) || a[3] > 256 || a[4] > caisson::DISQUE_MAX_MIO {
             return Err(-EINVALIDE);
         }
         let plus = texte(e, a[2], a[3])?;
@@ -76,16 +76,18 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
         let ligne = alloc::format!("{} {}", linux::LIGNE_BASE, plus);
         // Le réseau (une carte branchée sur le pont) si le programme y a droit.
         let reseau = p.droits & DROIT_RESEAU != 0;
-        let c = linux::demarrer(image, initrd, ligne, mio << 20, false, reseau).map_err(|x| {
+        let disque = (a[4] > 0).then_some(a[4] << 20);
+        let c = linux::demarrer(image, initrd, ligne, mio << 20, false, reseau, disque).map_err(|x| {
             journal!("Caisson : processus {} : Linux ne demarre pas ({})\n", p.pid, x);
             -EMEMOIRE
         })?;
         journal!(
-            "Caisson : processus {} ({}) : Linux demarre ({} Mio, {})\n",
+            "Caisson : processus {} ({}) : Linux demarre ({} Mio, {}, disque de {} Mio)\n",
             p.pid,
             p.nom,
             mio,
-            if c.reseau { "reseau branche" } else { "sans reseau" }
+            if c.reseau { "reseau branche" } else { "sans reseau" },
+            a[4]
         );
         return p.ajouter(Objet::Caisson(Arc::new(c)));
     }
@@ -93,8 +95,13 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
     let console = &c.console;
     match a[0] {
         caisson::LIRE => {
-            let pret = || !console.sortie.prendre().is_empty() || console.fini.load(Ordering::Acquire);
+            // Une demande du disque réveille aussi le programme (il n'aura alors rien à lire).
+            let disque = || c.disque.as_ref().is_some_and(|d| d.en_attente());
+            let pret = || !console.sortie.prendre().is_empty() || console.fini.load(Ordering::Acquire) || disque();
             if !attendre_sur(p, &console.signal, a[4], pret)? {
+                return Err(-EVIDE);
+            }
+            if console.sortie.prendre().is_empty() && !console.fini.load(Ordering::Acquire) {
                 return Err(-EVIDE);
             }
             let d: Vec<u8> = {
@@ -145,6 +152,34 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
             if console.echange.prendre().repondre(d) { Ok(0) } else { Err(-EVIDE) }
         }
         caisson::ETAT => Ok(i64::from(console.fini.load(Ordering::Acquire))),
+        caisson::DISQUE_DEMANDE => {
+            let Some(d) = &c.disque else { return Err(-EVIDE) };
+            match d.prendre(a[3] as usize) {
+                Ok(x) => {
+                    if !e.ecrire(a[2], &x) {
+                        return Err(-EINVALIDE);
+                    }
+                    Ok(x.len() as i64)
+                }
+                Err(0) => Err(-EVIDE),
+                Err(_) => Err(-ETROP),
+            }
+        }
+        caisson::DISQUE_FINIR => {
+            let Some(d) = &c.disque else { return Err(-EINVALIDE) };
+            if a[3] < 5 || a[3] as usize > 5 + (2 << 20) {
+                return Err(-EINVALIDE);
+            }
+            let mut x = vec![0; a[3] as usize];
+            if !e.lire(a[2], &mut x) {
+                return Err(-EINVALIDE);
+            }
+            let id = u32::from_le_bytes(x[..4].try_into().unwrap());
+            let ok = x[4] != 0;
+            x.drain(..5);
+            d.finir(id, ok, x);
+            Ok(0)
+        }
         _ => Err(-EINVALIDE),
     }
 }

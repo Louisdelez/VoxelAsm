@@ -559,7 +559,17 @@ Fait :
   `make linux-deps` (empreinte fixée) et déballé dans le disque mémoire (`/alpine`). La commande
   `alpine [commande]` y entre (`chroot`, avec `/proc`, `/sys`, `/dev`, `/tmp` et le serveur de noms) : sa
   coquille prend la console. Essayé à la main : `apk add curl` installe 9 paquets depuis les serveurs d'Alpine,
-  et `curl` lit une page HTTPS d'Internet. Tout vit en mémoire : perdu à l'extinction.
+  et `curl` lit une page HTTPS d'Internet.
+- **Le disque du caisson**, rangé dans le magasin du monde (chiffré comme le reste) : carte **virtio-blk**
+  (`noyau/src/hyperviseur/disque.rs`, appareil 4, interruption 10 ; le cœur virtio commun aux deux cartes est
+  dans `virtio.rs`). Le noyau ne garde rien : chaque demande de Linux passe au programme du caisson
+  (`DISQUE_DEMANDE`, `DISQUE_FINIR`), qui la fait faire au monde (`DISQUE_LIRE`, `DISQUE_ECRIRE` : morceaux
+  de 64 Kio sous `caisson/X,Y,Z/K`, une demande en une transaction ; un morceau jamais écrit ou tout à zéro
+  n'est pas gardé). 1 Gio par caisson, attaché à la machine : il disparaît quand on la casse. Les modules
+  `virtio_blk` et `ext4` viennent de deux paquets de l'installateur de Debian (même noyau, empreintes fixées) ;
+  l'`init` formate le disque vierge en ext2 (formateur à lui : busybox n'en a pas), le monte sur `/disque`,
+  y copie Alpine au premier `alpine` (ce qu'`apk` installe est donc gardé), et le démonte avant l'arrêt.
+  Commande `disque`.
 - Appel `CAISSON` (49, `appels` version 8), erreur `EVIRTUALISATION` ; module `voxel::caisson`.
 - `make qemu-test` : 377/377 (22 vérifications nouvelles) dans un processeur AMD émulé (TCG, `+svm,+npt`) :
   l'invité d'essai, Linux seul (son essai : processeur vu, fichiers, deux fils, extinction), puis le caisson du
@@ -570,10 +580,10 @@ Fait :
   d'essai du Mac et en télécharge 100 000 octets, rangés dans le coffre. HTTPS : 390/390 (4 de plus) : un
   certificat d'une racine inconnue refusé, puis, la racine d'essai ajoutée, 1,5 Mo reçus d'`openssl s_server`.
   Alpine : 394/394 (4 de plus) : sa version, `apk`, et son `wget` contre le serveur d'essai (les essais
-  automatiques restent sans Internet).
+  automatiques restent sans Internet). Disque : 400/400 (6 de plus) : Linux le voit, le formate, y copie
+  Alpine, y écrit un fichier, redémarre et le relit ; démonté proprement.
 
-Pas encore : un disque virtio (pour garder les logiciels installés et les fichiers après l'extinction), écran
-virtio, plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
+Pas encore : un écran virtio (graphique), plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
 émulé plus complet), et VT-x sur vraie machine.
 
 #### Phase P — Compatibilité et autonomie ⬜

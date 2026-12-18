@@ -4,7 +4,8 @@
 //! contrôleur du clavier (absent, sauf sa commande de redémarrage), et la boîte d'échange du caisson (ports
 //! `0x5F0`–`0x5F7`, `appels::caisson::BOITE`) par laquelle Linux demande des fichiers. Un bus PCI (accès par
 //! les ports `0xCF8`/`0xCFC`) porte un pont vers l'hôte et, si le caisson a le réseau, la carte virtio-net
-//! ([`super::carte`], interruption 11). Les autres ports répondent « rien ».
+//! ([`super::carte`], appareil 3, interruption 11), s'il a un disque, la carte virtio-blk ([`super::disque`],
+//! appareil 4, interruption 10). Les autres ports répondent « rien ».
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -14,6 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::Bus;
 use super::carte::{self, CarteReseau};
+use super::disque::{self, CarteDisque};
 use crate::horloge;
 use crate::taches::{self, Signal};
 use crate::verrou::Verrou;
@@ -359,22 +361,98 @@ pub struct Pc {
     ligne: String,
     /// L'adresse de configuration PCI choisie (port 0xCF8).
     pci: u32,
-    /// La carte réseau (bus 0, appareil 3) : elle-même, son registre de commande, sa zone de ports (BAR 0),
-    /// sa ligne d'interruption.
-    carte: Option<CarteReseau>,
-    carte_commande: u16,
-    carte_bar: u32,
-    carte_irq: u8,
+    /// Les périphériques du bus PCI (après le pont vers l'hôte).
+    fonctions: Vec<Fonction>,
 }
 
-/// L'interruption de la carte réseau (contrôleur esclave).
-const IRQ_CARTE: u8 = 11;
-/// Appareils du bus PCI : le pont vers l'hôte (0) et la carte réseau (3).
+/// Un périphérique virtio de l'invité.
+enum Peripherique {
+    Reseau(CarteReseau),
+    Disque(CarteDisque),
+}
+
+/// Un périphérique sur le bus PCI : son numéro d'appareil, son registre de commande, sa zone de ports (BAR 0),
+/// sa ligne d'interruption.
+struct Fonction {
+    appareil: u32,
+    p: Peripherique,
+    commande: u16,
+    bar: u32,
+    irq: u8,
+}
+
+impl Fonction {
+    fn ports(&self) -> u16 {
+        match self.p {
+            Peripherique::Reseau(_) => carte::PORTS,
+            Peripherique::Disque(_) => disque::PORTS,
+        }
+    }
+
+    /// Le registre derrière un port, si c'en est un.
+    fn registre(&self, port: u16) -> Option<u16> {
+        let base = (self.bar & 0xFFFC) as u16;
+        (self.commande & 1 != 0 && (base..base + self.ports()).contains(&port)).then(|| port - base)
+    }
+
+    fn lire(&mut self, r: u16, taille: u8) -> u32 {
+        match &mut self.p {
+            Peripherique::Reseau(c) => c.lire(r, taille),
+            Peripherique::Disque(d) => d.lire(r, taille),
+        }
+    }
+
+    fn ecrire(&mut self, r: u16, valeur: u32) {
+        match &mut self.p {
+            Peripherique::Reseau(c) => c.ecrire(r, valeur),
+            Peripherique::Disque(d) => d.ecrire(r, valeur),
+        }
+    }
+
+    fn lever(&mut self) -> bool {
+        match &mut self.p {
+            Peripherique::Reseau(c) => c.lever(),
+            Peripherique::Disque(d) => d.lever(),
+        }
+    }
+
+    /// Ce qui est arrivé de l'hôte entre chez l'invité (trames reçues, réponses du disque).
+    fn pomper(&mut self) {
+        match &mut self.p {
+            Peripherique::Reseau(c) => c.recevoir(),
+            Peripherique::Disque(d) => d.pomper(),
+        }
+    }
+
+    fn en_attente(&self) -> bool {
+        match &self.p {
+            Peripherique::Reseau(c) => c.en_attente(),
+            Peripherique::Disque(d) => d.en_attente(),
+        }
+    }
+
+    /// Identifiant (fabricant, appareil), classe, sous-système : virtio « à l'ancienne » (1AF4:1000 réseau,
+    /// 1AF4:1001 disque, révision 0 ; le sous-système dit le genre).
+    fn identite(&self) -> (u32, u32, u32) {
+        match self.p {
+            Peripherique::Reseau(_) => (0x1000_1AF4, 0x0200_0000, 0x0001_1AF4),
+            Peripherique::Disque(_) => (0x1001_1AF4, 0x0100_0000, 0x0002_1AF4),
+        }
+    }
+}
+
+/// Le pont vers l'hôte, appareil 0 du bus PCI.
 const PCI_PONT: u32 = 0;
-const PCI_CARTE: u32 = 3;
 
 impl Pc {
-    pub fn nouveau(console: Arc<Console>, journal: bool, carte: Option<CarteReseau>) -> Pc {
+    pub fn nouveau(console: Arc<Console>, journal: bool, carte: Option<CarteReseau>, disque: Option<CarteDisque>) -> Pc {
+        let mut fonctions = Vec::new();
+        if let Some(c) = carte {
+            fonctions.push(Fonction { appareil: 3, p: Peripherique::Reseau(c), commande: 0, bar: 0xC001, irq: 11 });
+        }
+        if let Some(d) = disque {
+            fonctions.push(Fonction { appareil: 4, p: Peripherique::Disque(d), commande: 0, bar: 0xC041, irq: 10 });
+        }
         Pc {
             console,
             maitre: Pic { imr: 0xFF, ..Pic::default() },
@@ -389,10 +467,7 @@ impl Pc {
             journal,
             ligne: String::new(),
             pci: 0,
-            carte,
-            carte_commande: 0,
-            carte_bar: 0xC001,
-            carte_irq: IRQ_CARTE,
+            fonctions,
         }
     }
 
@@ -402,55 +477,56 @@ impl Pc {
         if bus != 0 || fonction != 0 {
             return u32::MAX;
         }
-        match appareil {
-            // Pont vers l'hôte (identifiant du pont « générique » de QEMU, sans particularités pour Linux).
-            PCI_PONT => match r {
+        // Pont vers l'hôte (identifiant du pont « générique » de QEMU, sans particularités pour Linux).
+        if appareil == PCI_PONT {
+            return match r {
                 0x00 => 0x0008_1B36,
                 0x08 => 0x0600_0000,
                 _ => 0,
-            },
-            // virtio-net « à l'ancienne » : 1AF4:1000, révision 0, sous-système 1 (réseau).
-            PCI_CARTE if self.carte.is_some() => match r {
-                0x00 => 0x1000_1AF4,
-                0x04 => u32::from(self.carte_commande),
-                0x08 => 0x0200_0000,
-                0x10 => self.carte_bar,
-                0x2C => 0x0001_1AF4,
-                0x3C => 0x0100 | u32::from(self.carte_irq),
-                _ => 0,
-            },
-            _ => u32::MAX,
+            };
+        }
+        let Some(f) = self.fonctions.iter().find(|f| f.appareil == appareil) else { return u32::MAX };
+        let (id, classe, sous) = f.identite();
+        match r {
+            0x00 => id,
+            0x04 => u32::from(f.commande),
+            0x08 => classe,
+            0x10 => f.bar,
+            0x2C => sous,
+            0x3C => 0x0100 | u32::from(f.irq),
+            _ => 0,
         }
     }
 
     fn pci_ecrire(&mut self, adresse: u32, octet: u32, taille: u8, valeur: u32) {
-        if (adresse >> 8) & 0xFFFF != PCI_CARTE << 3 || self.carte.is_none() {
+        if (adresse >> 16) & 0xFF != 0 || (adresse >> 8) & 7 != 0 {
             return;
         }
+        let appareil = (adresse >> 11) & 0x1F;
         // Les octets écrits remplacent ceux du mot.
         let r = adresse & 0xFC;
         let masque = (if taille >= 4 { u32::MAX } else { (1u32 << (8 * taille)) - 1 }) << (8 * octet);
         let v = (self.pci_lire(adresse) & !masque) | ((valeur << (8 * octet)) & masque);
+        let Some(f) = self.fonctions.iter_mut().find(|f| f.appareil == appareil) else { return };
         match r {
-            0x04 => self.carte_commande = (v & 0x7) as u16,
-            // Zone de ports de 32 octets (l'invité y écrit tout à 1 pour en lire la taille).
-            0x10 => self.carte_bar = (v & !(u32::from(carte::PORTS) - 1)) | 1,
-            0x3C => self.carte_irq = v as u8,
+            0x04 => f.commande = (v & 0x7) as u16,
+            // Zone de ports (l'invité y écrit tout à 1 pour en lire la taille).
+            0x10 => f.bar = (v & !(u32::from(f.ports()) - 1)) | 1,
+            0x3C => f.irq = v as u8,
             _ => {}
         }
     }
 
-    /// Le registre de la carte réseau derrière un port, si c'en est un.
-    fn carte_registre(&self, port: u16) -> Option<u16> {
-        let base = (self.carte_bar & 0xFFFC) as u16;
-        (self.carte.is_some() && self.carte_commande & 1 != 0 && (base..base + carte::PORTS).contains(&port)).then(|| port - base)
+    /// Le périphérique et le registre derrière un port, si c'en est un.
+    fn registre(&self, port: u16) -> Option<(usize, u16)> {
+        self.fonctions.iter().enumerate().find_map(|(i, f)| f.registre(port).map(|r| (i, r)))
     }
 
-    /// La carte veut une interruption (front montant).
-    fn carte_interruption(&mut self) {
-        if let Some(c) = self.carte.as_mut() {
-            if core::mem::take(&mut c.lever) {
-                let irq = self.carte_irq;
+    /// Les périphériques qui veulent une interruption (front montant) l'ont.
+    fn interruptions(&mut self) {
+        for i in 0..self.fonctions.len() {
+            if self.fonctions[i].lever() {
+                let irq = self.fonctions[i].irq;
                 if irq < 16 {
                     self.lever(irq);
                 }
@@ -633,10 +709,10 @@ impl Bus for Pc {
                     self.pci_lire(self.pci) >> (8 * u32::from(port - 0xCFC))
                 }
             }
-            p => match self.carte_registre(p) {
-                Some(r) => {
-                    let v = self.carte.as_mut().map_or(0, |c| c.lire(r, taille));
-                    self.carte_interruption();
+            p => match self.registre(p) {
+                Some((i, r)) => {
+                    let v = self.fonctions[i].lire(r, taille);
+                    self.interruptions();
                     v
                 }
                 None => 0xFFFF_FFFF,
@@ -734,11 +810,9 @@ impl Bus for Pc {
                 }
             }
             p => {
-                if let Some(r) = self.carte_registre(p) {
-                    if let Some(c) = self.carte.as_mut() {
-                        c.ecrire(r, valeur);
-                    }
-                    self.carte_interruption();
+                if let Some((i, r)) = self.registre(p) {
+                    self.fonctions[i].ecrire(r, valeur);
+                    self.interruptions();
                 }
             }
         }
@@ -772,10 +846,10 @@ impl Bus for Pc {
             }
         }
         self.uart_ligne();
-        if let Some(c) = self.carte.as_mut() {
-            c.recevoir();
+        for f in &mut self.fonctions {
+            f.pomper();
         }
-        self.carte_interruption();
+        self.interruptions();
     }
 
     fn en_attente(&self) -> bool {
@@ -810,7 +884,7 @@ impl Bus for Pc {
         while horloge::ns() < fin
             && self.console.entree.prendre().is_empty()
             && !self.arret()
-            && !self.carte.as_ref().is_some_and(|c| c.en_attente())
+            && !self.fonctions.iter().any(Fonction::en_attente)
         {
             taches::dormir_ms(1);
         }

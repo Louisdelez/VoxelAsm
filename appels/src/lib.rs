@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -149,8 +149,9 @@ pub const CAISSON: u64 = 49;
 /// (ports d'E/S `0x5F0`–`0x5F7`) : le programme du caisson reçoit chaque demande et y répond. Fermer l'objet
 /// arrête la machine virtuelle. Droit : `DROIT_LIRE` (Linux est lu sur le volume du système).
 pub mod caisson {
-    /// `(DEMARRER, mémoire en Mio (64 à 2048), ligne, longueur)` → objet. La ligne s'ajoute à la ligne de
-    /// commande de Linux (au plus 256 octets).
+    /// `(DEMARRER, mémoire en Mio (64 à 2048), ligne, longueur, disque en Mio)` → objet. La ligne s'ajoute à la
+    /// ligne de commande de Linux (au plus 256 octets). Disque : 0 pas de disque, sinon au plus [`DISQUE_MAX_MIO`] ;
+    /// ses demandes arrivent au programme ([`DISQUE_DEMANDE`]).
     pub const DEMARRER: u64 = 0;
     /// `(LIRE, objet, tampon, capacité, délai ms)` → octets écrits par Linux sur sa console ; `EVIDE` dans le
     /// délai ; `EFERME` s'il s'est arrêté et que tout a été lu.
@@ -164,6 +165,18 @@ pub mod caisson {
     pub const REPONDRE: u64 = 4;
     /// `(ETAT, objet)` → 0 en marche, 1 arrêté.
     pub const ETAT: u64 = 5;
+    /// `(DISQUE_DEMANDE, objet, tampon, capacité)` → longueur de la plus ancienne demande du disque de Linux
+    /// (prise) : `[op: u8, id: u32, decalage: u64, longueur: u32]`, suivis des octets à écrire pour
+    /// [`DISQUE_ECRIRE`] ; `EVIDE` sans demande, `ETROP` si le tampon est trop petit (elle reste). Le signal de
+    /// [`LIRE`] sonne aussi à chaque demande.
+    pub const DISQUE_DEMANDE: u64 = 6;
+    /// `(DISQUE_FINIR, objet, tampon, n)` : `[id: u32, ok: u8]`, suivis des octets lus pour [`DISQUE_LIRE`] (tous).
+    pub const DISQUE_FINIR: u64 = 7;
+    /// Les opérations des demandes du disque.
+    pub const DISQUE_LIRE: u8 = 0;
+    pub const DISQUE_ECRIRE: u8 = 1;
+    /// Taille maximale du disque d'un caisson.
+    pub const DISQUE_MAX_MIO: u64 = 4096;
     /// Taille maximale d'une demande ou d'une réponse.
     pub const ECHANGE_MAX: usize = 16 << 20;
     /// Ports de la boîte d'échange, côté Linux : `BOITE` (octet) ajoute à la demande ou lit la réponse,
@@ -241,6 +254,14 @@ pub mod monde {
     pub const ANTENNE_VISITER: u8 = 3;
     pub const ANTENNE_RENTRER: u8 = 4;
     pub const ANTENNE_DIRE: u8 = 5;
+    /// `[DISQUE_LIRE, decalage: u64, longueur: u32]` → les octets du disque de la machine (au plus [`LIRE_MAX`] ;
+    /// jamais écrit : des zéros). Le disque est rangé dans le magasin du monde, attaché à la machine ; il
+    /// disparaît quand on la casse.
+    pub const DISQUE_LIRE: u8 = 7;
+    /// `[DISQUE_ECRIRE, decalage: u64, octets…]` → rien (écrit d'un bloc, tout ou rien). Le disque fait au plus
+    /// [`DISQUE_OCTETS`].
+    pub const DISQUE_ECRIRE: u8 = 8;
+    pub const DISQUE_OCTETS: u64 = super::caisson::DISQUE_MAX_MIO << 20;
     pub const LIRE_MAX: u32 = 1 << 20;
     /// Genres de document.
     pub const CARNET: u8 = 0;

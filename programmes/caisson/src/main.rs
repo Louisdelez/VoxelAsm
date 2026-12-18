@@ -25,6 +25,10 @@ const TEXTE: u32 = 0xD8E0D0;
 const BANDEAU: u32 = 0x4A3A22;
 /// Mémoire de la machine virtuelle.
 const MEMOIRE_MIO: u64 = 256;
+/// Le disque de Linux (rangé dans le magasin du monde : seul ce qui est écrit y prend de la place).
+const DISQUE_MIO: u64 = 1024;
+/// Au plus tant de demandes du disque servies par tour de boucle (la console ne doit pas attendre).
+const DISQUE_PAR_TOUR: usize = 16;
 const INVITE: &str = "caisson$ ";
 
 /// Les commandes de l'essai, tapées l'une après l'autre quand l'invite revient (dont deux logiciels d'Alpine) ;
@@ -42,6 +46,11 @@ fn commandes_essai(web: &str, tls: &str, plus: &str) -> Vec<String> {
     .iter()
     .map(|s| String::from(*s))
     .collect();
+    // Le disque : un fichier écrit avant un redémarrage de Linux est relu après.
+    c.push(String::from("disque"));
+    c.push(String::from("alpine echo garde_sur_le_disque > /root/garde.txt"));
+    c.push(String::from("redemarrer"));
+    c.push(String::from("alpine cat /root/garde.txt"));
     c.push(String::from("alpine cat /etc/alpine-release"));
     c.push(String::from("alpine apk --version"));
     if !web.is_empty() {
@@ -267,6 +276,10 @@ fn principal() -> i32 {
                 let r = echange(&d);
                 let _ = c.repondre(&r);
             }
+            for _ in 0..DISQUE_PAR_TOUR {
+                let Ok(Some((op, id, decalage, longueur, octets))) = c.disque_demande() else { break };
+                disque(c, op, id, decalage, longueur, &octets);
+            }
         } else if let Some(x) = ecran::entree(100) {
             m.touche(x);
         }
@@ -275,6 +288,15 @@ fn principal() -> i32 {
             println!("caisson : linux s'est arrete");
             m.t.ecrire("\r\n[ Linux s'est arrete. Entree : le redemarrer ]\r\n");
             change = true;
+            // L'essai continue après un redémarrage demandé (`redemarrer`).
+            if m.essai {
+                if m.etape < m.commandes.len() {
+                    m.t = Terminal::new();
+                    m.demarrer();
+                } else {
+                    println!("caisson : essai fini");
+                }
+            }
         }
         while let Some(x) = ecran::entree(0) {
             m.touche(x);
@@ -297,7 +319,7 @@ impl Machine {
     fn demarrer(&mut self) {
         self.t.ecrire("Caisson : demarrage de Linux...\r\n");
         self.dessiner();
-        match Caisson::demarrer(MEMOIRE_MIO, "") {
+        match Caisson::demarrer_avec_disque(MEMOIRE_MIO, "", DISQUE_MIO) {
             Ok(c) => {
                 println!("caisson : linux demarre ({} Mio)", MEMOIRE_MIO);
                 self.linux = Some(c);
@@ -390,6 +412,24 @@ impl Machine {
 // Demandes de Linux (le programme `init` du caisson) : `L` liste le coffre ; `R` + numéro (u32) lit le N-ième
 // document ; `W` + longueur du nom (u16) + nom + contenu en range un nouveau. Réponse : 0 puis les données, ou
 // 1 puis un message d'erreur.
+
+/// Une demande du disque de Linux, faite par le monde (le disque est rangé dans son magasin).
+fn disque(c: &Caisson, op: u8, id: u32, decalage: u64, longueur: u32, octets: &[u8]) {
+    let r = match op {
+        voxel::contrat::caisson::DISQUE_LIRE => documents::disque_lire(decalage, longueur),
+        voxel::contrat::caisson::DISQUE_ECRIRE => documents::disque_ecrire(decalage, octets).map(|_| Vec::new()),
+        _ => Err(Erreur(-voxel::contrat::EINVALIDE)),
+    };
+    match r {
+        Ok(lu) => {
+            let _ = c.disque_finir(id, true, &lu);
+        }
+        Err(x) => {
+            println!("caisson : disque : {} de {} octets a {} : {}", if op == 0 { "lecture" } else { "ecriture" }, longueur, decalage, x);
+            let _ = c.disque_finir(id, false, &[]);
+        }
+    }
+}
 
 fn echange(d: &[u8]) -> Vec<u8> {
     match traiter(d) {

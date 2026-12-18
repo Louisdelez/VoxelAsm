@@ -684,6 +684,9 @@ pub fn ecran_casse(e: &mut Etat, p: Position) {
             journal!("Monde : ecran casse, {} arrete\n", m.nom().to_lowercase());
         }
         e.b.machines_changees.insert(p);
+        // Le disque d'un caisson part avec lui (après l'arrêt de son programme : les travaux se font dans
+        // l'ordre ; sans disque, rien à effacer).
+        travaux::confier(Travail::DisqueEffacer { machine: p });
     }
 }
 

@@ -10,6 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::carte::CarteReseau;
+use super::disque::{CarteDisque, Disque};
 use super::pc::{Console, Pc};
 use super::{Depart, Fin, Invite, Memoire};
 use crate::horloge;
@@ -111,6 +112,8 @@ pub struct Caisson {
     pub console: Arc<Console>,
     /// Une carte réseau est branchée sur le pont.
     pub reseau: bool,
+    /// Son disque : ses demandes, pour le programme.
+    pub disque: Option<Arc<Disque>>,
 }
 
 impl Drop for Caisson {
@@ -122,7 +125,16 @@ impl Drop for Caisson {
 /// Démarre Linux dans une tâche à lui (`memoire` octets) ; rend sa console. Avec `journal`, tout ce qu'il écrit
 /// va aussi au journal du noyau, et sa fin. Avec `reseau`, une carte réseau branchée sur le pont (s'il y a une
 /// carte sur la machine).
-pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, journal: bool, reseau: bool) -> Result<Caisson, String> {
+/// Avec `disque` (octets), un disque dont les demandes vont au programme ([`Caisson::disque`]).
+pub fn demarrer(
+    image: Vec<u8>,
+    initrd: Vec<u8>,
+    ligne: String,
+    memoire: u64,
+    journal: bool,
+    reseau: bool,
+    disque: Option<u64>,
+) -> Result<Caisson, String> {
     let mut invite = Invite::nouveau(memoire).map_err(String::from)?;
     // L'invité lit le même TSC que l'hôte : sa fréquence, déjà mesurée par le noyau, lui évite de l'étalonner
     // (avec la minuterie émulée, chaque lecture sort vers l'hôte et l'étalonnage échoue).
@@ -141,10 +153,12 @@ pub fn demarrer(image: Vec<u8>, initrd: Vec<u8>, ligne: String, memoire: u64, jo
     }
     let reseau = carte.is_some();
     let carte = carte.map(|p| CarteReseau::nouvelle(p, invite.memoire.vue()));
-    let pc = Pc::nouveau(console.clone(), journal, carte);
+    let disque = disque.map(|octets| Disque::nouveau(octets, console.clone()));
+    let carte_disque = disque.as_ref().map(|d| CarteDisque::nouvelle(d.clone(), invite.memoire.vue()));
+    let pc = Pc::nouveau(console.clone(), journal, carte, carte_disque);
     let tache = Box::into_raw(Box::new((invite, pc, console.clone())));
     crate::taches::lancer_flottant("caisson", tourner, tache as usize);
-    Ok(Caisson { console, reseau })
+    Ok(Caisson { console, reseau, disque })
 }
 
 /// Lit un fichier du système (`/SYSTEME/…`).
@@ -161,7 +175,7 @@ pub fn essai() {
     };
     journal!("Caisson : Linux {} Kio, disque memoire {} Kio\n", image.len() / 1024, initrd.len() / 1024);
     let ligne = format!("{LIGNE_BASE} voxel.essai");
-    match demarrer(image, initrd, ligne, 256 * MIO, true, true) {
+    match demarrer(image, initrd, ligne, 256 * MIO, true, true, None) {
         // Lâché, le caisson s'arrêterait : on attend la fin de Linux.
         Ok(c) => {
             while !c.console.fini.load(core::sync::atomic::Ordering::Acquire) {

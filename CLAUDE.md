@@ -23,8 +23,8 @@ référence pour les pilotes et le rendu à réécrire en Rust. Étiquette git :
   `linux-musl`), `fetch-qemu.sh` (QEMU + firmware OVMF + libslirp pour le réseau `user`),
   `fetch-racines.sh` (racines de confiance de Mozilla, version et empreinte fixées, dans `tools/racines/`),
   `fetch-deps.sh` (NASM, pour la version 1), `fetch-linux.sh` (noyau Linux de Debian 13 pour le caisson et le
-  disque mémoire de son installation réseau, d'où il tire les modules `virtio_net` ; pris dans
-  snapshot.debian.org ; et le « minirootfs » d'Alpine Linux, les logiciels du caisson ; empreintes fixées, dans
+  disque mémoire de son installation réseau et deux paquets de son installateur, d'où il tire les modules
+  `virtio_net`, `virtio_blk`, `ext4`… ; pris dans snapshot.debian.org ; et le « minirootfs » d'Alpine Linux, les logiciels du caisson ; empreintes fixées, dans
   `tools/linux/`). Le Python utilisé est celui de macOS (`/usr/bin/python3`),
   jamais celui de `/usr/local` ; `fetch-qemu.sh` refuse un QEMU qui dépendrait de bibliothèques hors de macOS.
 - Rust sans rustup : le Makefile appelle `tools/rust/bin/cargo` avec `RUSTC`, `CARGO_HOME` (`tools/rust/cargo-home`)
@@ -55,12 +55,12 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
-  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 8) : numéros des appels système, erreurs,
+  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 9) : numéros des appels système, erreurs,
     droits, signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` :
     documents du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46,
     `DROIT_RESEAU`, module `reseau`), hasard (`ALEATOIRE`), système (`SYSTEME`, 48 : état des emplacements,
     essayer la relève, `DROIT_ECRIRE`), caisson (`CAISSON`, 49, module `caisson` : machine virtuelle Linux, sa
-    console, sa boîte d'échange ; `EVIRTUALISATION`) ;
+    console, sa boîte d'échange, son disque ; `EVIRTUALISATION`) ;
   - `services/` — le contrat entre le noyau et le moteur du monde : table `#[repr(C)]` de fonctions
     `extern "sysv64"` (journal, panne, mémoire, temps, tâches, attente sur une adresse, entrées, écran, magasin,
     options, date, volumes et fichiers, programmes : lancer, arrêter, état, image, entrée, son, demandes et
@@ -163,7 +163,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   VT-x : VMCS, tables étendues EPT ; **jamais essayé** : QEMU sans KVM n'émule pas VT-x, à essayer sur une
   vraie machine Intel), `pc.rs` (PC émulé : PIC, PIT, port série, CMOS, boîte d'échange `0x5F0`, bus PCI),
   `carte.rs` (carte virtio-net « ancienne », IRQ 11, branchée sur le pont de `noyau/src/reseau.rs` : la vraie
-  carte reçoit tout, l'invité a sa MAC `02:56:…` et son DHCP), `linux.rs`
+  carte reçoit tout, l'invité a sa MAC `02:56:…` et son DHCP), `disque.rs` (virtio-blk, IRQ 10 : chaque demande
+  va au programme du caisson, qui la fait faire au monde ; `monde/src/disque.rs` : morceaux de 64 Kio dans le
+  magasin, sous `caisson/X,Y,Z/`), `virtio.rs` (le cœur commun aux deux cartes), `linux.rs`
   (protocole de démarrage x86 en 64 bits, `tsc_early_khz`), `essai.rs`. Le processeur virtuel est une tâche
   flottante fixée à son cœur (`taches::fixer_sur`) : la VMCB/VMCS et l'état du cœur ne la suivraient pas
   ailleurs. Jamais le cœur 0 (il reçoit les interruptions des périphériques ; dans QEMU multi-fil, un invité
@@ -171,12 +173,14 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 - `caisson/` : espace de travail Cargo à part, l'`init` de Linux (Rust `std`, cible `x86_64-unknown-linux-musl`,
   statique ; sorties dans `build/cargo-caisson`) : coquille `caisson$` (`coffre`, `prendre`, `deposer`, `reseau`,
   `web`, `telecharger`, `confiance`…), modules réseau chargés et DHCP au démarrage, HTTPS par la caisse `chiffre`
-  (`reseau.rs`) ; `tools/initramfs.py creer` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules
+  (`reseau.rs`), disque formaté en ext2 s'il est vierge et monté sur `/disque`, Alpine copié dessus
+  (`disque.rs`) ; `tools/initramfs.py creer` en fait `VOXELASM/A/CAISSON/INITRD.IMG` (cpio newc, gzip, modules
   dans `/modules`, racines de confiance en `/etc/racines.bin`, Alpine déballé dans `/alpine` : commande
   `alpine [commande]`, par `chroot`). `make` copie le noyau de
   `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
 - La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
-  servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut).
+  servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut) ; un disque de 1 Gio
+  rangé dans le monde, effacé quand on casse la machine.
 - Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
   extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL[,URL_TLS]` : page
   et téléchargement depuis ce serveur, et HTTPS ; `caisson-plus=CMD;CMD` : commandes de plus, `_` pour les

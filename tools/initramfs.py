@@ -5,10 +5,12 @@ initramfs.py creer SORTIE INIT [MODULES [RACINES [ALPINE]]] : les dossiers /dev,
     console /dev/console, INIT en /init, les modules du dossier MODULES (s'il existe) dans /modules, les racines
     de confiance de TLS (RACINES.BIN, certificats DER bout à bout) en /etc/racines.bin, et l'archive ALPINE (le
     « minirootfs » d'Alpine Linux, .tar.gz : fichiers, dossiers et liens seulement) déballée dans /alpine.
-initramfs.py modules INITRD DOSSIER NOM… : copie les modules NOM.ko de l'archive INITRD (cpio en gzip, comme le
-    disque d'installation de Debian ; modules éventuellement compressés en xz) dans DOSSIER, décompressés."""
+initramfs.py modules ARCHIVE DOSSIER NOM… : copie les modules NOM.ko de ARCHIVE dans DOSSIER, décompressés :
+    ARCHIVE est un disque mémoire (cpio en gzip, comme celui d'installation de Debian) ou un paquet .udeb de
+    l'installateur de Debian (archive ar, données en tar.xz) ; modules éventuellement compressés en xz."""
 
 import gzip
+import io
 import lzma
 import os
 import sys
@@ -95,12 +97,32 @@ def lire_cpio(d):
             yield nom, donnees
 
 
+def lire_udeb(d):
+    """Les fichiers d'un paquet .udeb (archive ar : debian-binary, control.tar.*, data.tar.xz) : (chemin, données)."""
+    if d[:8] != b"!<arch>\n":
+        raise SystemExit("paquet .udeb illisible")
+    i = 8
+    while i + 60 <= len(d):
+        nom = d[i:i + 16].decode().strip().rstrip("/")
+        taille = int(d[i + 48:i + 58].decode().strip())
+        contenu = d[i + 60:i + 60 + taille]
+        i += 60 + taille + (taille & 1)
+        if nom == "data.tar.xz":
+            with tarfile.open(fileobj=io.BytesIO(contenu), mode="r:xz") as t:
+                for m in t.getmembers():
+                    if m.isfile():
+                        yield m.name, t.extractfile(m).read()
+            return
+    raise SystemExit("paquet .udeb sans data.tar.xz")
+
+
 def modules(initrd, dossier, noms):
     with open(initrd, "rb") as f:
-        d = gzip.decompress(f.read())
+        d = f.read()
+    fichiers = lire_udeb(d) if initrd.endswith(".udeb") else lire_cpio(gzip.decompress(d))
     os.makedirs(dossier, exist_ok=True)
     trouves = {}
-    for chemin, donnees in lire_cpio(d):
+    for chemin, donnees in fichiers:
         base = os.path.basename(chemin)
         for n in noms:
             if base in (n + ".ko", n + ".ko.xz"):

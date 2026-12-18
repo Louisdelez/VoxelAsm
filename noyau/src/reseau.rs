@@ -84,10 +84,9 @@ impl Port {
 
 static PORTS: Verrou<Vec<Arc<Port>>> = Verrou::new(Vec::new());
 /// Les adresses déjà données aux ports (une par caisson lancé depuis le démarrage).
-static PORTS_DONNES: AtomicU64 = AtomicU64::new(0);
-
 /// Branche une machine virtuelle sur le réseau ; `None` sans carte. Son adresse MAC est tirée de celle de la
-/// carte (bit « administrée localement », un numéro par port).
+/// carte (bit « administrée localement », le plus petit numéro libre : un caisson redémarré retrouve la sienne,
+/// et son bail DHCP).
 pub fn brancher() -> Option<Arc<Port>> {
     let mac = {
         let mut g = INTERFACE.prendre();
@@ -95,10 +94,11 @@ pub fn brancher() -> Option<Arc<Port>> {
         i.carte.tout_recevoir(true);
         i.carte.mac()
     };
-    let n = PORTS_DONNES.fetch_add(1, Ordering::Relaxed) as u8;
+    let mut ports = PORTS.prendre();
+    let n = (0..=255u8).find(|&n| !ports.iter().any(|q| q.mac[1] == 0x56 ^ n))?;
     let mac = [0x02, 0x56 ^ n, mac[2], mac[3], mac[4], mac[5]];
     let p = Arc::new(Port { mac, recues: Verrou::new(VecDeque::new()), compteurs: [const { AtomicU64::new(0) }; 3] });
-    PORTS.prendre().push(p.clone());
+    ports.push(p.clone());
     Some(p)
 }
 
