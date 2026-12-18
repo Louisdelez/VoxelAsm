@@ -165,8 +165,10 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `carte.rs` (carte virtio-net « ancienne », IRQ 11, branchée sur le pont de `noyau/src/reseau.rs` : la vraie
   carte reçoit tout, l'invité a sa MAC `02:56:…` et son DHCP), `disque.rs` (virtio-blk, IRQ 10 : chaque demande
   va au programme du caisson, qui la fait faire au monde ; `monde/src/disque.rs` : morceaux de 64 Kio dans le
-  magasin, sous `caisson/X,Y,Z/`), `virtio.rs` (le cœur commun aux deux cartes), `linux.rs`
-  (protocole de démarrage x86 en 64 bits, `tsc_early_khz`), `essai.rs`. Le processeur virtuel est une tâche
+  magasin, sous `caisson/X,Y,Z/`), `virtio.rs` (le cœur commun aux deux cartes), `clavier.rs` (contrôleur 8042 et
+  clavier PS/2, IRQ 1 : les touches de l'écran graphique), `linux.rs`
+  (protocole de démarrage x86 en 64 bits, `tsc_early_khz` ; écran graphique : mémoire d'image 1024 × 768 en
+  haut de la mémoire de l'invité, annoncée par `screen_info`), `essai.rs`. Le processeur virtuel est une tâche
   flottante fixée à son cœur (`taches::fixer_sur`) : la VMCB/VMCS et l'état du cœur ne la suivraient pas
   ailleurs. Jamais le cœur 0 (il reçoit les interruptions des périphériques ; dans QEMU multi-fil, un invité
   sur le cœur 0 perd parfois ses tables de pages et la machine redémarre) ; `caisson-coeur=N` l'impose.
@@ -180,7 +182,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `tools/linux/` en `CAISSON/LINUX.BIN` s'il est là (`make linux-deps`).
 - La machine `caisson` (`programmes/caisson`) : terminal 80 × 25 sur son écran, documents du coffre voisin
   servis à Linux par la boîte d'échange ; le réseau si elle a `DROIT_RESEAU` (par défaut) ; un disque de 1 Gio
-  rangé dans le monde, effacé quand on casse la machine.
+  rangé dans le monde, effacé quand on casse la machine ; F12 : l'écran graphique de Linux (sa console `tty1`,
+  touches au clavier PS/2).
 - Options d'essai : `test-caisson` (invité d'essai de l'hyperviseur), `test-linux` (Linux seul, son essai puis
   extinction), `test-caisson-monde` (caisson posé sur un coffre, commandes tapées ; `caisson-web=URL[,URL_TLS]` : page
   et téléchargement depuis ce serveur, et HTTPS ; `caisson-plus=CMD;CMD` : commandes de plus, `_` pour les

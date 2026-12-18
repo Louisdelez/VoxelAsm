@@ -1,14 +1,18 @@
 //! Le caisson : une machine du monde où tourne un autre système. Linux démarre dans une machine virtuelle ; sa
 //! console s'affiche sur l'écran du caisson (un terminal de 80 colonnes sur 25 lignes) et reçoit ce qu'on tape.
+//! F12 passe à son écran graphique (1024 × 768, sa console `tty1`), où les touches vont à son clavier PS/2, et
+//! revient au terminal.
 //! Ses fichiers passent par le coffre voisin : dans Linux, `coffre` liste les documents, `prendre N` en copie
 //! un, `deposer FICHIER` en range un nouveau ; ici, on répond à ces demandes (boîte d'échange).
 //!
-//! Avec l'argument `essai`, le programme tape lui-même une suite de commandes et en note les réponses.
+//! Avec l'argument `essai`, le programme tape lui-même une suite de commandes et en note les réponses ; celles
+//! qui commencent par `@` sont pour lui : `@graphique`, `@texte` (changer d'écran), `@taper TEXTE` (au clavier
+//! PS/2), `@attendre S`.
 
 #![no_std]
 #![no_main]
 
-use voxel::caisson::Caisson;
+use voxel::caisson::{Caisson, ECRAN_HAUTEUR, ECRAN_LARGEUR, codes_ps2};
 use voxel::contrat::{EFERME, Entree};
 use voxel::documents;
 use voxel::ecran::{self, ENTREE_TOUCHE, Ecran, touches};
@@ -67,10 +71,37 @@ fn commandes_essai(web: &str, tls: &str, plus: &str) -> Vec<String> {
     }
     // Les commandes de plus (option caisson-plus du monde : « ; » entre elles, « _ » pour les espaces).
     c.extend(plus.split(';').filter(|x| !x.is_empty()).map(|x| x.replace('_', " ")));
+    // L'écran graphique : une commande tapée au clavier PS/2 sur la console tty1 de Linux, puis relue ici.
+    c.push(String::from("@graphique"));
+    c.push(String::from("@attendre 3"));
+    c.push(String::from("@taper ecrire /tmp/ecran.txt vu_sur_l_ecran\n"));
+    c.push(String::from("@attendre 5"));
+    c.push(String::from("@texte"));
+    c.push(String::from("cat /tmp/ecran.txt"));
     c.push(String::from("uname"));
     c.push(String::from("eteindre"));
     c
 }
+
+/// La touche (usage HID, avec Maj) qui tape un caractère, pour `@taper` (clavier américain de Linux).
+fn usage_de(c: char) -> Option<(bool, u32)> {
+    Some(match c {
+        'a'..='z' => (false, 0x04 + (c as u32 - 'a' as u32)),
+        '1'..='9' => (false, 0x1E + (c as u32 - '1' as u32)),
+        '0' => (false, 0x27),
+        ' ' => (false, 0x2C),
+        '\n' => (false, 0x28),
+        '-' => (false, 0x2D),
+        '_' => (true, 0x2D),
+        '.' => (false, 0x37),
+        '>' => (true, 0x37),
+        '/' => (false, 0x38),
+        _ => return None,
+    })
+}
+
+/// La touche qui passe d'un écran à l'autre.
+const F12: u32 = 0x45;
 
 #[derive(PartialEq)]
 enum Echappement {
@@ -233,14 +264,19 @@ struct Machine {
     ecran: Ecran,
     t: Terminal,
     linux: Option<Caisson>,
+    /// L'écran graphique de Linux est montré (sinon le terminal de sa console série).
+    graphique: bool,
     essai: bool,
-    /// Les commandes de l'essai, et la prochaine.
+    /// Les commandes de l'essai, et la prochaine ; l'essai attend jusqu'à `attente` (ns).
     commandes: Vec<String>,
     etape: usize,
+    attente: u64,
 }
 
 fn principal() -> i32 {
-    let ecran = match ecran::ouvrir(L, H) {
+    // L'image est demandée à la taille de l'écran graphique, puis réduite au terminal : passer de l'un à l'autre
+    // garde la même mémoire.
+    let ecran = match ecran::ouvrir(ECRAN_LARGEUR, ECRAN_HAUTEUR).and_then(|_| ecran::ouvrir(L, H)) {
         Ok(e) => e,
         Err(x) => {
             println!("caisson : pas d'ecran : {}", x);
@@ -252,7 +288,7 @@ fn principal() -> i32 {
     let essai = mots.next() == Some("essai");
     let mut suivant = || mots.next().filter(|m| *m != "-").unwrap_or("");
     let commandes = if essai { commandes_essai(suivant(), suivant(), suivant()) } else { Vec::new() };
-    let mut m = Machine { ecran, t: Terminal::new(), linux: None, essai, commandes, etape: 0 };
+    let mut m = Machine { ecran, t: Terminal::new(), linux: None, graphique: false, essai, commandes, etape: 0, attente: 0 };
     m.demarrer();
     let mut tampon = voxel::vec![0u8; 16384];
     let mut change = true;
@@ -285,6 +321,7 @@ fn principal() -> i32 {
         }
         if arrete {
             m.linux = None;
+            m.montrer_graphique(false);
             println!("caisson : linux s'est arrete");
             m.t.ecrire("\r\n[ Linux s'est arrete. Entree : le redemarrer ]\r\n");
             change = true;
@@ -306,8 +343,14 @@ fn principal() -> i32 {
             m.suivre_essai();
         }
         let maintenant = temps::ns();
-        // L'image : après un changement (au plus 25 fois par seconde), et pour le clignotement du curseur.
-        if (change && maintenant - dessine > 40_000_000) || maintenant / 500_000_000 != dessine / 500_000_000 {
+        // L'image : celle de Linux 15 fois par seconde ; le terminal après un changement (au plus 25 fois par
+        // seconde), et pour le clignotement du curseur.
+        if m.graphique {
+            if maintenant - dessine > 66_000_000 {
+                m.dessiner();
+                dessine = maintenant;
+            }
+        } else if (change && maintenant - dessine > 40_000_000) || maintenant / 500_000_000 != dessine / 500_000_000 {
             m.dessiner();
             dessine = maintenant;
             change = false;
@@ -337,8 +380,41 @@ impl Machine {
         }
     }
 
+    /// Montre l'écran graphique de Linux, ou le terminal (l'image change de taille).
+    fn montrer_graphique(&mut self, oui: bool) {
+        let oui = oui && self.linux.is_some();
+        if oui == self.graphique {
+            return;
+        }
+        let (l, h) = if oui { (ECRAN_LARGEUR, ECRAN_HAUTEUR) } else { (L, H) };
+        match ecran::ouvrir(l, h) {
+            Ok(e) => {
+                self.ecran = e;
+                self.graphique = oui;
+            }
+            Err(x) => println!("caisson : ecran {}x{} : {}", l, h, x),
+        }
+        self.dessiner();
+    }
+
     fn touche(&mut self, x: Entree) {
-        if x.genre != ENTREE_TOUCHE || x.appuyee == 0 {
+        if x.genre != ENTREE_TOUCHE {
+            return;
+        }
+        if x.usage == F12 {
+            if x.appuyee != 0 {
+                self.montrer_graphique(!self.graphique);
+            }
+            return;
+        }
+        // L'écran graphique : la touche (appuyée ou relâchée) va au clavier PS/2 de Linux.
+        if self.graphique {
+            if let Some(c) = &self.linux {
+                let _ = c.clavier(&codes_ps2(x.usage, x.appuyee != 0));
+            }
+            return;
+        }
+        if x.appuyee == 0 {
             return;
         }
         let Some(c) = &self.linux else {
@@ -373,20 +449,71 @@ impl Machine {
                 println!("caisson : | {}", l);
             }
         }
+        if temps::ns() < self.attente {
+            return;
+        }
         if self.t.ligne.ends_with(INVITE)
-            && let Some(c) = &self.linux
+            && self.linux.is_some()
             && self.etape < self.commandes.len()
         {
             let commande = self.commandes[self.etape].clone();
             self.etape += 1;
             println!("caisson : essai : {}", commande);
+            // Les commandes pour le programme lui-même : la ligne reste, la suivante part aussitôt.
+            if let Some(x) = commande.strip_prefix('@') {
+                self.essai_programme(x);
+                return;
+            }
+            let Some(c) = &self.linux else { return };
             let _ = c.taper(commande.as_bytes());
             let _ = c.taper(b"\r");
             self.t.ligne.clear();
         }
     }
 
+    /// Une commande de l'essai pour le programme (`@…`).
+    fn essai_programme(&mut self, x: &str) {
+        let (mot, reste) = x.split_once(' ').unwrap_or((x, ""));
+        match mot {
+            "graphique" => self.montrer_graphique(true),
+            "texte" => {
+                if self.graphique {
+                    self.dessiner();
+                    let allumes = self.ecran.pixels().iter().filter(|&&p| p & 0xFF_FFFF != 0).count();
+                    println!("caisson : ecran graphique {}x{} : {} points allumes", ECRAN_LARGEUR, ECRAN_HAUTEUR, allumes);
+                }
+                self.montrer_graphique(false);
+            }
+            "taper" => {
+                let mut codes = Vec::new();
+                for ch in reste.replace("\\n", "\n").chars() {
+                    let Some((maj, u)) = usage_de(ch) else { continue };
+                    if maj {
+                        codes.extend(codes_ps2(0xE1, true));
+                    }
+                    codes.extend(codes_ps2(u, true));
+                    codes.extend(codes_ps2(u, false));
+                    if maj {
+                        codes.extend(codes_ps2(0xE1, false));
+                    }
+                }
+                if let Some(c) = &self.linux {
+                    let _ = c.clavier(&codes);
+                }
+            }
+            "attendre" => self.attente = temps::ns() + reste.parse::<u64>().unwrap_or(1) * 1_000_000_000,
+            _ => println!("caisson : essai : commande inconnue {}", mot),
+        }
+    }
+
     fn dessiner(&mut self) {
+        if self.graphique {
+            let Some(c) = &self.linux else { return };
+            if c.ecran(self.ecran.pixels()).is_ok() {
+                self.ecran.montrer();
+            }
+            return;
+        }
         let e = &mut self.ecran;
         let etat = if self.linux.is_some() { "LINUX" } else { "ARRETE" };
         e.cadre(&format!("CAISSON - {etat}"), "ECHAP : lacher l'ecran", FOND, BANDEAU);

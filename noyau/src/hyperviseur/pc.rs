@@ -14,6 +14,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::Bus;
+use super::clavier::I8042;
 use super::carte::{self, CarteReseau};
 use super::disque::{self, CarteDisque};
 use crate::horloge;
@@ -30,6 +31,8 @@ const PIT_HZ: u64 = 1_193_182;
 pub struct Console {
     pub sortie: Verrou<VecDeque<u8>>,
     pub entree: Verrou<VecDeque<u8>>,
+    /// Les touches du clavier PS/2 (codes du jeu 1), pour l'écran graphique.
+    pub clavier: Verrou<VecDeque<u8>>,
     /// Arrêter l'invité (demandé par l'hôte).
     pub arreter: AtomicBool,
     /// Octets écrits par l'invité depuis son départ.
@@ -122,6 +125,7 @@ impl Console {
         Arc::new(Console {
             sortie: Verrou::new(VecDeque::new()),
             entree: Verrou::new(VecDeque::new()),
+            clavier: Verrou::new(VecDeque::new()),
             arreter: AtomicBool::new(false),
             ecrits: AtomicU64::new(0),
             fini: AtomicBool::new(false),
@@ -363,6 +367,8 @@ pub struct Pc {
     pci: u32,
     /// Les périphériques du bus PCI (après le pont vers l'hôte).
     fonctions: Vec<Fonction>,
+    /// Le contrôleur du clavier.
+    i8042: I8042,
 }
 
 /// Un périphérique virtio de l'invité.
@@ -468,6 +474,7 @@ impl Pc {
             ligne: String::new(),
             pci: 0,
             fonctions,
+            i8042: I8042::nouveau(),
         }
     }
 
@@ -531,6 +538,18 @@ impl Pc {
                     self.lever(irq);
                 }
             }
+        }
+    }
+
+    /// Le clavier : une touche passe au contrôleur s'il est libre ; l'interruption 1 pour un octet à lire.
+    fn clavier(&mut self) {
+        if self.i8042.libre()
+            && let Some(v) = self.console.clavier.prendre().pop_front()
+        {
+            self.i8042.touche(v);
+        }
+        if self.i8042.lever() {
+            self.lever(1);
         }
     }
 
@@ -693,7 +712,12 @@ impl Bus for Pc {
             0x3F8..=0x3FF => u32::from(self.uart_lire(port - 0x3F8)),
             0x71 => u32::from(self.cmos_lire()),
             0x70 => u32::from(self.cmos),
-            0x64 | 0x60 => 0xFF, // pas de contrôleur de clavier
+            0x60 => {
+                let v = self.i8042.lire();
+                self.clavier();
+                u32::from(v)
+            }
+            0x64 => u32::from(self.i8042.etat()),
             p if p == BOITE => self.console.echange.prendre().lire(1),
             p if p == BOITE + 1 => self.console.echange.prendre().etat(),
             p if p == BOITE + 2 => {
@@ -784,7 +808,14 @@ impl Bus for Pc {
             }
             0x3F8..=0x3FF => self.uart_ecrire(port - 0x3F8, v),
             0x70 => self.cmos = v,
-            0x64 if v == 0xFE => self.redemarrage = true,
+            0x60 => {
+                self.redemarrage |= self.i8042.donnee(v);
+                self.clavier();
+            }
+            0x64 => {
+                self.redemarrage |= self.i8042.commande(v);
+                self.clavier();
+            }
             0xCF9 if v & 4 != 0 => self.redemarrage = true,
             0xCF8 if taille == 4 => self.pci = valeur,
             0xCFC..=0xCFF if self.pci & (1 << 31) != 0 => {
@@ -846,6 +877,7 @@ impl Bus for Pc {
             }
         }
         self.uart_ligne();
+        self.clavier();
         for f in &mut self.fonctions {
             f.pomper();
         }
@@ -883,6 +915,7 @@ impl Bus for Pc {
         // L'invité attend : on dort, par tranches d'1 ms, jusqu'à son échéance ou une touche.
         while horloge::ns() < fin
             && self.console.entree.prendre().is_empty()
+            && (self.console.clavier.prendre().is_empty() || !self.i8042.libre())
             && !self.arret()
             && !self.fonctions.iter().any(Fonction::en_attente)
         {

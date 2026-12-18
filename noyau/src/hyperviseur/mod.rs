@@ -9,6 +9,7 @@
 //! la marque « VoxelCaisson ».
 
 pub mod carte;
+pub mod clavier;
 pub mod disque;
 pub mod essai;
 pub mod linux;
@@ -78,7 +79,7 @@ pub fn init() {
 /// La mémoire d'un invité : ses pages (cadres de l'hôte) et les tables de pages imbriquées qui la projettent,
 /// adresse physique de l'invité → adresse physique de l'hôte.
 pub struct Memoire {
-    pages: Vec<u64>,
+    pages: Arc<Cadres>,
     tables: Vec<u64>,
     racine: u64,
     /// Ce que porte une entrée du dernier niveau (AMD ou Intel).
@@ -95,14 +96,16 @@ impl Memoire {
     pub fn nouvelle(octets: u64, genre: Genre) -> Option<Memoire> {
         let racine = memoire::cadre()?;
         let feuille = if genre == Genre::Intel { ETENDUE_FEUILLE } else { IMBRIQUEE };
-        let mut m = Memoire { pages: Vec::new(), tables: Vec::new(), racine, feuille };
+        let mut m = Memoire { pages: Arc::new(Cadres(Vec::new())), tables: Vec::new(), racine, feuille };
         let n = octets.div_ceil(PAGE);
-        m.pages.reserve(n as usize);
+        // Rendus par leur `Drop` si la mémoire manque en route.
+        let mut cadres = Cadres(Vec::with_capacity(n as usize));
         for i in 0..n {
             let p = memoire::cadre()?;
-            m.pages.push(p);
+            cadres.0.push(p);
             m.projeter(i * PAGE, p)?;
         }
+        m.pages = Arc::new(cadres);
         Some(m)
     }
 
@@ -147,27 +150,27 @@ impl Memoire {
     }
 
     pub fn taille(&self) -> u64 {
-        self.pages.len() as u64 * PAGE
+        self.pages.0.len() as u64 * PAGE
     }
 
     /// Le cadre de l'hôte derrière une adresse de l'invité.
     pub fn hpa(&self, gpa: u64) -> Option<u64> {
-        self.pages.get((gpa / PAGE) as usize).map(|p| p + gpa % PAGE)
+        self.pages.0.get((gpa / PAGE) as usize).map(|p| p + gpa % PAGE)
     }
 
     /// Copie dans la mémoire de l'invité ; faux si elle déborde.
     pub fn ecrire(&self, gpa: u64, d: &[u8]) -> bool {
-        copier_vers(&self.pages, gpa, d)
+        copier_vers(&self.pages.0, gpa, d)
     }
 
     /// Copie depuis la mémoire de l'invité ; faux si elle déborde.
     pub fn lire(&self, gpa: u64, d: &mut [u8]) -> bool {
-        copier_depuis(&self.pages, gpa, d)
+        copier_depuis(&self.pages.0, gpa, d)
     }
 
-    /// La mémoire vue par les périphériques de l'invité.
+    /// La mémoire vue par les périphériques de l'invité (ou par le programme qui montre son écran).
     pub fn vue(&self) -> Vue {
-        Vue { pages: Arc::new(self.pages.clone()) }
+        Vue { pages: self.pages.clone() }
     }
 
     pub fn ecrire64(&self, gpa: u64, v: u64) -> bool {
@@ -201,20 +204,31 @@ impl Memoire {
     }
 }
 
-/// La mémoire de l'invité vue par ses périphériques (ses cadres, page par page) : à n'utiliser que tant que
-/// l'invité existe (ses cadres sont rendus avec lui).
+/// Les cadres de la mémoire d'un invité, rendus quand plus rien ne les voit (ni l'invité, ni une [`Vue`]).
+pub struct Cadres(Vec<u64>);
+
+impl Drop for Cadres {
+    fn drop(&mut self) {
+        for &p in &self.0 {
+            memoire::liberer_cadre(p);
+        }
+    }
+}
+
+/// La mémoire de l'invité vue par ses périphériques (ses cadres, page par page) ; elle reste valable après la
+/// fin de l'invité (ses cadres ne sont rendus qu'avec la dernière vue).
 #[derive(Clone)]
 pub struct Vue {
-    pages: Arc<Vec<u64>>,
+    pages: Arc<Cadres>,
 }
 
 impl Vue {
     pub fn ecrire(&self, gpa: u64, d: &[u8]) -> bool {
-        copier_vers(&self.pages, gpa, d)
+        copier_vers(&self.pages.0, gpa, d)
     }
 
     pub fn lire(&self, gpa: u64, d: &mut [u8]) -> bool {
-        copier_depuis(&self.pages, gpa, d)
+        copier_depuis(&self.pages.0, gpa, d)
     }
 }
 
@@ -244,7 +258,7 @@ fn copier_depuis(pages: &[u64], gpa: u64, d: &mut [u8]) -> bool {
 
 impl Drop for Memoire {
     fn drop(&mut self) {
-        for &p in self.pages.iter().chain(&self.tables) {
+        for &p in &self.tables {
             memoire::liberer_cadre(p);
         }
         memoire::liberer_cadre(self.racine);

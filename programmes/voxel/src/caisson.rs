@@ -1,5 +1,6 @@
 //! Le caisson : un autre système (Linux) dans une machine virtuelle (droit `DROIT_LIRE`). On lit ce qu'il écrit
-//! sur sa console, on lui tape des touches, et on répond à ses demandes de fichiers (boîte d'échange).
+//! sur sa console, on lui tape des touches, et on répond à ses demandes de fichiers (boîte d'échange). Il a aussi
+//! un écran graphique ([`Caisson::ecran`]) et un clavier PS/2 ([`Caisson::clavier`], [`codes_ps2`]).
 //!
 //! ```ignore
 //! use voxel::caisson::Caisson;
@@ -12,7 +13,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use appels::caisson::{DEMANDE, DEMARRER, DISQUE_DEMANDE, DISQUE_FINIR, ECHANGE_MAX, ETAT, LIRE, REPONDRE, TAPER};
+use appels::caisson::{
+    CLAVIER, DEMANDE, DEMARRER, DISQUE_DEMANDE, DISQUE_FINIR, ECHANGE_MAX, ECRAN, ECRAN_OCTETS, ETAT, LIRE, REPONDRE, TAPER,
+};
+pub use appels::caisson::{ECRAN_HAUTEUR, ECRAN_LARGEUR};
 use appels::{CAISSON, ETROP, FERMER};
 
 use crate::appel::{appel, appel1, resultat};
@@ -105,6 +109,23 @@ impl Caisson {
         resultat(appel(CAISSON, REPONDRE, u64::from(self.0), r.as_ptr() as u64, r.len() as u64, 0, 0)).map(|_| ())
     }
 
+    /// Copie l'image de son écran ([`ECRAN_LARGEUR`] × [`ECRAN_HAUTEUR`] points `0x00RRVVBB`) : `image` en a
+    /// exactement autant.
+    pub fn ecran(&self, image: &mut [u32]) -> Resultat<()> {
+        if image.len() * 4 != ECRAN_OCTETS {
+            return Err(Erreur(-appels::EINVALIDE));
+        }
+        resultat(appel(CAISSON, ECRAN, u64::from(self.0), image.as_mut_ptr() as u64, ECRAN_OCTETS as u64, 0, 0)).map(|_| ())
+    }
+
+    /// Envoie des codes de touches à son clavier PS/2 (voir [`codes_ps2`]).
+    pub fn clavier(&self, codes: &[u8]) -> Resultat<()> {
+        for morceau in codes.chunks(256) {
+            resultat(appel(CAISSON, CLAVIER, u64::from(self.0), morceau.as_ptr() as u64, morceau.len() as u64, 0, 0))?;
+        }
+        Ok(())
+    }
+
     /// Vrai si Linux s'est arrêté.
     pub fn arrete(&self) -> bool {
         appel(CAISSON, ETAT, u64::from(self.0), 0, 0, 0, 0) != 0
@@ -115,4 +136,34 @@ impl Drop for Caisson {
     fn drop(&mut self) {
         appel1(FERMER, u64::from(self.0));
     }
+}
+
+/// Les codes PS/2 (jeu 1) d'une touche, d'après son usage HID (`Entree::usage`) : appui, ou relâché (bit 7) ;
+/// `0xE0` devant les touches étendues. Rien pour une touche sans code.
+pub fn codes_ps2(usage: u32, appuyee: bool) -> Vec<u8> {
+    let (etendue, code) = match usage {
+        0x04..=0x1D => (false, b"\x1E\x30\x2E\x20\x12\x21\x22\x23\x17\x24\x25\x26\x32\x31\x18\x19\x10\x13\x1F\x14\x16\x2F\x11\x2D\x15\x2C"[(usage - 0x04) as usize]),
+        0x1E..=0x27 => (false, (usage - 0x1E + 2) as u8),
+        0x28..=0x38 => (false, b"\x1C\x01\x0E\x0F\x39\x0C\x0D\x1A\x1B\x2B\x2B\x27\x28\x29\x33\x34\x35"[(usage - 0x28) as usize]),
+        0x39 => (false, 0x3A),
+        0x3A..=0x43 => (false, (usage - 0x3A + 0x3B) as u8),
+        0x44 => (false, 0x57),
+        0x45 => (false, 0x58),
+        0x47 => (false, 0x46),
+        0x49..=0x52 => (true, b"\x52\x47\x49\x53\x4F\x51\x4D\x4B\x50\x48"[(usage - 0x49) as usize]),
+        0x53 => (false, 0x45),
+        0x54 => (true, 0x35),
+        0x55..=0x57 => (false, b"\x37\x4A\x4E"[(usage - 0x55) as usize]),
+        0x58 => (true, 0x1C),
+        0x59..=0x63 => (false, b"\x4F\x50\x51\x4B\x4C\x4D\x47\x48\x49\x52\x53"[(usage - 0x59) as usize]),
+        0x64 => (false, 0x56),
+        0xE0..=0xE7 => {
+            let (e, c) = [(false, 0x1D), (false, 0x2A), (false, 0x38), (true, 0x5B), (true, 0x1D), (false, 0x36), (true, 0x38), (true, 0x5C)]
+                [(usage - 0xE0) as usize];
+            (e, c)
+        }
+        _ => return Vec::new(),
+    };
+    let code = if appuyee { code } else { code | 0x80 };
+    if etendue { vec![0xE0, code] } else { vec![code] }
 }

@@ -565,7 +565,8 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 # du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
 # HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance ; Alpine
 # Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai ; le disque, rangé dans le
-# magasin du monde : formaté, Alpine copié dessus, un fichier écrit, Linux redémarré, le fichier relu). Puis, sans virtualisation (processeur de l'hôte), le
+# magasin du monde : formaté, Alpine copié dessus, un fichier écrit, Linux redémarré, le fichier relu ; l'écran
+# graphique : une commande tapée au clavier PS/2 sur la console tty1, son fichier relu). Puis, sans virtualisation (processeur de l'hôte), le
 # caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
@@ -586,6 +587,11 @@ servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/caisson-serveur.l
 SERVEURS="$SERVEURS $!"
 image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)),https://10.0.2.2:$((BASE + 443)) sans-programmes"
 lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
+# Deux démarrages de Linux (le disque est relu après un redémarrage) avant l'écran graphique : 20 min au plus.
+ATTENTE=2400
+attendre "$OUT/caisson-monde.log" "caisson : essai : @attendre 5"
+ATTENTE=1200
+capture caisson-graphique
 attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
 capture caisson
 attendre "$OUT/caisson-monde.log" "caisson : essai fini"
@@ -894,6 +900,11 @@ verifier caisson-monde "\[caisson\] caisson : \| alpine : installe sur le disque
 verifier caisson-monde "\[caisson\] caisson : \| caisson : disque : monte sur /disque" "caisson : disque retrouvé au redémarrage de Linux"
 verifier caisson-monde "\[caisson\] caisson : \| garde_sur_le_disque" "caisson : fichier écrit avant le redémarrage relu après (gardé dans le monde)"
 verifier caisson-monde "EXT4-fs \(vda\): unmounting filesystem" "caisson : disque démonté proprement avant l'arrêt"
+verifier caisson-monde "fb0: VESA VGA frame buffer device" "caisson : Linux prend l'écran graphique (mémoire d'image annoncée au démarrage)"
+verifier caisson-monde "serio: i8042 KBD port at 0x60,0x64 irq 1" "caisson : Linux trouve le contrôleur de clavier émulé (8042)"
+verifier caisson-monde "input: AT Translated Set 2 keyboard" "caisson : Linux trouve le clavier PS/2"
+verifier caisson-monde "caisson : ecran graphique 1024x768 : [0-9]{4,} points allumes" "caisson : écran graphique montré par la machine (console tty1 dessinée)"
+verifier caisson-monde "\[caisson\] caisson : \| vu_sur_l_ecran" "caisson : commande tapée au clavier PS/2 sur l'écran graphique, son fichier relu"
 verifier caisson-monde "\[caisson\] caisson : \| eth0 : 02:56:[0-9a-f:]+ \(up\)" "caisson : commande reseau (carte allumée)"
 verifier caisson-monde "\[caisson\] caisson : \| HTTP/1.0 200 OK \(26 octets\)" "caisson : page web lue par Linux (TCP par le pont)"
 verifier caisson-monde "\[caisson\] caisson : \| Bonjour du serveur d'essai" "caisson : contenu de la page affiché"

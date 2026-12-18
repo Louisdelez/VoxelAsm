@@ -5,7 +5,8 @@
 //! - sinon, la **coquille** : quelques commandes sur la console (le port série, vu dans le monde), dont
 //!   `coffre`, `prendre` et `deposer`, qui échangent des fichiers avec le coffre voisin du caisson par la boîte
 //!   d'échange (ports d'E/S 0x5F0 à 0x5F7, voir `appels::caisson` dans VoxelAsm), et `reseau`, `web`,
-//!   `telecharger` quand le caisson a le réseau (module `reseau`).
+//!   `telecharger` quand le caisson a le réseau (module `reseau`). Une seconde coquille tourne sur `tty1`, la
+//!   console de l'écran graphique (F12 dans le monde), relancée si elle se termine.
 
 mod disque;
 mod reseau;
@@ -236,7 +237,7 @@ fn alpine(reste: &str) {
     c.env_clear()
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         .env("HOME", "/root")
-        .env("TERM", "vt100")
+        .env("TERM", if ECRAN.load(std::sync::atomic::Ordering::Relaxed) { "linux" } else { "vt100" })
         .env("LANG", "C.UTF-8");
     let racine = format!("{racine}\0").into_bytes();
     let barre = b"/\0";
@@ -438,7 +439,46 @@ fn coquille() {
     }
 }
 
+/// Cette coquille est celle de l'écran graphique (`tty1`).
+static ECRAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const ARGUMENT_ECRAN: &str = "--coquille-tty1";
+
+/// La coquille de l'écran graphique : `/init` relancé sur `tty1` (sa propre session, `tty1` pour terminal), et
+/// relancé encore s'il se termine.
+fn coquille_ecran() {
+    use std::os::unix::process::CommandExt;
+    std::thread::spawn(|| {
+        loop {
+            let tty = || fs::OpenOptions::new().read(true).write(true).open("/dev/tty1");
+            let (Ok(a), Ok(b), Ok(c)) = (tty(), tty(), tty()) else {
+                println!("caisson : pas de console tty1");
+                return;
+            };
+            let mut commande = std::process::Command::new("/init");
+            commande.arg(ARGUMENT_ECRAN).stdin(a).stdout(b).stderr(c);
+            // SAFETY: entre fork et exec, seulement des appels système directs (rien n'est alloué).
+            unsafe {
+                commande.pre_exec(|| {
+                    appel(112, [0; 5]); // setsid
+                    appel(16, [0, 0x540E, 1, 0, 0]); // ioctl(0, TIOCSCTTY, 1)
+                    Ok(())
+                });
+            }
+            if commande.status().is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(ARGUMENT_ECRAN) {
+        ECRAN.store(true, std::sync::atomic::Ordering::Relaxed);
+        println!("Caisson VoxelAsm : ecran graphique (F12 dans le monde : retour au terminal).");
+        coquille();
+        return;
+    }
     monter("devtmpfs", "/dev", "devtmpfs");
     monter("proc", "/proc", "proc");
     monter("sysfs", "/sys", "sysfs");
@@ -456,5 +496,6 @@ fn main() {
         essai();
         arreter(false);
     }
+    coquille_ecran();
     coquille();
 }

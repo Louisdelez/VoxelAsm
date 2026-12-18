@@ -570,6 +570,14 @@ Fait :
   l'`init` formate le disque vierge en ext2 (formateur à lui : busybox n'en a pas), le monte sur `/disque`,
   y copie Alpine au premier `alpine` (ce qu'`apk` installe est donc gardé), et le démonte avant l'arrêt.
   Commande `disque`.
+- **L'écran graphique du caisson** : une mémoire d'image de 1024 × 768 en haut de la mémoire de l'invité,
+  réservée et annoncée comme celle d'un firmware (`screen_info`) ; Linux s'en sert seul (`vesafb`, console
+  `fbcon`), sans carte graphique émulée. Le programme la recopie sur l'écran de la machine (`caisson::ECRAN`,
+  15 images par seconde) ; F12 passe du terminal à l'écran graphique et revient. Le clavier : un contrôleur
+  8042 émulé (`noyau/src/hyperviseur/clavier.rs`, ports 0x60/0x64, interruption 1 ; pilotes `i8042` et
+  `atkbd` du noyau de Debian), qui reçoit les touches du monde traduites en codes PS/2 (`caisson::CLAVIER`,
+  `voxel::caisson::codes_ps2`). L'`init` y lance une seconde coquille (`tty1`), où `alpine` donne la vraie
+  console d'Alpine. Clavier américain pour l'instant ; pas de souris.
 - Appel `CAISSON` (49, `appels` version 8), erreur `EVIRTUALISATION` ; module `voxel::caisson`.
 - `make qemu-test` : 377/377 (22 vérifications nouvelles) dans un processeur AMD émulé (TCG, `+svm,+npt`) :
   l'invité d'essai, Linux seul (son essai : processeur vu, fichiers, deux fils, extinction), puis le caisson du
@@ -581,9 +589,11 @@ Fait :
   certificat d'une racine inconnue refusé, puis, la racine d'essai ajoutée, 1,5 Mo reçus d'`openssl s_server`.
   Alpine : 394/394 (4 de plus) : sa version, `apk`, et son `wget` contre le serveur d'essai (les essais
   automatiques restent sans Internet). Disque : 400/400 (6 de plus) : Linux le voit, le formate, y copie
-  Alpine, y écrit un fichier, redémarre et le relit ; démonté proprement.
+  Alpine, y écrit un fichier, redémarre et le relit ; démonté proprement. Écran graphique : 405/405 (5 de
+  plus) : Linux prend l'écran et le clavier, une commande tapée au clavier PS/2 sur `tty1` écrit un fichier
+  relu depuis le terminal.
 
-Pas encore : un écran virtio (graphique), plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
+Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q), plusieurs processeurs virtuels, Windows (il faudrait un firmware et un PC
 émulé plus complet), et VT-x sur vraie machine.
 
 #### Phase P — Compatibilité et autonomie ⬜

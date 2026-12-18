@@ -165,6 +165,27 @@ fn appel_caisson(a: [u64; 6], p: &Processus, e: &Espace) -> R {
                 Err(_) => Err(-ETROP),
             }
         }
+        caisson::ECRAN => {
+            if a[3] as usize != caisson::ECRAN_OCTETS {
+                return Err(-EINVALIDE);
+            }
+            let mut x = vec![0; caisson::ECRAN_OCTETS];
+            if !c.image(&mut x) || !e.ecrire(a[2], &x) {
+                return Err(-EINVALIDE);
+            }
+            Ok(0)
+        }
+        caisson::CLAVIER => {
+            if a[3] > 256 {
+                return Err(-ETROP);
+            }
+            let mut d = vec![0; a[3] as usize];
+            if !e.lire(a[2], &mut d) {
+                return Err(-EINVALIDE);
+            }
+            console.clavier.prendre().extend(d);
+            Ok(0)
+        }
         caisson::DISQUE_FINIR => {
             let Some(d) = &c.disque else { return Err(-EINVALIDE) };
             if a[3] < 5 || a[3] as usize > 5 + (2 << 20) {
@@ -371,7 +392,8 @@ pub struct Processus {
     ligne: Verrou<String>,
     pub pages: AtomicU64,
     /// Image du programme (appel `ecran`) : mémoire, largeur, hauteur ; et le numéro de la dernière montrée.
-    ecran: Verrou<Option<(Arc<Partage>, u32, u32)>>,
+    /// Son image : mémoire partagée avec le monde, largeur, hauteur, adresse chez le programme.
+    ecran: Verrou<Option<(Arc<Partage>, u32, u32, u64)>>,
     images: AtomicU64,
     /// Entrées données par le monde (écran pris en main).
     entrees: Verrou<VecDeque<Entree>>,
@@ -633,7 +655,7 @@ pub fn arreter(pid: u64) -> bool {
 pub fn image(pid: u64, deja: u64, sortie: &mut [u32]) -> Option<(u32, u32, u64)> {
     let p = chercher(pid)?;
     let e = p.ecran.prendre();
-    let (m, l, h) = e.as_ref()?;
+    let (m, l, h, _) = e.as_ref()?;
     let numero = p.images.load(Ordering::Acquire);
     let n = (*l as usize) * (*h as usize);
     if numero != deja && sortie.len() >= n {
@@ -1316,10 +1338,18 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                 return Err(-EINVALIDE);
             }
             let pages = (l * h * 4).div_ceil(PAGE);
+            let mut ecran = p.ecran.prendre();
+            // Une image qui tient dans la précédente la réutilise (même adresse) : changer de taille ne coûte rien.
+            if let Some((m, ml, mh, v)) = ecran.as_mut()
+                && m.cadres.len() as u64 >= pages
+            {
+                (*ml, *mh) = (l as u32, h as u32);
+                return Ok(*v as i64);
+            }
             let m = Partage::new(pages).ok_or(-EMEMOIRE)?;
             let v = e.reserver(pages, Some(m.clone())).ok_or(-EMEMOIRE)?;
             p.pages.store(e.pages.load(Ordering::Relaxed), Ordering::Relaxed);
-            *p.ecran.prendre() = Some((m, l as u32, h as u32));
+            *ecran = Some((m, l as u32, h as u32, v));
             Ok(v as i64)
         }
         MONTRER => {

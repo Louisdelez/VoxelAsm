@@ -93,6 +93,12 @@ demandes arrivent au programme (`disque_demande`, réponse par `disque_finir`), 
 la casse). Le caisson du monde le fait (1 Gio) : son Linux le formate en ext2, le monte sur `/disque` et y
 installe Alpine, qui y garde ce qu'on installe.
 
+Linux a aussi un écran graphique (1024 × 768) : `Caisson::ecran(&mut image)` en copie l'image
+(`ECRAN_LARGEUR` × `ECRAN_HAUTEUR` points), et `Caisson::clavier(&codes_ps2(usage, appuyee))` envoie une
+touche à son clavier PS/2. Dans le caisson du monde, F12 passe de l'un à l'autre. Un programme peut changer la
+taille de son image sans nouvelle mémoire : `ecran::ouvrir` avec une taille qui tient dans la première garde
+la même adresse.
+
 ### Les documents du coffre
 
 Les documents d'une machine sont ceux du **coffre posé contre elle** : sur un côté, dessous ou dessus. Ranger

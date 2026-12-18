@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::carte::CarteReseau;
 use super::disque::{CarteDisque, Disque};
 use super::pc::{Console, Pc};
-use super::{Depart, Fin, Invite, Memoire};
+use super::{Depart, Fin, Invite, Memoire, Vue};
 use crate::horloge;
 
 const PAGE_ZERO: u64 = 0x7000;
@@ -29,8 +29,21 @@ fn l64(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
+/// L'écran de l'invité : une mémoire d'image (32 bits par point, rouge en 16, vert en 8, bleu en 0) en haut de
+/// sa mémoire, réservée dans sa carte e820 et annoncée comme celle d'un firmware (`screen_info`, type VESA) :
+/// Linux s'en sert seul (`simpledrm` ou `simplefb`, puis la console `fbcon`).
+pub const ECRAN_LARGEUR: u64 = appels::caisson::ECRAN_LARGEUR as u64;
+pub const ECRAN_HAUTEUR: u64 = appels::caisson::ECRAN_HAUTEUR as u64;
+pub const ECRAN_OCTETS: u64 = ECRAN_LARGEUR * ECRAN_HAUTEUR * 4;
+
+/// L'adresse de la mémoire d'image d'un invité de `ram` octets (alignée sur 2 Mio).
+pub fn adresse_ecran(ram: u64) -> u64 {
+    (ram - ECRAN_OCTETS) & !(2 * MIO - 1)
+}
+
 /// Place le noyau, le disque mémoire et la ligne de commande dans la mémoire de l'invité ; rend son départ.
-pub fn charger(m: &Memoire, image: &[u8], initrd: &[u8], ligne: &str) -> Result<Depart, String> {
+/// Avec `ecran`, une mémoire d'image ([`adresse_ecran`]).
+pub fn charger(m: &Memoire, image: &[u8], initrd: &[u8], ligne: &str, ecran: bool) -> Result<Depart, String> {
     if image.len() < 0x1000 || &image[0x202..0x206] != b"HdrS" {
         return Err(String::from("pas un noyau Linux (bzImage)"));
     }
@@ -48,7 +61,9 @@ pub fn charger(m: &Memoire, image: &[u8], initrd: &[u8], ligne: &str) -> Result<
     let preferee = l64(image, 0x258);
     let init_size = u64::from(l32(image, 0x260));
     let adresse = if relogeable && preferee >= MIO { preferee } else { MIO };
-    let ram = m.taille();
+    let taille = m.taille();
+    // Linux ne voit comme mémoire que ce qui est sous l'écran.
+    let ram = if ecran { adresse_ecran(taille) } else { taille };
     let fin_noyau = adresse + init_size.max(pm.len() as u64);
     if fin_noyau + initrd.len() as u64 + 8 * MIO > ram {
         return Err(format!("memoire trop petite ({} Mio) pour ce noyau et son disque memoire", ram / MIO));
@@ -84,7 +99,19 @@ pub fn charger(m: &Memoire, image: &[u8], initrd: &[u8], ligne: &str) -> Result<
         bp[0x21C..0x220].copy_from_slice(&(initrd.len() as u32).to_le_bytes());
     }
     // La carte de la mémoire (e820) : 1 = utilisable, 2 = réservée.
-    let carte: [(u64, u64, u32); 4] = [(0, 0x9FC00, 1), (0x9FC00, 0x400, 2), (0xF0000, 0x10000, 2), (MIO, ram - MIO, 1)];
+    let mut carte: Vec<(u64, u64, u32)> = alloc::vec![(0, 0x9FC00, 1), (0x9FC00, 0x400, 2), (0xF0000, 0x10000, 2), (MIO, ram - MIO, 1)];
+    if ecran {
+        carte.push((ram, taille - ram, 2));
+        // screen_info : mémoire d'image linéaire (VIDEO_TYPE_VLFB), x8r8g8b8.
+        bp[0x0F] = 0x23;
+        bp[0x12..0x14].copy_from_slice(&(ECRAN_LARGEUR as u16).to_le_bytes());
+        bp[0x14..0x16].copy_from_slice(&(ECRAN_HAUTEUR as u16).to_le_bytes());
+        bp[0x16..0x18].copy_from_slice(&32u16.to_le_bytes());
+        bp[0x18..0x1C].copy_from_slice(&(ram as u32).to_le_bytes());
+        bp[0x1C..0x20].copy_from_slice(&(((taille - ram) >> 16) as u32).to_le_bytes());
+        bp[0x24..0x26].copy_from_slice(&((ECRAN_LARGEUR * 4) as u16).to_le_bytes());
+        bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 0, 0]);
+    }
     for (i, (debut, taille, genre)) in carte.iter().enumerate() {
         let o = 0x2D0 + 20 * i;
         bp[o..o + 8].copy_from_slice(&debut.to_le_bytes());
@@ -102,10 +129,10 @@ fn vec_zero(n: usize) -> Vec<u8> {
     alloc::vec![0u8; n]
 }
 
-/// La ligne de commande de Linux dans le caisson : console sur le port série, ni ACPI ni APIC ; le bus PCI par
-/// les ports 0xCF8/0xCFC.
-pub const LIGNE_BASE: &str = "console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 acpi=off noapic nolapic pci=conf1 \
-    tsc=reliable nokaslr i8042.noaux i8042.nokbd panic=-1 rdinit=/init";
+/// La ligne de commande de Linux dans le caisson : consoles sur l'écran et sur le port série, ni ACPI ni APIC ;
+/// le bus PCI par les ports 0xCF8/0xCFC ; le clavier PS/2 sans souris.
+pub const LIGNE_BASE: &str = "console=tty0 console=ttyS0,115200 earlyprintk=serial,ttyS0,115200 acpi=off noapic nolapic pci=conf1 \
+    tsc=reliable nokaslr i8042.noaux i8042.nopnp panic=-1 rdinit=/init";
 
 /// Un Linux qui tourne dans un caisson ; il s'arrête quand on le lâche.
 pub struct Caisson {
@@ -114,6 +141,16 @@ pub struct Caisson {
     pub reseau: bool,
     /// Son disque : ses demandes, pour le programme.
     pub disque: Option<Arc<Disque>>,
+    /// Sa mémoire, pour lire son écran (à [`adresse_ecran`]).
+    pub memoire: Vue,
+    pub ecran: u64,
+}
+
+impl Caisson {
+    /// Copie l'image de son écran ([`ECRAN_LARGEUR`] × [`ECRAN_HAUTEUR`] points de 32 bits).
+    pub fn image(&self, sortie: &mut [u8]) -> bool {
+        sortie.len() as u64 == ECRAN_OCTETS && self.memoire.lire(self.ecran, sortie)
+    }
 }
 
 impl Drop for Caisson {
@@ -139,7 +176,9 @@ pub fn demarrer(
     // L'invité lit le même TSC que l'hôte : sa fréquence, déjà mesurée par le noyau, lui évite de l'étalonner
     // (avec la minuterie émulée, chaque lecture sort vers l'hôte et l'étalonnage échoue).
     let ligne = format!("{ligne} tsc_early_khz={}", horloge::tsc_hz() / 1000);
-    let depart = charger(&invite.memoire, &image, &initrd, &ligne)?;
+    let depart = charger(&invite.memoire, &image, &initrd, &ligne, true)?;
+    let ecran = adresse_ecran(invite.memoire.taille());
+    let memoire = invite.memoire.vue();
     drop((image, initrd));
     invite.demarrer_long(&depart);
     let console = Console::nouvelle();
@@ -158,7 +197,7 @@ pub fn demarrer(
     let pc = Pc::nouveau(console.clone(), journal, carte, carte_disque);
     let tache = Box::into_raw(Box::new((invite, pc, console.clone())));
     crate::taches::lancer_flottant("caisson", tourner, tache as usize);
-    Ok(Caisson { console, reseau, disque })
+    Ok(Caisson { console, reseau, disque, memoire, ecran })
 }
 
 /// Lit un fichier du système (`/SYSTEME/…`).

@@ -91,7 +91,8 @@ pub const POSITIONNER: u64 = 31;
 pub const DATE: u64 = 32;
 /// `ecran(largeur, hauteur)` → adresse de l'image du programme : `largeur × hauteur` pixels de 32 bits
 /// (`0x00RRVVBB`), ligne par ligne. Le monde la montre sur l'écran posé où tourne le programme. Au plus
-/// [`ECRAN_LARGEUR_MAX`] × [`ECRAN_HAUTEUR_MAX`] ; un nouvel appel remplace l'image précédente.
+/// [`ECRAN_LARGEUR_MAX`] × [`ECRAN_HAUTEUR_MAX`] ; un nouvel appel remplace l'image précédente (une image qui
+/// tient dans la précédente en garde la mémoire et l'adresse).
 pub const ECRAN: u64 = 33;
 /// `montrer()` : l'image est prête, le monde peut la prendre.
 pub const MONTRER: u64 = 34;
@@ -172,6 +173,16 @@ pub mod caisson {
     pub const DISQUE_DEMANDE: u64 = 6;
     /// `(DISQUE_FINIR, objet, tampon, n)` : `[id: u32, ok: u8]`, suivis des octets lus pour [`DISQUE_LIRE`] (tous).
     pub const DISQUE_FINIR: u64 = 7;
+    /// `(ECRAN, objet, tampon, capacité)` : copie l'image de l'écran de Linux ([`ECRAN_LARGEUR`] ×
+    /// [`ECRAN_HAUTEUR`] points `0x00RRVVBB`, ligne par ligne ; la capacité doit être exactement
+    /// [`ECRAN_OCTETS`]). Linux s'en sert comme d'un écran laissé par le firmware (console graphique `tty1`…).
+    pub const ECRAN: u64 = 8;
+    /// `(CLAVIER, objet, tampon, n)` : des octets de codes de touches (jeu 1 : appui, relâché avec le bit 7,
+    /// `0xE0` devant les touches étendues) pour le clavier PS/2 de Linux (au plus 256).
+    pub const CLAVIER: u64 = 9;
+    pub const ECRAN_LARGEUR: usize = 1024;
+    pub const ECRAN_HAUTEUR: usize = 768;
+    pub const ECRAN_OCTETS: usize = ECRAN_LARGEUR * ECRAN_HAUTEUR * 4;
     /// Les opérations des demandes du disque.
     pub const DISQUE_LIRE: u8 = 0;
     pub const DISQUE_ECRIRE: u8 = 1;
