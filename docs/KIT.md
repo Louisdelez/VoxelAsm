@@ -218,7 +218,8 @@ Pour un programme lié dynamiquement, ses bibliothèques sont cherchées dans la
 `/SYSTEME/LINUX` (`/lib/…` y est `/SYSTEME/LINUX/lib/…`) : musl y est déjà, avec busybox. Il reçoit ses arguments et
 son environnement comme sous Linux ; ce qu'il écrit sur la sortie va au journal ; ses fichiers sont ceux des
 volumes (`/SYSTEME/…`, `NOM:/…`), avec les droits que la machine lui donne ; fils, verrous, temps et mémoire
-marchent comme d'habitude. Pas encore : `fork`/`execve`, tubes, signaux, écran (un
+marchent comme d'habitude, et aussi `fork`, `execve`, les tubes : la coquille de busybox tourne
+(`busybox sh -c '… | …'`). Pas encore : signaux, terminal, écran (un
 programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 

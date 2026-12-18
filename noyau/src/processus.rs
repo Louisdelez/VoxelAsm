@@ -55,6 +55,8 @@ enum Objet {
     Caisson(Arc<crate::hyperviseur::linux::Caisson>),
     /// Un dossier ouvert par un programme Linux (ses entrées, pour `getdents64`).
     Dossier(Arc<Exclusif<linux::Dossier>>),
+    /// Un bout de tube (`pipe` des programmes Linux).
+    Tube(Arc<linux::BoutTube>),
 }
 
 /// L'appel `CAISSON` : démarrer Linux, lire et taper sur sa console, répondre à ses demandes de fichiers.
@@ -412,6 +414,8 @@ pub struct Processus {
     prochaine_demande: AtomicU64,
     /// Un programme Linux : ses appels système sont ceux de Linux ([`linux`]).
     linux: Option<linux::Linux>,
+    /// Signalé quand un de ses enfants finit (`wait4` de Linux).
+    signal_enfants: Signal,
 }
 
 impl Processus {
@@ -586,10 +590,28 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         (entree, pile, [adresse_args, args.len() as u64], None)
     };
     drop(donnees);
-    let pid = PROCHAIN_PID.fetch_add(1, Ordering::Relaxed);
     let mut table = vec![Some(Objet::Entree), Some(Objet::Sortie), Some(Objet::Sortie)];
     let transmis = objets.len() as u64;
     table.extend(objets.into_iter().map(Some));
+    let p = creer(nom, parent, droits, &espace, table, linux);
+    journal!(
+        "Processus {} : {} lancé{}, {} Kio, droits {:#x}, entrée {:#x}\n",
+        p.pid,
+        p.nom,
+        if p.linux.is_some() { " (programme Linux)" } else { "" },
+        espace.pages.load(Ordering::Relaxed) * 4,
+        droits,
+        entree
+    );
+    let pid = p.pid;
+    let depart = if p.linux.is_some() { [0; 3] } else { [depart[0], depart[1], transmis] };
+    taches::lancer_fil(p, espace, entree, pile, depart);
+    Ok(pid as i64)
+}
+
+/// Un processus neuf (un fil compté, à lancer par l'appelant), inscrit dans la table des processus.
+fn creer(nom: String, parent: u64, droits: u32, espace: &Arc<Espace>, table: Vec<Option<Objet>>, linux: Option<linux::Linux>) -> Arc<Processus> {
+    let pid = PROCHAIN_PID.fetch_add(1, Ordering::Relaxed);
     let p = Arc::new(Processus {
         pid,
         nom,
@@ -618,22 +640,12 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         signal_reponses: Signal::new(),
         prochaine_demande: AtomicU64::new(1),
         linux,
+        signal_enfants: Signal::new(),
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
     LANCES.fetch_add(1, Ordering::Relaxed);
-    journal!(
-        "Processus {} : {} lancé{}, {} Kio, droits {:#x}, entrée {:#x}\n",
-        pid,
-        p.nom,
-        if p.linux.is_some() { " (programme Linux)" } else { "" },
-        espace.pages.load(Ordering::Relaxed) * 4,
-        droits,
-        entree
-    );
-    let depart = if p.linux.is_some() { [0; 3] } else { [depart[0], depart[1], transmis] };
-    taches::lancer_fil(p, espace, entree, pile, depart);
-    Ok(pid as i64)
+    p
 }
 
 /// Lancé par le noyau (parent 0).
@@ -748,12 +760,18 @@ pub fn attendre(pid: u64) -> Option<i64> {
 
 // --- Fins -------------------------------------------------------------------------------------------------------
 
-/// Fin du fil qui appelle ; le dernier fil termine le processus.
-fn terminer_fil(p: &Arc<Processus>) -> ! {
+/// Rendu par un appel système qui doit finir le fil : le fil finit une fois sorti de l'appel ([`terminer`]).
+const FIN_DU_FIL: i64 = i64::MIN;
+
+/// Fin du fil qui appelle ; le dernier fil termine le processus. Ne revient pas : rien de ce que tiennent les
+/// fonctions appelantes n'est rendu, d'où `p` pris par valeur, et l'appel fait d'aussi haut que possible (une
+/// copie d'`Arc` oubliée plus bas garderait l'espace du processus pour toujours).
+fn terminer(p: Arc<Processus>) -> ! {
     cpu::permettre_interruptions();
     if p.fils.fetch_sub(1, Ordering::AcqRel) == 1 {
-        finir_processus(p);
+        finir_processus(&p);
     }
+    drop(p);
     taches::finir()
 }
 
@@ -789,8 +807,12 @@ fn finir_processus(p: &Arc<Processus>) {
         t.remove(&p.pid);
     }
     p.fini.store(true, Ordering::Release);
+    let parent = t.get(&parent).cloned();
     drop(t);
     p.fin.signaler();
+    if let Some(x) = parent {
+        x.signal_enfants.signaler();
+    }
 }
 
 // --- Sortie -----------------------------------------------------------------------------------------------------
@@ -835,29 +857,30 @@ pub fn avant_retour(cadre: &mut Cadre) {
     let t = taches::courante();
     let Some(p) = t.processus.clone() else { return };
     if p.mourant() {
-        terminer_fil(&p);
+        terminer(p);
     }
     let en_attente = p.signaux.load(Ordering::Acquire) & !t.masque.load(Ordering::Relaxed);
     if en_attente != 0 {
         let s = en_attente.trailing_zeros();
-        if p.signaux.fetch_and(!(1 << s), Ordering::AcqRel) & (1 << s) != 0 {
-            donner_signal(&p, cadre, s, 0, false);
+        if p.signaux.fetch_and(!(1 << s), Ordering::AcqRel) & (1 << s) != 0 && donner_signal(&p, cadre, s, 0, false) {
+            terminer(p);
         }
     }
 }
 
-/// Donne le signal `s` au fil qui tourne (`faute` : venu d'une exception, qu'on ne peut pas ignorer).
-fn donner_signal(p: &Arc<Processus>, cadre: &mut Cadre, s: u32, adresse: u64, faute: bool) {
+/// Donne le signal `s` au fil qui tourne (`faute` : venu d'une exception, qu'on ne peut pas ignorer) ; vrai si
+/// le processus doit finir (à l'appelant de [`terminer`] le fil).
+fn donner_signal(p: &Processus, cadre: &mut Cadre, s: u32, adresse: u64, faute: bool) -> bool {
     let t = taches::courante();
     let g = p.gestionnaires[s as usize].load(Ordering::Acquire);
     if g == 1 && !faute {
-        return;
+        return false;
     }
     let deja = t.masque.load(Ordering::Relaxed) & (1 << s) != 0;
     if g <= 1 || deja {
         ARRETES.fetch_add(1, Ordering::Relaxed);
         p.mourir(FIN_PAR_SIGNAL + i64::from(s));
-        terminer_fil(p);
+        return true;
     }
     // Le contexte sur la pile du fil (sous la zone rouge de 128 octets), puis le gestionnaire.
     let ctx = Contexte {
@@ -893,7 +916,7 @@ fn donner_signal(p: &Arc<Processus>, cadre: &mut Cadre, s: u32, adresse: u64, fa
     if !espace.ecrire(place, octets) || !espace.ecrire(place - 8, &0u64.to_le_bytes()) {
         ARRETES.fetch_add(1, Ordering::Relaxed);
         p.mourir(FIN_PAR_SIGNAL + i64::from(s));
-        terminer_fil(p);
+        return true;
     }
     t.masque.fetch_or(1 << s, Ordering::Relaxed);
     cadre.rip = g;
@@ -901,6 +924,7 @@ fn donner_signal(p: &Arc<Processus>, cadre: &mut Cadre, s: u32, adresse: u64, fa
     cadre.rsi = place;
     cadre.rsp = place - 8;
     cadre.rflags = 0x202;
+    false
 }
 
 /// Exception venue d'un programme : un signal pour lui (arrêt s'il ne le gère pas).
@@ -923,7 +947,9 @@ pub fn faute(cadre: &mut Cadre) {
         adresse,
         cadre.code
     );
-    donner_signal(&p, cadre, s, adresse, true);
+    if donner_signal(&p, cadre, s, adresse, true) {
+        terminer(p);
+    }
 }
 
 fn envoyer_signal(cible: &Processus, s: u32) {
@@ -997,25 +1023,33 @@ pub fn appel(cadre: &mut Cadre) {
     cpu::permettre_interruptions();
     let p = processus_courant();
     if p.linux.is_some() {
-        linux::appel(cadre, &p);
+        if linux::appel(cadre, &p) {
+            terminer(p);
+        }
         return;
     }
     drop(p);
     let n = cadre.rax;
     let r = match n {
         RETOUR_SIGNAL => {
-            retour_signal(cadre);
+            if retour_signal(cadre) {
+                terminer(processus_courant());
+            }
             return;
         }
         _ => executer(n, [cadre.rdi, cadre.rsi, cadre.rdx, cadre.r10, cadre.r8, cadre.r9]),
     };
+    if r == Err(FIN_DU_FIL) {
+        terminer(processus_courant());
+    }
     cadre.rax = match r {
         Ok(v) => v as u64,
         Err(e) => e as u64,
     };
 }
 
-fn retour_signal(cadre: &mut Cadre) {
+/// Retour d'un gestionnaire de signal ; vrai si le processus doit finir (contexte illisible).
+fn retour_signal(cadre: &mut Cadre) -> bool {
     let t = taches::courante();
     let p = processus_courant();
     let mut ctx = Contexte::default();
@@ -1023,7 +1057,7 @@ fn retour_signal(cadre: &mut Cadre) {
     if !t.espace.as_ref().unwrap().lire(cadre.rdi, octets) || ctx.rip >= FIN_UTILISATEUR || ctx.signal >= u64::from(SIGNAUX) {
         ARRETES.fetch_add(1, Ordering::Relaxed);
         p.mourir(FIN_PAR_SIGNAL + i64::from(SIGNAL_MEMOIRE));
-        terminer_fil(&p);
+        return true;
     }
     t.masque.fetch_and(!(1 << ctx.signal), Ordering::Relaxed);
     // MXCSR sans les bits réservés (sinon `fxrstor` ferait une faute dans le noyau).
@@ -1049,6 +1083,7 @@ fn retour_signal(cadre: &mut Cadre) {
     cadre.rsp = ctx.rsp;
     // Drapeaux du calcul et direction seulement ; interruptions toujours permises.
     cadre.rflags = (ctx.rflags & 0xCD5) | 0x202;
+    false
 }
 
 /// Bits de MXCSR que ce processeur accepte.
@@ -1142,7 +1177,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
     match n {
         QUITTER => {
             p.mourir(a[0] as i64);
-            terminer_fil(&p);
+            Err(FIN_DU_FIL)
         }
         ECRIRE => {
             let n = a[2].min(1 << 20) as usize;
@@ -1228,7 +1263,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             p.fils.fetch_add(1, Ordering::AcqRel);
             Ok(taches::lancer_fil(p.clone(), e, a[0], a[1], [a[2], 0, 0]) as i64)
         }
-        FIN_FIL => terminer_fil(&p),
+        FIN_FIL => Err(FIN_DU_FIL),
         GERER_SIGNAL => {
             let s = a[0] as u32;
             if s == 0 || s >= SIGNAUX || s == SIGNAL_TUER || (a[1] > 1 && a[1] >= FIN_UTILISATEUR) {

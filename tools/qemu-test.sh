@@ -702,12 +702,21 @@ verifier $P "Programme LINUXESSAI \\(processus [0-9]+\\) : code 0" "programme Li
 verifier $P "\\[busybox\\] bonjour depuis busybox d'Alpine" "programme Linux lié dynamiquement : busybox d'Alpine et son interprète musl"
 ALPINE_VERSION=$(cat build/esp/VOXELASM/A/LINUX/etc/alpine-release)
 verifier $P "\\[busybox\\] $ALPINE_VERSION" "programme Linux lié dynamiquement : fichier de la racine de Linux (/etc/alpine-release)"
-verifier $P "\\[busybox\\] -rw-r--r-- +1 root +root +670312 .+ ld-musl-x86_64.so.1" "programme Linux lié dynamiquement : ls -l (dossier, stat)"
+verifier $P "\\[busybox\\] -rwxr-xr-x +1 root +root +670312 .+ ld-musl-x86_64.so.1" "programme Linux lié dynamiquement : ls -l (dossier, stat)"
+verifier $P "\\[busybox\\] lrwxrwxrwx .+ libc.musl-x86_64.so.1 -> ld-musl-x86_64.so.1" "programme Linux : lien symbolique émulé (lstat, readlink)"
 MUSL_SHA=$(shasum -a 256 build/esp/VOXELASM/A/LINUX/lib/ld-musl-x86_64.so.1 | cut -c1-64)
 verifier $P "\\[busybox\\] $MUSL_SHA  /lib/ld-musl-x86_64.so.1" "programme Linux lié dynamiquement : sha256sum de 670 Kio, comme sur le Mac"
 verifier $P "Programme /SYSTEME/LINUX/bin/busybox \\(processus [0-9]+\\) : code 0" "programme Linux lié dynamiquement : fini normalement"
+verifier $P "\\[busybox\\] mots : 3" "coquille de busybox : tube, sous-coquille \\$(…), fork, execve, wait4"
+NB_BIN=$(ls build/esp/VOXELASM/A/LINUX/bin | wc -l | tr -d ' ')
+verifier $P "\\[busybox\\] dans /bin : $NB_BIN" "coquille de busybox : ls | wc -l (commandes trouvées par des liens émulés)"
+verifier $P "\\[busybox\\] PRETTY_NAME=\"ALPINE LINUX V" "coquille de busybox : grep | tr, lien relatif suivi (/etc/os-release)"
+verifier $P "\\[busybox\\] coquille finie : x86_64" "coquille de busybox : uname dans \\$(…)"
+verifier $P "Processus [0-9]+ : execve /SYSTEME/LINUX/bin/busybox" "coquille de busybox : execve"
+verifier $P "Programme /SYSTEME/LINUX/bin/busybox \\(processus [0-9]+\\) : code 3" "coquille de busybox : exit 3"
 for j in demarrage demarrage-6g; do
-    verifier $j "Programmes : 15 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : espaces memoire tous rendus" "$j : espaces mémoire de tous les programmes finis rendus"
+    verifier $j "Programmes : 25 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"

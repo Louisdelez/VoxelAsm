@@ -12,10 +12,16 @@
 //!
 //! La racine des chemins de Linux : `/SYSTEME`, `/RELEVE` et `NOM:/…` restent ceux du système ; tout autre
 //! chemin absolu (`/lib/…`, `/etc/…`) est pris dans `/SYSTEME/LINUX` (fichiers d'Alpine qu'y met `make`).
-//! Pas encore : `fork` et `execve`, les tubes, les signaux (`kill` sur soi-même arrête le processus ; les
-//! gestionnaires sont acceptés et jamais appelés).
+//! Les liens symboliques n'existent pas en FAT32 : un lien est un petit fichier qui commence par [`LIEN`] et
+//! contient sa cible (`tools/racine-linux.py` en fait pour les commandes de busybox) ; `open`, `stat`,
+//! `execve`… le suivent, `lstat` et `readlink` le montrent.
+//!
+//! Processus : `fork` copie l'espace (pages recopiées, objets partagés comme sous Linux), `execve` charge un
+//! autre programme dans le même processus (nouvel espace, fil neuf ; objets `O_CLOEXEC` fermés), `wait4`
+//! attend un enfant ; `pipe` donne un tube (octets, fin de lecture quand plus personne n'écrit).
+//! Pas encore : les signaux (`kill` arrête ; les gestionnaires sont acceptés et jamais appelés), un terminal.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -27,8 +33,9 @@ use appels::{DROIT_ECRIRE, DROIT_LIRE, FIN_UTILISATEUR, AJOUT, ECRITURE, LECTURE
 
 use super::{
     ARRETES, Exclusif, Objet, Processus, Verrou, attendre_sur, ecrire_objet, erreur_fat, exiger, lire_objet, ouvrir_fichier, resoudre,
-    seau, terminer_fil, u16_, u32_, u64_,
+    FIN_DU_FIL, seau, u16_, u32_, u64_,
 };
+use crate::taches::Signal;
 use crate::espace::Espace;
 use crate::interruptions::Cadre;
 use crate::memoire::{self, PAGE};
@@ -42,7 +49,73 @@ pub struct Linux {
     dossier: Verrou<String>,
     /// Les appels inconnus déjà notés au journal.
     inconnus: Verrou<BTreeSet<u64>>,
+    /// Les objets fermés par `execve` (`O_CLOEXEC`, `FD_CLOEXEC`).
+    fermer_exec: Verrou<BTreeSet<usize>>,
 }
+
+impl Linux {
+    fn new(tas: u64) -> Linux {
+        Linux {
+            tas: Verrou::new((tas, tas)),
+            dossier: Verrou::new(String::from("/SYSTEME")),
+            inconnus: Verrou::new(BTreeSet::new()),
+            fermer_exec: Verrou::new(BTreeSet::new()),
+        }
+    }
+
+    /// L'état d'un enfant (`fork`) : le même.
+    fn dupliquer(&self) -> Linux {
+        Linux {
+            tas: Verrou::new(*self.tas.prendre()),
+            dossier: Verrou::new(self.dossier.prendre().clone()),
+            inconnus: Verrou::new(self.inconnus.prendre().clone()),
+            fermer_exec: Verrou::new(self.fermer_exec.prendre().clone()),
+        }
+    }
+
+    /// Cet objet sera-t-il fermé par `execve` ?
+    fn marquer(&self, fd: i64, fermer: bool) {
+        let mut f = self.fermer_exec.prendre();
+        if fermer {
+            f.insert(fd as usize);
+        } else {
+            f.remove(&(fd as usize));
+        }
+    }
+}
+
+/// Un tube : des octets en file, et combien de bouts de lecture et d'écriture sont encore ouverts.
+pub struct Tube {
+    octets: Verrou<VecDeque<u8>>,
+    lecteurs: AtomicU32,
+    ecrivains: AtomicU32,
+    signal: Signal,
+}
+
+/// Un bout de tube ; il se ferme quand plus personne ne le tient (copies par `dup` et `fork` comprises).
+pub struct BoutTube {
+    tube: Arc<Tube>,
+    ecriture: bool,
+}
+
+impl Drop for BoutTube {
+    fn drop(&mut self) {
+        if self.ecriture {
+            self.tube.ecrivains.fetch_sub(1, Ordering::AcqRel);
+        } else {
+            self.tube.lecteurs.fetch_sub(1, Ordering::AcqRel);
+        }
+        self.tube.signal.signaler();
+    }
+}
+
+/// `open`, `pipe2`, `dup3` : fermé par `execve`.
+const O_CLOEXEC: u64 = 0x8_0000;
+/// Au plus tant d'octets en attente dans un tube (comme Linux).
+const TUBE_MAX: usize = 65536;
+
+/// Le début d'un lien symbolique émulé (voir le début du module).
+const LIEN: &[u8] = b"!<voxlien>";
 
 /// Un dossier ouvert (`getdents64`) : ses entrées (nom, dossier ?) et la prochaine à rendre.
 pub struct Dossier {
@@ -89,6 +162,10 @@ const ESPIPE: i64 = 29;
 const ERANGE: i64 = 34;
 const ENOSYS: i64 = 38;
 const ENOTEMPTY: i64 = 39;
+const ELOOP: i64 = 40;
+const ENOEXEC: i64 = 8;
+const EMFILE: i64 = 24;
+const EPIPE: i64 = 32;
 const ETIMEDOUT: i64 = 110;
 
 /// Une erreur du système (`-EXXX` de `appels`) en erreur de Linux (`-errno`).
@@ -194,9 +271,56 @@ fn charger_elf(espace: &Espace, d: &[u8], base_relogeable: u64) -> Result<Charge
     Ok(Charge { phdr, phentsize: phentsize as u64, phnum: phnum as u64, entree: base + u64_(d, 24), fin, interprete })
 }
 
+/// L'environnement de départ d'un programme Linux lancé par le système.
+const ENVIRONNEMENT: [&str; 4] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "TERM=dumb", "LANG=C.UTF-8"];
+
+/// Les arguments d'un programme lancé par le système : séparés par des espaces, sauf entre '…' ou "…".
+fn decouper(s: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut courant = String::new();
+    let mut dans = false;
+    let mut guillemet = None;
+    for c in s.chars() {
+        match guillemet {
+            Some(g) if c == g => guillemet = None,
+            Some(_) => courant.push(c),
+            None if c == '\'' || c == '"' => {
+                guillemet = Some(c);
+                dans = true;
+            }
+            None if c.is_whitespace() => {
+                if dans {
+                    v.push(core::mem::take(&mut courant));
+                    dans = false;
+                }
+            }
+            None => {
+                courant.push(c);
+                dans = true;
+            }
+        }
+    }
+    if dans {
+        v.push(courant);
+    }
+    v
+}
+
+/// Charge un programme Linux lancé par le système (`nom` et ses arguments, l'environnement de départ).
+pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<(u64, u64, Linux), i64> {
+    let mut argv = alloc::vec![String::from(nom)];
+    argv.extend(decouper(arguments));
+    let envp: Vec<String> = ENVIRONNEMENT.iter().map(|e| String::from(*e)).collect();
+    charger_avec(p_droits, espace, d, &argv, &envp, nom)
+}
+
 /// Charge un programme Linux (et son interprète s'il est lié dynamiquement) et prépare sa pile de départ ;
 /// rend (entrée, pile, état).
-pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<(u64, u64, Linux), i64> {
+fn charger_avec(p_droits: u32, espace: &Espace, d: &[u8], arguments: &[String], environnement: &[String], nom: &str) -> Result<(u64, u64, Linux), i64> {
+    let volume_args: usize = arguments.iter().chain(environnement).map(|s| s.len() + 1).sum();
+    if volume_args > 256 * 1024 || arguments.len() + environnement.len() > 8192 {
+        return Err(-appels::ETROP);
+    }
     let c = charger_elf(espace, d, BASE_RELOGEABLE)?;
     let tas = c.fin.next_multiple_of(PAGE);
     // L'interprète (`ld-musl-x86_64.so.1`…) : c'est lui qui démarre, et il saute ensuite à `AT_ENTRY`.
@@ -235,12 +359,9 @@ pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &
         v.push(0);
         v
     };
-    let mut argv: Vec<u64> = Vec::new();
-    argv.push(poser(&z(nom)));
-    for a in arguments.split_whitespace() {
-        argv.push(poser(&z(a)));
-    }
-    let envp: Vec<u64> = ["PATH=/SYSTEME/PROGRAMMES", "HOME=/SYSTEME", "TERM=dumb", "LANG=C.UTF-8"].iter().map(|e| poser(&z(e))).collect();
+    let execfn = poser(&z(nom));
+    let argv: Vec<u64> = arguments.iter().map(|a| poser(&z(a))).collect();
+    let envp: Vec<u64> = environnement.iter().map(|e| poser(&z(e))).collect();
     let plateforme = poser(b"x86_64\0");
     let hasard: Vec<u8> = (0..2).flat_map(|_| cpu::aleatoire().to_le_bytes()).collect();
     let aleatoire = poser(&hasard);
@@ -261,7 +382,7 @@ pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &
         (17, 100),
         (23, 0),
         (25, aleatoire),
-        (31, argv[0]),
+        (31, execfn),
     ];
     let mut mots: Vec<u64> = Vec::new();
     mots.push(argv.len() as u64);
@@ -278,8 +399,7 @@ pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &
     if haut - pile > PILE_PAGES * PAGE / 2 || !espace.ecrire(pile, &octets) {
         return Err(-appels::ETROP);
     }
-    let linux = Linux { tas: Verrou::new((tas, tas)), dossier: Verrou::new(String::from("/SYSTEME")), inconnus: Verrou::new(BTreeSet::new()) };
-    Ok((depart, pile, linux))
+    Ok((depart, pile, Linux::new(tas)))
 }
 
 // --- Aides ---------------------------------------------------------------------------------------------------
@@ -326,6 +446,43 @@ fn chemin_racine(c: &str) -> String {
 /// résolus.
 fn chemin(l: &Linux, c: &str) -> String {
     let complet = if c.starts_with('/') || c.contains(":/") { chemin_racine(c) } else { format!("{}/{}", &*l.dossier.prendre(), c) };
+    normaliser(&complet)
+}
+
+/// La cible d'un lien émulé (chemin du système), si `c` en est un.
+fn lien(c: &str) -> Option<String> {
+    let (volume, f) = resoudre(c).ok()?;
+    let x = volume.decrire(&f).ok()?;
+    if x.dossier || (x.taille as usize) <= LIEN.len() || x.taille > 1024 {
+        return None;
+    }
+    let d = volume.lire(&f).ok()?;
+    let cible = d.strip_prefix(LIEN)?;
+    String::from_utf8(cible.to_vec()).ok()
+}
+
+/// Où mène la cible `cible` d'un lien placé en `c` (relative à son dossier, ou absolue dans la racine).
+fn cible_de(c: &str, cible: &str) -> String {
+    if cible.starts_with('/') {
+        normaliser(&chemin_racine(cible))
+    } else {
+        normaliser(&format!("{}/{}", &c[..c.rfind('/').unwrap_or(0)], cible))
+    }
+}
+
+/// Le chemin, liens suivis (au plus huit de suite).
+fn suivre(mut c: String) -> Result<String, i64> {
+    for _ in 0..8 {
+        match lien(&c) {
+            Some(x) => c = cible_de(&c, &x),
+            None => return Ok(c),
+        }
+    }
+    Err(-ELOOP)
+}
+
+/// `.` et `..` résolus, `/` en double retirés (le préfixe `NOM:` gardé).
+fn normaliser(complet: &str) -> String {
     let (prefixe, reste) = match complet.find(":/") {
         Some(i) => (&complet[..i + 1], &complet[i + 1..]),
         None => ("", &complet[..]),
@@ -343,17 +500,34 @@ fn chemin(l: &Linux, c: &str) -> String {
     format!("{}/{}", prefixe, parties.join("/"))
 }
 
-/// Ce qu'est un chemin : `Some(Some(taille))` un fichier, `Some(None)` un dossier, `None` rien.
+/// Ce qu'est un chemin (du système, liens non suivis) : `Some(taille)` un fichier, `None` un dossier.
 fn nature(p: &Processus, c: &str) -> Result<Option<u64>, i64> {
     exiger(p, DROIT_LIRE)?;
     let (volume, c) = resoudre(c)?;
-    if c == "/" || c.is_empty() || volume.lister(&c).is_ok() {
+    if c == "/" || c.is_empty() {
         return Ok(None);
     }
-    match volume.lire(&c) {
-        Ok(d) => Ok(Some(d.len() as u64)),
+    match volume.decrire(&c) {
+        Ok(x) if x.dossier => Ok(None),
+        Ok(x) => Ok(Some(u64::from(x.taille))),
         Err(x) => Err(erreur_fat(x)),
     }
+}
+
+/// La structure `stat` d'un chemin du système ; `suivre` : celle de la cible d'un lien, sinon celle du lien.
+fn stat_chemin(p: &Processus, c: String, suivre_liens: bool) -> Result<[u8; 144], i64> {
+    let c = if suivre_liens {
+        suivre(c)?
+    } else {
+        if let Some(cible) = lien(&c) {
+            return Ok(stat(S_IFLNK, cible.len() as u64));
+        }
+        c
+    };
+    Ok(match ici(nature(p, &c))? {
+        Some(taille) => stat(S_IFREG, taille),
+        None => stat(S_IFDIR, 4096),
+    })
 }
 
 /// La structure `stat` de Linux (144 octets).
@@ -368,9 +542,11 @@ fn stat(mode: u32, taille: u64) -> [u8; 144] {
 }
 
 const S_IFDIR: u32 = 0o040_755;
-const S_IFREG: u32 = 0o100_644;
+/// Comme Linux pour une partition FAT (`fmask=0022`) : tout fichier est exécutable.
+const S_IFREG: u32 = 0o100_755;
 const S_IFCHR: u32 = 0o020_666;
 const S_IFIFO: u32 = 0o010_600;
+const S_IFLNK: u32 = 0o120_777;
 
 fn stat_objet(o: &Objet) -> [u8; 144] {
     match o {
@@ -478,23 +654,33 @@ fn fin_fil(e: &Espace) {
 // --- Appels -----------------------------------------------------------------------------------------------------
 
 /// Un signal envoyé à soi-même (`abort`…) : le processus s'arrête (code 128 + signal, comme un shell le dirait).
-fn finir_processus_signal(p: &Arc<Processus>, s: u32) -> ! {
+fn finir_processus_signal(p: &Processus, s: u32) -> Result<i64, i64> {
     crate::journal!("Linux : processus {} ({}) : signal {}, arrêté\n", p.pid, p.nom, s);
     ARRETES.fetch_add(1, Ordering::Relaxed);
     p.mourir(128 + i64::from(s));
-    terminer_fil(p)
+    Err(FIN_DU_FIL)
 }
 
-/// Un appel système d'un programme Linux (numéro dans `rax`, résultat ou `-errno` rendu dans `rax`).
-pub fn appel(cadre: &mut Cadre, p: &Arc<Processus>) {
+/// Un appel système d'un programme Linux (numéro dans `rax`, résultat ou `-errno` rendu dans `rax`) ; vrai si
+/// le fil doit finir (à l'appelant de le terminer, une fois sorti d'ici).
+pub fn appel(cadre: &mut Cadre, p: &Arc<Processus>) -> bool {
     let a = [cadre.rdi, cadre.rsi, cadre.rdx, cadre.r10, cadre.r8, cadre.r9];
     let n = cadre.rax;
-    let r = match executer(n, a, cadre, p) {
-        Ok(v) => v,
-        Err(e) => e,
+    let r = if n == 59 {
+        // Le nouveau programme tourne dans un fil neuf : celui-ci s'arrête.
+        execve(p, a).map(|_| FIN_DU_FIL)
+    } else {
+        executer(n, a, cadre, p)
     };
-    cadre.rax = r as u64;
+    match r {
+        Err(FIN_DU_FIL) | Ok(FIN_DU_FIL) => true,
+        Ok(v) | Err(v) => {
+            cadre.rax = v as u64;
+            false
+        }
+    }
 }
+
 
 /// Une erreur du système traduite pour Linux.
 fn ici<T>(r: Result<T, i64>) -> Result<T, i64> {
@@ -511,13 +697,13 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
     let l = p.linux.as_ref().unwrap();
     match n {
         // read, write, readv, writev, pread64
-        0 => ici(lire_objet(p, &e, objet(p, a[0])?, a[1], a[2].min(1 << 20) as usize)),
+        0 => lire_lx(p, &e, objet(p, a[0])?, a[1], a[2].min(1 << 20) as usize),
         1 => {
             let mut b = vec![0; a[2].min(1 << 20) as usize];
             if !e.lire(a[1], &mut b) {
                 return Err(-EFAULT);
             }
-            ici(ecrire_objet(p, objet(p, a[0])?, b))
+            ecrire_lx(p, objet(p, a[0])?, b)
         }
         19 | 20 => {
             let o = objet(p, a[0])?;
@@ -526,13 +712,13 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                 let base = lire_u64(&e, a[1] + 16 * i)?;
                 let longueur = lire_u64(&e, a[1] + 16 * i + 8)?.min(1 << 20) as usize;
                 let k = if n == 19 {
-                    ici(lire_objet(p, &e, o.clone(), base, longueur))?
+                    lire_lx(p, &e, o.clone(), base, longueur)?
                 } else {
                     let mut b = vec![0; longueur];
                     if !e.lire(base, &mut b) {
                         return Err(-EFAULT);
                     }
-                    ici(ecrire_objet(p, o.clone(), b))?
+                    ecrire_lx(p, o.clone(), b)?
                 };
                 total += k;
                 if (k as usize) < longueur {
@@ -554,11 +740,14 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // open, openat, close
         2 | 257 => {
             let (adresse, drapeaux) = if n == 2 { (a[0], a[1]) } else { (a[1], a[2]) };
-            let c = chemin(l, &chaine(&e, adresse)?);
-            ouvrir(p, &c, drapeaux)
+            let c = suivre(chemin(l, &chaine(&e, adresse)?))?;
+            let fd = ouvrir(p, &c, drapeaux)?;
+            l.marquer(fd, drapeaux & O_CLOEXEC != 0);
+            Ok(fd)
         }
         3 => {
             let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());
+            l.marquer(a[0] as i64, false);
             if o.is_some() { Ok(0) } else { Err(-EBADF) }
         }
         // lseek
@@ -580,7 +769,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             if octets.is_empty() {
                 return Ok(0);
             }
-            ici(ecrire_objet(p, objet(p, a[0])?, octets))
+            ecrire_lx(p, objet(p, a[0])?, octets)
         }
         8 => match objet(p, a[0])? {
             Objet::Fichier(f) => {
@@ -599,11 +788,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         },
         // stat, lstat, fstat, newfstatat
         4 | 6 => {
-            let c = chemin(l, &chaine(&e, a[0])?);
-            let s = match ici(nature(p, &c))? {
-                Some(taille) => stat(S_IFREG, taille),
-                None => stat(S_IFDIR, 4096),
-            };
+            let s = stat_chemin(p, chemin(l, &chaine(&e, a[0])?), n == 4)?;
             ecrire(&e, a[1], &s).map(|_| 0)
         }
         5 => {
@@ -615,17 +800,14 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             let s = if c.is_empty() && a[3] & 0x1000 != 0 {
                 stat_objet(&objet(p, a[0])?)
             } else {
-                match ici(nature(p, &chemin(l, &c)))? {
-                    Some(taille) => stat(S_IFREG, taille),
-                    None => stat(S_IFDIR, 4096),
-                }
+                stat_chemin(p, chemin(l, &c), a[3] & 0x100 == 0)?
             };
             ecrire(&e, a[2], &s).map(|_| 0)
         }
         // access, faccessat
         21 | 269 => {
             let c = chaine(&e, if n == 21 { a[0] } else { a[1] })?;
-            ici(nature(p, &chemin(l, &c))).map(|_| 0)
+            ici(nature(p, &suivre(chemin(l, &c))?)).map(|_| 0)
         }
         // getdents64
         217 => {
@@ -664,7 +846,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             Ok(d.len() as i64)
         }
         80 => {
-            let c = chemin(l, &chaine(&e, a[0])?);
+            let c = suivre(chemin(l, &chaine(&e, a[0])?))?;
             match ici(nature(p, &c))? {
                 None => {
                     *l.dossier.prendre() = c;
@@ -710,37 +892,84 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         }
         // fcntl, dup, dup2, dup3
         72 => match a[1] {
+            // F_DUPFD, F_DUPFD_CLOEXEC : le plus petit numéro libre à partir de a[2].
             0 | 1030 => {
                 let o = objet(p, a[0])?;
-                ici(p.ajouter(o))
+                let fd = ajouter_depuis(p, o, a[2] as usize)?;
+                l.marquer(fd, a[1] == 1030);
+                Ok(fd)
             }
-            1 | 2 | 4 => {
+            1 => {
                 objet(p, a[0])?;
+                Ok(i64::from(l.fermer_exec.prendre().contains(&(a[0] as usize))))
+            }
+            2 => {
+                objet(p, a[0])?;
+                l.marquer(a[0] as i64, a[2] & 1 != 0);
                 Ok(0)
             }
             3 => {
                 objet(p, a[0])?;
                 Ok(2)
             }
+            4 => {
+                objet(p, a[0])?;
+                Ok(0)
+            }
             _ => Err(-EINVAL),
         },
         32 => {
             let o = objet(p, a[0])?;
-            ici(p.ajouter(o))
+            let fd = ajouter_depuis(p, o, 0)?;
+            l.marquer(fd, false);
+            Ok(fd)
         }
         33 | 292 => {
             let o = objet(p, a[0])?;
-            let n = a[1] as usize;
-            if n >= super::OBJETS_MAX {
+            let n2 = a[1] as usize;
+            if n2 >= super::OBJETS_MAX {
                 return Err(-EBADF);
             }
-            let mut t = p.objets.prendre();
-            if t.len() <= n {
-                t.resize(n + 1, None);
+            if a[0] == a[1] {
+                return if n == 33 { Ok(n2 as i64) } else { Err(-EINVAL) };
             }
-            t[n] = Some(o);
-            Ok(n as i64)
+            let ancien = {
+                let mut t = p.objets.prendre();
+                if t.len() <= n2 {
+                    t.resize(n2 + 1, None);
+                }
+                t[n2].replace(o)
+            };
+            drop(ancien);
+            l.marquer(n2 as i64, n == 292 && a[2] & O_CLOEXEC != 0);
+            Ok(n2 as i64)
         }
+        // pipe, pipe2
+        22 | 293 => {
+            let tube = Arc::new(Tube { octets: Verrou::new(VecDeque::new()), lecteurs: AtomicU32::new(1), ecrivains: AtomicU32::new(1), signal: Signal::new() });
+            let lecture = ici(p.ajouter(Objet::Tube(Arc::new(BoutTube { tube: tube.clone(), ecriture: false }))))?;
+            let ecriture = match p.ajouter(Objet::Tube(Arc::new(BoutTube { tube, ecriture: true }))) {
+                Ok(x) => x,
+                Err(x) => {
+                    p.objets.prendre()[lecture as usize] = None;
+                    return Err(errno(x));
+                }
+            };
+            let fermer = n == 293 && a[1] & O_CLOEXEC != 0;
+            l.marquer(lecture, fermer);
+            l.marquer(ecriture, fermer);
+            let mut b = [0u8; 8];
+            b[..4].copy_from_slice(&(lecture as u32).to_le_bytes());
+            b[4..].copy_from_slice(&(ecriture as u32).to_le_bytes());
+            ecrire(&e, a[0], &b).map(|_| 0)
+        }
+        // fork, vfork (une copie), wait4
+        57 | 58 => fork(p, &e, cadre),
+        61 => wait4(p, &e, a),
+        // Groupes et sessions : un seul, le processus lui-même.
+        109 => Ok(0),
+        111 | 112 | 121 | 124 => Ok(p.pid as i64),
+        95 => Ok(0o022),
         // mmap, mprotect, munmap, mremap, madvise, brk
         9 => mmap(p, &e, a),
         10 | 28 => Ok(0),
@@ -791,7 +1020,15 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             }
             Ok(0)
         }
-        // kill, tkill, tgkill : sur soi, le processus s'arrête.
+        // kill : un autre processus est arrêté ; tkill, tgkill (un fil de soi) et kill sur soi : le processus
+        // s'arrête.
+        62 if a[0] as i64 != 0 && (a[0] as i64).unsigned_abs() != p.pid => {
+            let c = super::chercher((a[0] as i64).unsigned_abs()).filter(|c| !c.fini.load(Ordering::Acquire)).ok_or(-ESRCH)?;
+            if a[1] != 0 {
+                super::envoyer_signal(&c, appels::SIGNAL_TUER);
+            }
+            Ok(0)
+        }
         62 | 200 | 234 => {
             let s = if n == 234 { a[2] } else { a[1] };
             if s == 0 {
@@ -806,11 +1043,11 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             if p.fils.load(Ordering::Acquire) == 1 {
                 p.mourir(a[0] as i64 & 0xFF);
             }
-            terminer_fil(p)
+            Err(FIN_DU_FIL)
         }
         231 => {
             p.mourir(a[0] as i64 & 0xFF);
-            terminer_fil(p)
+            Err(FIN_DU_FIL)
         }
         218 => {
             t.fin_tid.store(a[0], Ordering::Relaxed);
@@ -918,9 +1155,22 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             dormir(p, reste);
             Ok(0)
         }
-        // Ce qui n'existe pas ici : processus enfants, programmes, liens.
-        61 => Err(-ECHILD),
-        89 | 267 => Err(-ENOENT),
+        // readlink, readlinkat
+        89 | 267 => {
+            let (c, tampon, taille) = if n == 89 { (a[0], a[1], a[2]) } else { (a[1], a[2], a[3]) };
+            let c = chemin(l, &chaine(&e, c)?);
+            match lien(&c) {
+                Some(cible) => {
+                    let k = cible.len().min(taille as usize);
+                    ecrire(&e, tampon, &cible.as_bytes()[..k])?;
+                    Ok(k as i64)
+                }
+                None => {
+                    ici(nature(p, &c))?;
+                    Err(-EINVAL)
+                }
+            }
+        }
         _ => {
             if l.inconnus.prendre().insert(n) {
                 crate::journal!("Linux : processus {} ({}) : appel système {} pas pris en charge\n", p.pid, p.nom, n);
@@ -1019,7 +1269,10 @@ fn clone(p: &Arc<Processus>, e: &Arc<Espace>, a: [u64; 6], cadre: &Cadre) -> Res
     const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
     const CLONE_CHILD_SETTID: u64 = 0x100_0000;
     let drapeaux = a[0];
-    if drapeaux & CLONE_VM == 0 || drapeaux & CLONE_THREAD == 0 {
+    if drapeaux & CLONE_VM == 0 {
+        return fork(p, e, cadre);
+    }
+    if drapeaux & CLONE_THREAD == 0 {
         return Err(-ENOSYS);
     }
     let t = taches::courante();
@@ -1039,4 +1292,228 @@ fn clone(p: &Arc<Processus>, e: &Arc<Espace>, a: [u64; 6], cadre: &Cadre) -> Res
     }
     p.fils.fetch_add(1, Ordering::AcqRel);
     Ok(taches::lancer_fil_cadre(p.clone(), e.clone(), c, fs, fin, &tids) as i64)
+}
+
+// --- Tubes ------------------------------------------------------------------------------------------------------
+
+/// `read` d'un objet (les tubes ici, le reste par le système).
+fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Result<i64, i64> {
+    match o {
+        Objet::Tube(b) => tube_lire(p, e, &b, adresse, n),
+        o => ici(lire_objet(p, e, o, adresse, n)),
+    }
+}
+
+/// `write` vers un objet (les tubes ici, le reste par le système).
+fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
+    match o {
+        Objet::Tube(b) => tube_ecrire(p, &b, &octets),
+        o => ici(ecrire_objet(p, o, octets)),
+    }
+}
+
+/// Lit ce qui attend dans le tube (au moins un octet : on attend qu'il en vienne) ; 0 quand plus personne
+/// n'écrit.
+fn tube_lire(p: &Processus, e: &Espace, b: &BoutTube, adresse: u64, n: usize) -> Result<i64, i64> {
+    if b.ecriture {
+        return Err(-EBADF);
+    }
+    let t = &b.tube;
+    loop {
+        let pris: Option<Vec<u8>> = {
+            let mut o = t.octets.prendre();
+            (!o.is_empty() || n == 0).then(|| {
+                let k = n.min(o.len());
+                o.drain(..k).collect()
+            })
+        };
+        if let Some(v) = pris {
+            t.signal.signaler();
+            ecrire(e, adresse, &v)?;
+            return Ok(v.len() as i64);
+        }
+        if t.ecrivains.load(Ordering::Acquire) == 0 {
+            return Ok(0);
+        }
+        attendre_sur(p, &t.signal, u64::MAX, || !t.octets.prendre().is_empty() || t.ecrivains.load(Ordering::Acquire) == 0).map_err(errno)?;
+    }
+}
+
+/// Écrit tout dans le tube (en attendant de la place) ; `EPIPE` si plus personne ne lit.
+fn tube_ecrire(p: &Processus, b: &BoutTube, octets: &[u8]) -> Result<i64, i64> {
+    if !b.ecriture {
+        return Err(-EBADF);
+    }
+    let t = &b.tube;
+    let mut fait = 0;
+    while fait < octets.len() {
+        if t.lecteurs.load(Ordering::Acquire) == 0 {
+            return if fait > 0 { Ok(fait as i64) } else { Err(-EPIPE) };
+        }
+        let k = {
+            let mut o = t.octets.prendre();
+            let k = TUBE_MAX.saturating_sub(o.len()).min(octets.len() - fait);
+            o.extend(&octets[fait..fait + k]);
+            k
+        };
+        if k > 0 {
+            fait += k;
+            t.signal.signaler();
+            continue;
+        }
+        attendre_sur(p, &t.signal, u64::MAX, || t.octets.prendre().len() < TUBE_MAX || t.lecteurs.load(Ordering::Acquire) == 0)
+            .map_err(errno)?;
+    }
+    Ok(fait as i64)
+}
+
+/// Place un objet au plus petit numéro libre à partir de `min`.
+fn ajouter_depuis(p: &Processus, o: Objet, min: usize) -> Result<i64, i64> {
+    if min >= super::OBJETS_MAX {
+        return Err(-EINVAL);
+    }
+    let mut t = p.objets.prendre();
+    if t.len() < min {
+        t.resize(min, None);
+    }
+    if let Some(i) = (min..t.len()).find(|&i| t[i].is_none()) {
+        t[i] = Some(o);
+        return Ok(i as i64);
+    }
+    if t.len() >= super::OBJETS_MAX {
+        return Err(-EMFILE);
+    }
+    t.push(Some(o));
+    Ok(t.len() as i64 - 1)
+}
+
+// --- Processus ----------------------------------------------------------------------------------------------------
+
+/// `fork` : un processus enfant, copie de celui-ci (espace recopié, mêmes objets), qui repart après l'appel avec
+/// 0 dans `rax` ; rend son numéro.
+fn fork(p: &Arc<Processus>, e: &Espace, cadre: &Cadre) -> Result<i64, i64> {
+    let l = p.linux.as_ref().unwrap();
+    let espace = e.copier().ok_or(-ENOMEM)?;
+    let table = p.objets.prendre().clone();
+    let enfant = super::creer(p.nom.clone(), p.pid, p.droits, &espace, table, Some(l.dupliquer()));
+    let mut c = *cadre;
+    c.rax = 0;
+    let fs = taches::courante().fs.load(Ordering::Relaxed);
+    taches::lancer_fil_cadre(enfant.clone(), espace, c, fs, 0, &[]);
+    Ok(enfant.pid as i64)
+}
+
+/// Le signal de Linux qui correspond à un signal du système (statut de `wait4`).
+fn signal_linux(s: u32) -> u32 {
+    match s {
+        appels::SIGNAL_TUER => 9,
+        appels::SIGNAL_MEMOIRE => 11,
+        appels::SIGNAL_INSTRUCTION => 4,
+        appels::SIGNAL_CALCUL => 8,
+        _ => 15,
+    }
+}
+
+/// `wait4(pid, *statut, options)` : attend la fin d'un enfant (`pid` > 0 : celui-là ; sinon n'importe lequel).
+fn wait4(p: &Arc<Processus>, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
+    const WNOHANG: u64 = 1;
+    let voulu = a[0] as i64;
+    loop {
+        let enfants: Vec<Arc<Processus>> = super::PROCESSUS
+            .prendre()
+            .values()
+            .filter(|c| c.parent.load(Ordering::Relaxed) == p.pid && (voulu <= 0 || c.pid == voulu as u64))
+            .cloned()
+            .collect();
+        if enfants.is_empty() {
+            return Err(-ECHILD);
+        }
+        if let Some(c) = enfants.iter().find(|c| c.fini.load(Ordering::Acquire)) {
+            super::PROCESSUS.prendre().remove(&c.pid);
+            let code = c.code.load(Ordering::Acquire);
+            let fin_signal = appels::FIN_PAR_SIGNAL;
+            let statut = if (fin_signal..fin_signal + i64::from(appels::SIGNAUX)).contains(&code) {
+                signal_linux((code - fin_signal) as u32)
+            } else {
+                ((code & 0xFF) << 8) as u32
+            };
+            if a[1] != 0 {
+                ecrire(e, a[1], &statut.to_le_bytes())?;
+            }
+            return Ok(c.pid as i64);
+        }
+        if a[2] & WNOHANG != 0 {
+            return Ok(0);
+        }
+        attendre_sur(p, &p.signal_enfants, u64::MAX, || enfants.iter().any(|c| c.fini.load(Ordering::Acquire))).map_err(errno)?;
+    }
+}
+
+/// Une liste de chaînes terminée par un pointeur nul (`argv`, `envp`).
+fn liste(e: &Espace, adresse: u64) -> Result<Vec<String>, i64> {
+    let mut v = Vec::new();
+    if adresse == 0 {
+        return Ok(v);
+    }
+    for i in 0..8192 {
+        let x = lire_u64(e, adresse + 8 * i)?;
+        if x == 0 {
+            return Ok(v);
+        }
+        v.push(chaine(e, x)?);
+    }
+    Err(-E2BIG)
+}
+
+/// `execve(chemin, argv, envp)` : un autre programme Linux dans ce processus (nouvel espace, fil neuf, objets
+/// `O_CLOEXEC` fermés). Un script (`#!interprète`) est lancé par son interprète. Rien ne change s'il échoue.
+fn execve(p: &Arc<Processus>, a: [u64; 6]) -> Result<(), i64> {
+    let e = taches::courante().espace.clone().unwrap();
+    let l = p.linux.as_ref().unwrap();
+    let demande = chaine(&e, a[0])?;
+    let mut argv = liste(&e, a[1])?;
+    let envp = liste(&e, a[2])?;
+    drop(e);
+    ici(exiger(p, DROIT_LIRE))?;
+    let lire = |c: &str| -> Result<Vec<u8>, i64> {
+        let (volume, f) = ici(resoudre(c))?;
+        volume.lire(&f).map_err(|x| errno(erreur_fat(x)))
+    };
+    let mut c = suivre(chemin(l, &demande))?;
+    let mut d = lire(&c)?;
+    if d.starts_with(b"#!") {
+        let ligne = d[2..].split(|&b| b == b'\n').next().unwrap_or(&[]);
+        let ligne = core::str::from_utf8(ligne).map_err(|_| -ENOEXEC)?.trim();
+        let (interprete, option) = match ligne.split_once(char::is_whitespace) {
+            Some((i, o)) => (i, Some(o.trim())),
+            None => (ligne, None),
+        };
+        let mut nouveaux = alloc::vec![String::from(interprete)];
+        nouveaux.extend(option.map(String::from));
+        nouveaux.push(demande.clone());
+        nouveaux.extend(argv.into_iter().skip(1));
+        argv = nouveaux;
+        c = suivre(chemin(l, interprete))?;
+        d = lire(&c)?;
+    }
+    if !est_linux(&d) {
+        return Err(-ENOEXEC);
+    }
+    let espace = Espace::new().ok_or(-ENOMEM)?;
+    let (entree, pile, neuf) = charger_avec(p.droits, &espace, &d, &argv, &envp, &demande).map_err(errno)?;
+    drop(d);
+    // Plus de retour en arrière : le nouveau programme remplace l'ancien.
+    *l.tas.prendre() = *neuf.tas.prendre();
+    let fermer: Vec<usize> = core::mem::take(&mut *l.fermer_exec.prendre()).into_iter().collect();
+    let fermes: Vec<Objet> = {
+        let mut t = p.objets.prendre();
+        fermer.iter().filter_map(|&i| t.get_mut(i).and_then(|o| o.take())).collect()
+    };
+    drop(fermes);
+    *p.espace.prendre() = Some(espace.clone());
+    p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
+    crate::journal!("Processus {} : execve {}\n", p.pid, c);
+    p.fils.fetch_add(1, Ordering::AcqRel);
+    taches::lancer_fil(p.clone(), espace, entree, pile, [0; 3]);
+    Ok(())
 }

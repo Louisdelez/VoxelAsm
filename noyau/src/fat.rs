@@ -666,6 +666,13 @@ impl Volume {
         Ok(self.entrees(&mut e, c)?.into_iter().filter(|x| x.nom != "." && x.nom != "..").collect())
     }
 
+    /// L'entrée d'un fichier ou d'un dossier (taille, dossier ?) sans le lire.
+    pub fn decrire(&self, chemin: &str) -> R<Entree> {
+        let mut e = self.etat.prendre();
+        let (d, nom) = self.parent(&mut e, chemin)?;
+        self.chercher(&mut e, d, nom)?.ok_or(Erreur::Introuvable)
+    }
+
     pub fn lire(&self, chemin: &str) -> R<Vec<u8>> {
         let mut e = self.etat.prendre();
         let (d, nom) = self.parent(&mut e, chemin)?;

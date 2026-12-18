@@ -620,8 +620,20 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   `cat /etc/alpine-release`, `ls -l /lib`, `sha256sum` de 670 Kio comparé au Mac) ; `sendfile` ajouté.
   417/417 (5 de plus).
 
-  Pas encore : `fork`, `execve` et les tubes (la coquille de busybox), les signaux (acceptés, jamais donnés), un
-  terminal, les autres paquets d'Alpine (ils demandent leurs bibliothèques et souvent le réseau de Linux).
+  **Processus et coquille (fait).** `fork` (l'espace recopié page à page, `Espace::copier` ; les objets
+  partagés comme sous Linux), `execve` (nouvel espace et fil neuf dans le même processus, objets `O_CLOEXEC`
+  fermés, scripts `#!`), `wait4` (statut de Linux), `pipe` (tube d'octets, fin de lecture quand plus personne
+  n'écrit, `EPIPE`), `dup2`/`dup3`, `fcntl` (`F_DUPFD`, `FD_CLOEXEC`), `kill` d'un autre processus, groupes.
+  Liens symboliques émulés (FAT32 n'en a pas) : un petit fichier `!<voxlien>cible`, suivi par `open`, `stat`,
+  `execve`, montré par `lstat` et `readlink` ; les 309 commandes de busybox sont de tels liens. Essai : la
+  coquille de busybox, `sh -c` avec tubes, `$(…)`, `grep`, `tr`, `wc`, `ls`, `uname`, `exit 3`.
+  Au passage, une fuite corrigée : un fil qui finissait au milieu d'un appel système (`terminer_fil` ne
+  revenait pas) gardait des copies d'`Arc`, et l'espace mémoire d'un programme fini n'était jamais rendu ;
+  le fil finit maintenant une fois sorti de l'appel (`terminer`), et le démarrage vérifie que tous les
+  espaces sont rendus. 426/426 (9 de plus).
+
+  Pas encore : les signaux (acceptés, jamais donnés), un terminal (coquille interactive), les autres paquets
+  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 

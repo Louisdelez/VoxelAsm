@@ -76,6 +76,15 @@ pub struct Espace {
     pub pages: AtomicU64,
 }
 
+/// Espaces créés et rendus depuis le démarrage (pour vérifier que rien ne fuit).
+static CREES: AtomicU64 = AtomicU64::new(0);
+static RENDUS: AtomicU64 = AtomicU64::new(0);
+
+/// (espaces créés, espaces rendus)
+pub fn bilan() -> (u64, u64) {
+    (CREES.load(Ordering::Relaxed), RENDUS.load(Ordering::Relaxed))
+}
+
 fn table(phys: u64) -> *mut u64 {
     memoire::ptr::<u64>(phys)
 }
@@ -87,6 +96,7 @@ impl Espace {
         for i in 256..512 {
             unsafe { *table(racine).add(i) = *table(noyau).add(i) };
         }
+        CREES.fetch_add(1, Ordering::Relaxed);
         Some(Arc::new(Espace {
             racine,
             carte: Exclusif::new(Carte { zones: BTreeMap::new(), prochaine: DEBUT_ZONES }),
@@ -185,6 +195,47 @@ impl Espace {
         c.prochaine = v + (pages + 1) * PAGE;
         self.projeter_dans(&mut c, v, pages, ECRITURE | NX, partage)?;
         Some(v)
+    }
+
+    /// Une copie de cet espace (`fork` des programmes Linux) : chaque page propre est recopiée dans un cadre
+    /// neuf, avec les mêmes droits ; une mémoire partagée reste partagée.
+    pub fn copier(&self) -> Option<Arc<Espace>> {
+        let copie = Espace::new()?;
+        let c = self.carte.prendre();
+        let mut d = copie.carte.prendre();
+        d.prochaine = c.prochaine;
+        for (&v, z) in &c.zones {
+            // La zone d'abord : si la mémoire manque en route, la copie rend ce qu'elle a déjà pris.
+            d.zones.insert(v, Zone { pages: z.pages, partage: z.partage.clone() });
+            if z.partage.is_none() {
+                copie.pages.fetch_add(z.pages, Ordering::Relaxed);
+            }
+            for k in 0..z.pages {
+                let a = v + k * PAGE;
+                let Some(e) = self.entree(a, false) else { continue };
+                let valeur = unsafe { *e };
+                if valeur & PRESENT == 0 {
+                    continue;
+                }
+                let cadre = match &z.partage {
+                    Some(p) => p.cadres[k as usize],
+                    None => {
+                        let n = memoire::cadre()?;
+                        unsafe { core::ptr::copy_nonoverlapping(memoire::ptr::<u8>(valeur & ADRESSE), memoire::ptr::<u8>(n), PAGE as usize) };
+                        n
+                    }
+                };
+                let Some(f) = copie.entree(a, true) else {
+                    if z.partage.is_none() {
+                        memoire::liberer_cadre(cadre);
+                    }
+                    return None;
+                };
+                unsafe { *f = cadre | (valeur & !ADRESSE) };
+            }
+        }
+        drop(d);
+        Some(copie)
     }
 
     /// Le nombre de pages de la zone qui commence à `v`, s'il y en a une.
@@ -320,6 +371,7 @@ impl Drop for Espace {
             }
         }
         memoire::liberer_cadre(self.racine);
+        RENDUS.fetch_add(1, Ordering::Relaxed);
     }
 }
 

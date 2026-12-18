@@ -429,7 +429,7 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
 /// programme en C, programme Linux.
 fn lancer_programmes(_: usize) {
     use appels::{DROIT_LANCER, DROIT_LIRE, DROITS_TOUS};
-    let liste: [(&str, &str, u32); 14] = [
+    let liste: [(&str, &str, u32); 15] = [
         ("FILS", "", DROITS_TOUS),
         ("PLANTE", "noyau", 0),
         ("PLANTE", "privilege", 0),
@@ -442,11 +442,18 @@ fn lancer_programmes(_: usize) {
         // Un programme Linux (Rust std, musl), sans machine virtuelle.
         ("LINUXESSAI", "un deux", DROITS_TOUS),
         // busybox d'Alpine, lié dynamiquement à musl (son interprète est chargé avec lui).
-        ("/SYSTEME/LINUX/bin/busybox", "echo bonjour depuis busybox d'Alpine", DROITS_TOUS),
+        ("/SYSTEME/LINUX/bin/busybox", "echo \"bonjour depuis busybox d'Alpine\"", DROITS_TOUS),
         ("/SYSTEME/LINUX/bin/busybox", "cat /etc/alpine-release", DROITS_TOUS),
         ("/SYSTEME/LINUX/bin/busybox", "ls -l /lib", DROITS_TOUS),
         ("/SYSTEME/LINUX/bin/busybox", "sha256sum /lib/ld-musl-x86_64.so.1", DROITS_TOUS),
+        // Sa coquille : fork, execve (commandes trouvées par des liens), tubes, wait4.
+        (
+            "/SYSTEME/LINUX/bin/busybox",
+            "sh -c 'echo \"mots : $(echo un deux trois | wc -w)\"; echo \"dans /bin : $(ls /bin | wc -l)\"; grep PRETTY /etc/os-release | tr a-z A-Z; echo \"coquille finie : $(uname -m)\"; exit 3'",
+            DROITS_TOUS,
+        ),
     ];
+    let libres_avant = memoire::bilan().0;
     let mut lances = Vec::new();
     for (nom, arguments, droits) in liste {
         let chemin = if nom.contains('/') { alloc::string::String::from(nom) } else { alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom) };
@@ -461,6 +468,15 @@ fn lancer_programmes(_: usize) {
     }
     let (_, lances, arretes) = processus::bilan();
     journal!("Programmes : {} lances, {} arretes par une faute ou un signal, le systeme continue\n", lances, arretes);
+    // Tout ce que les programmes ont pris est rendu (espaces, piles, tables) : à quelques pages près (tas du noyau).
+    let libres_apres = memoire::bilan().0;
+    let (crees, rendus) = espace::bilan();
+    let ecart = libres_avant.saturating_sub(libres_apres) * 4;
+    if crees == rendus {
+        journal!("Programmes : espaces memoire tous rendus ({}), memoire rendue a {} Kio pres\n", crees, ecart);
+    } else {
+        journal!("Programmes : {} espaces memoire sur {} pas rendus, memoire rendue a {} Kio pres\n", crees - rendus, crees, ecart);
+    }
 
 }
 
