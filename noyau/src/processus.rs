@@ -573,7 +573,7 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         return Err(-ETROP);
     }
     let (entree, pile, depart, linux) = if linux::est_linux(&donnees) {
-        let (entree, pile, l) = linux::charger(&espace, &donnees, &nom, arguments)?;
+        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, &nom, arguments)?;
         (entree, pile, [0; 2], Some(l))
     } else {
         let entree = charger_elf(&espace, &donnees)?;

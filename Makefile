@@ -53,6 +53,7 @@ linux-deps:
 #     PROGRAMMES/*.ELF  les programmes (Rust et C)
 #     RACINES.BIN  les racines de confiance de TLS (certificats DER bout à bout)
 #     CAISSON/  ce que le caisson démarre : LINUX.BIN (si make linux-deps l'a téléchargé), INITRD.IMG
+#     LINUX/  la racine des programmes Linux (busybox et musl d'Alpine, si make linux-deps l'a téléchargé)
 systeme: tools/racines/cacert.pem | $(BUILD)
 	@test -x $(CARGO) || { echo "Rust absent : lancez 'make rust-deps'."; exit 1; }
 	$(CARGO) build $(CARGO_FLAGS) -p chargeur --target x86_64-unknown-uefi
@@ -85,6 +86,9 @@ caisson:
 		$(ESP)/VOXELASM/A/RACINES.BIN tools/linux/alpine.tar.gz
 	@if [ -f tools/linux/linux ]; then cp tools/linux/linux $(CAISSON_ESP)/LINUX.BIN; \
 	else rm -f $(CAISSON_ESP)/LINUX.BIN; echo "Linux absent (make linux-deps) : le caisson n'aura pas de systeme"; fi
+	@# Quelques fichiers d'Alpine (busybox, musl) pour les programmes Linux lancés sans machine virtuelle.
+	@if [ -f tools/linux/alpine.tar.gz ]; then /usr/bin/python3 -I tools/racine-linux.py tools/linux/alpine.tar.gz $(ESP)/VOXELASM/A/LINUX; \
+	else rm -rf $(ESP)/VOXELASM/A/LINUX; fi
 
 # Programmes : en Rust (espace de travail programmes/, bibliothèque voxel), et en C (bibliothèque C de
 # programmes/libc, compilée par le clang de Xcode et liée par le rust-lld de tools/rust). Placés à 4 Mio

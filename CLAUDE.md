@@ -110,9 +110,11 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   au départ `rdi`/`rsi` = arguments, `rdx` = nombre d'objets hérités (0 entrée, 1 sortie, 2 erreurs).
   Les programmes **Linux** statiques (ELF x86-64 de Linux, reconnus à leurs entêtes : autre chose que des
   `PT_LOAD`, ou relogeables) sont lancés de même, sans machine virtuelle : `noyau/src/processus/linux.rs` (pile
-  de départ de Linux, appels système de Linux faits avec les objets, zones, fils et attentes du noyau ; pas
-  encore de liaison dynamique, de `fork`/`execve`, de tubes ni de signaux). Essai : `caisson/linuxessai`
-  (Rust `std`, musl) → `PROGRAMMES/LINUXESSAI.ELF`, lancé au démarrage.
+  de départ de Linux, appels système de Linux faits avec les objets, zones, fils et attentes du noyau ; liés
+  dynamiquement : l'interprète `PT_INTERP` chargé à `0x7000_0000_0000` ; pas encore de `fork`/`execve`, de
+  tubes ni de signaux). Racine de Linux : `/SYSTEME/LINUX` (tout chemin absolu hors `/SYSTEME`, `/RELEVE`,
+  `NOM:/`), où `make` copie busybox et musl d'Alpine (`tools/racine-linux.py`). Essais lancés au démarrage :
+  `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`, et le busybox d'Alpine.
   Chemins : `/SYSTEME/…` est l'emplacement actif (`\VOXELASM\A` ou `B` du volume de démarrage), `/RELEVE/…`
   l'autre, `NOM:/…` un volume nommé, `#N:/…` le volume de la partition N.
   Les **machines** (blocs du monde, `monde/src/blocs.rs`) lancent chacune leur programme (`console`, `pupitre`,

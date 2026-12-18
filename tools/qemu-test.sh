@@ -699,8 +699,15 @@ verifier $P "\\[linuxessai\\] linuxessai : fils : 4 fils finis, somme 1199999400
 verifier $P "\\[linuxessai\\] linuxessai : temps : 1[0-9]{9} s depuis 1970" "programme Linux : date et horloge"
 verifier $P "\\[linuxessai\\] linuxessai : fichiers : relu pareil \\(29 octets\\), [0-9]+ programmes dont LINUXESSAI.ELF, efface : true" "programme Linux : fichiers et dossiers du système"
 verifier $P "Programme LINUXESSAI \\(processus [0-9]+\\) : code 0" "programme Linux : fini normalement"
+verifier $P "\\[busybox\\] bonjour depuis busybox d'Alpine" "programme Linux lié dynamiquement : busybox d'Alpine et son interprète musl"
+ALPINE_VERSION=$(cat build/esp/VOXELASM/A/LINUX/etc/alpine-release)
+verifier $P "\\[busybox\\] $ALPINE_VERSION" "programme Linux lié dynamiquement : fichier de la racine de Linux (/etc/alpine-release)"
+verifier $P "\\[busybox\\] -rw-r--r-- +1 root +root +670312 .+ ld-musl-x86_64.so.1" "programme Linux lié dynamiquement : ls -l (dossier, stat)"
+MUSL_SHA=$(shasum -a 256 build/esp/VOXELASM/A/LINUX/lib/ld-musl-x86_64.so.1 | cut -c1-64)
+verifier $P "\\[busybox\\] $MUSL_SHA  /lib/ld-musl-x86_64.so.1" "programme Linux lié dynamiquement : sha256sum de 670 Kio, comme sur le Mac"
+verifier $P "Programme /SYSTEME/LINUX/bin/busybox \\(processus [0-9]+\\) : code 0" "programme Linux lié dynamiquement : fini normalement"
 for j in demarrage demarrage-6g; do
-    verifier $j "Programmes : 11 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 15 lances, 3 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"

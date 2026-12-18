@@ -7,8 +7,13 @@
 //!
 //! Un programme est de Linux s'il a autre chose que des segments `PT_LOAD` (`PT_PHDR`, `PT_TLS`,
 //! `PT_GNU_STACK`…) ou s'il est relogeable (`ET_DYN`, « static-pie ») : ceux du système n'ont que `PT_LOAD`.
-//! Pas encore : les programmes liés dynamiquement (`PT_INTERP`), `fork` et `execve`, les tubes, les signaux
-//! (`kill` sur soi-même arrête le processus ; les gestionnaires sont acceptés et jamais appelés).
+//! Un programme lié dynamiquement (`PT_INTERP`) est chargé avec son interprète (`ld-musl`…), placé à
+//! [`BASE_INTERPRETE`], qui reçoit la main et charge le reste comme sous Linux (`AT_BASE`, `AT_ENTRY`).
+//!
+//! La racine des chemins de Linux : `/SYSTEME`, `/RELEVE` et `NOM:/…` restent ceux du système ; tout autre
+//! chemin absolu (`/lib/…`, `/etc/…`) est pris dans `/SYSTEME/LINUX` (fichiers d'Alpine qu'y met `make`).
+//! Pas encore : `fork` et `execve`, les tubes, les signaux (`kill` sur soi-même arrête le processus ; les
+//! gestionnaires sont acceptés et jamais appelés).
 
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -50,8 +55,12 @@ const PT_INTERP: u64 = 3;
 const PT_PHDR: u64 = 6;
 /// Rien sous cette adresse (comme `mmap_min_addr` de Linux) : les programmes Linux sont souvent liés à 2 Mio.
 const ADRESSE_MIN: u64 = 0x1_0000;
-/// Où est placé un programme relogeable (static-pie).
+/// Où est placé un programme relogeable (static-pie, ou PIE lié dynamiquement).
 const BASE_RELOGEABLE: u64 = 0x40_0000;
+/// Où est placé l'interprète d'un programme lié dynamiquement (au-dessus des zones de `mmap`).
+const BASE_INTERPRETE: u64 = 0x7000_0000_0000;
+/// La racine des fichiers de Linux (voir le début du module).
+const RACINE: &str = "/SYSTEME/LINUX";
 /// La pile du fil principal : 1 Mio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
 const PILE_PAGES: u64 = 256;
@@ -117,24 +126,42 @@ pub fn est_linux(d: &[u8]) -> bool {
     (0..phnum).any(|i| !matches!(u32_(d, phoff + i * phentsize), 0 | PT_LOAD))
 }
 
-/// Charge un programme Linux et prépare sa pile de départ ; rend (entrée, pile, état).
-pub fn charger(espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<(u64, u64, Linux), i64> {
+/// Un ELF chargé : ses entêtes de programme (adresse, taille, nombre), son entrée, sa fin, son interprète.
+struct Charge {
+    phdr: u64,
+    phentsize: u64,
+    phnum: u64,
+    entree: u64,
+    fin: u64,
+    interprete: Option<String>,
+}
+
+/// Projette les segments d'un ELF x86-64 (`base` s'il est relogeable).
+fn charger_elf(espace: &Espace, d: &[u8], base_relogeable: u64) -> Result<Charge, i64> {
     let invalide = -appels::EPROGRAMME;
+    if d.len() < 64 || &d[0..4] != b"\x7FELF" {
+        return Err(invalide);
+    }
     let genre = u16_(d, 16);
     if d[4] != 2 || d[5] != 1 || u16_(d, 18) != 0x3E || !(genre == 2 || genre == 3) {
         return Err(invalide);
     }
     let (phoff, phentsize, phnum) = (u64_(d, 32) as usize, u16_(d, 54) as usize, u16_(d, 56) as usize);
-    let base = if genre == 3 { BASE_RELOGEABLE } else { 0 };
+    if phentsize < 56 || phoff.checked_add(phentsize * phnum).is_none_or(|f| f > d.len()) {
+        return Err(invalide);
+    }
+    let base = if genre == 3 { base_relogeable } else { 0 };
     let mut phdr = 0;
     let mut fin = 0;
+    let mut interprete = None;
     for i in 0..phnum {
         let h = &d[phoff + i * phentsize..];
         let (offset, vaddr, filesz, memsz) = (u64_(h, 8), u64_(h, 16), u64_(h, 32), u64_(h, 40));
         match u32_(h, 0) {
             PT_INTERP => {
-                crate::journal!("Linux : {} est lié dynamiquement (pas encore pris en charge)\n", nom);
-                return Err(invalide);
+                let c = d.get(offset as usize..offset.saturating_add(filesz) as usize).ok_or(invalide)?;
+                let c = c.split(|&b| b == 0).next().unwrap_or(&[]);
+                interprete = Some(String::from(core::str::from_utf8(c).map_err(|_| invalide)?));
             }
             PT_PHDR => phdr = base + vaddr,
             PT_LOAD if memsz > 0 => {
@@ -142,7 +169,7 @@ pub fn charger(espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<
                 if filesz > memsz
                     || offset.checked_add(filesz).is_none_or(|f| f > d.len() as u64)
                     || v < ADRESSE_MIN
-                    || v.checked_add(memsz).is_none_or(|f| f > 0x1000_0000_0000)
+                    || v.checked_add(memsz).is_none_or(|f| f > PILE_HAUT - PILE_PAGES * PAGE)
                 {
                     return Err(invalide);
                 }
@@ -164,8 +191,35 @@ pub fn charger(espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<
     if fin == 0 {
         return Err(invalide);
     }
-    let entree = base + u64_(d, 24);
-    let tas = fin.next_multiple_of(PAGE);
+    Ok(Charge { phdr, phentsize: phentsize as u64, phnum: phnum as u64, entree: base + u64_(d, 24), fin, interprete })
+}
+
+/// Charge un programme Linux (et son interprète s'il est lié dynamiquement) et prépare sa pile de départ ;
+/// rend (entrée, pile, état).
+pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<(u64, u64, Linux), i64> {
+    let c = charger_elf(espace, d, BASE_RELOGEABLE)?;
+    let tas = c.fin.next_multiple_of(PAGE);
+    // L'interprète (`ld-musl-x86_64.so.1`…) : c'est lui qui démarre, et il saute ensuite à `AT_ENTRY`.
+    let (depart, base_interprete) = match &c.interprete {
+        None => (c.entree, 0),
+        Some(i) => {
+            if p_droits & DROIT_LIRE == 0 {
+                return Err(-appels::EDROIT);
+            }
+            let chemin_i = chemin_racine(i);
+            let (volume, f) = resoudre(&chemin_i)?;
+            let di = volume.lire(&f).map_err(|x| {
+                crate::journal!("Linux : {} : interprète {} introuvable ({})\n", nom, i, chemin_i);
+                erreur_fat(x)
+            })?;
+            let ci = charger_elf(espace, &di, BASE_INTERPRETE)?;
+            if ci.interprete.is_some() {
+                return Err(-appels::EPROGRAMME);
+            }
+            (ci.entree, BASE_INTERPRETE)
+        }
+    };
+    let (phdr, phentsize, phnum, entree) = (c.phdr, c.phentsize, c.phnum, c.entree);
 
     // La pile de départ : chaînes en haut, puis (vers le bas) le vecteur auxiliaire, l'environnement, les
     // arguments et leur nombre ; rsp aligné sur 16 pointe sur le nombre.
@@ -192,10 +246,10 @@ pub fn charger(espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<
     let aleatoire = poser(&hasard);
     let auxv: [(u64, u64); 17] = [
         (3, phdr),
-        (4, phentsize as u64),
-        (5, phnum as u64),
+        (4, phentsize),
+        (5, phnum),
         (6, PAGE),
-        (7, 0),
+        (7, base_interprete),
         (8, 0),
         (9, entree),
         (11, 0),
@@ -225,7 +279,7 @@ pub fn charger(espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<
         return Err(-appels::ETROP);
     }
     let linux = Linux { tas: Verrou::new((tas, tas)), dossier: Verrou::new(String::from("/SYSTEME")), inconnus: Verrou::new(BTreeSet::new()) };
-    Ok((entree, pile, linux))
+    Ok((depart, pile, linux))
 }
 
 // --- Aides ---------------------------------------------------------------------------------------------------
@@ -255,9 +309,23 @@ fn lire_u64(e: &Espace, adresse: u64) -> Result<u64, i64> {
     if e.lire(adresse, &mut b) { Ok(u64::from_le_bytes(b)) } else { Err(-EFAULT) }
 }
 
-/// Un chemin de Linux en chemin du système : relatif au dossier courant, `.` et `..` résolus.
+/// Un chemin absolu de Linux dans la racine de Linux, sauf `/SYSTEME/…`, `/RELEVE/…` et `NOM:/…`.
+fn chemin_racine(c: &str) -> String {
+    if c.contains(":/") || !c.starts_with('/') {
+        return String::from(c);
+    }
+    let premier = c.trim_start_matches('/').split('/').next().unwrap_or("");
+    if premier.eq_ignore_ascii_case("SYSTEME") || premier.eq_ignore_ascii_case("RELEVE") {
+        String::from(c)
+    } else {
+        format!("{}{}", RACINE, c)
+    }
+}
+
+/// Un chemin de Linux en chemin du système : relatif au dossier courant, dans la racine de Linux, `.` et `..`
+/// résolus.
 fn chemin(l: &Linux, c: &str) -> String {
-    let complet = if c.starts_with('/') || c.contains(":/") { String::from(c) } else { format!("{}/{}", &*l.dossier.prendre(), c) };
+    let complet = if c.starts_with('/') || c.contains(":/") { chemin_racine(c) } else { format!("{}/{}", &*l.dossier.prendre(), c) };
     let (prefixe, reste) = match complet.find(":/") {
         Some(i) => (&complet[..i + 1], &complet[i + 1..]),
         None => ("", &complet[..]),
@@ -494,6 +562,26 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             if o.is_some() { Ok(0) } else { Err(-EBADF) }
         }
         // lseek
+        // sendfile(sortie, entrée, *position, n) : d'un fichier vers un objet, sans passer par le programme.
+        40 => {
+            let Objet::Fichier(f) = objet(p, a[1])? else { return Err(-EINVAL) };
+            let octets = {
+                let mut f = f.prendre();
+                let depuis = if a[2] != 0 { lire_u64(&e, a[2])? as usize } else { f.position };
+                let debut = depuis.min(f.donnees.len());
+                let k = (a[3].min(1 << 20) as usize).min(f.donnees.len() - debut);
+                if a[2] != 0 {
+                    ecrire(&e, a[2], &((debut + k) as u64).to_le_bytes())?;
+                } else {
+                    f.position = debut + k;
+                }
+                f.donnees[debut..debut + k].to_vec()
+            };
+            if octets.is_empty() {
+                return Ok(0);
+            }
+            ici(ecrire_objet(p, objet(p, a[0])?, octets))
+        }
         8 => match objet(p, a[0])? {
             Objet::Fichier(f) => {
                 let mut f = f.prendre();

@@ -611,8 +611,17 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   dans l'espace de travail `caisson/`) : arguments, 64 Mio alloués, quatre fils avec verrou et canal, date,
   fichier écrit, relu, listé, effacé. 412/412 (7 de plus).
 
-  Pas encore : les programmes liés dynamiquement (`PT_INTERP` : `ld-musl`, pour les paquets d'Alpine), `fork`,
-  `execve` et les tubes (des coquilles comme busybox), les signaux (acceptés, jamais donnés), un terminal.
+  **Liaison dynamique (fait).** Un programme lié dynamiquement (`PT_INTERP`) est chargé avec son interprète
+  (`ld-musl-x86_64.so.1`, placé à `0x7000_0000_0000`, `AT_BASE` et `AT_ENTRY` dans le vecteur auxiliaire),
+  qui reçoit la main et fait le reste comme sous Linux (`mmap` d'un fichier pour d'autres bibliothèques). La
+  racine des chemins de Linux est `/SYSTEME/LINUX` (`/SYSTEME`, `/RELEVE` et `NOM:/…` restent ceux du
+  système) : `make` y copie busybox et musl d'Alpine (`tools/racine-linux.py`, liens symboliques changés en
+  copies : la partition est en FAT32). Essai : le busybox d'Alpine, tel quel, lancé au démarrage (`echo`,
+  `cat /etc/alpine-release`, `ls -l /lib`, `sha256sum` de 670 Kio comparé au Mac) ; `sendfile` ajouté.
+  417/417 (5 de plus).
+
+  Pas encore : `fork`, `execve` et les tubes (la coquille de busybox), les signaux (acceptés, jamais donnés), un
+  terminal, les autres paquets d'Alpine (ils demandent leurs bibliothèques et souvent le réseau de Linux).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 

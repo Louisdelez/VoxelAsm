@@ -429,7 +429,7 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
 /// programme en C, programme Linux.
 fn lancer_programmes(_: usize) {
     use appels::{DROIT_LANCER, DROIT_LIRE, DROITS_TOUS};
-    let liste: [(&str, &str, u32); 10] = [
+    let liste: [(&str, &str, u32); 14] = [
         ("FILS", "", DROITS_TOUS),
         ("PLANTE", "noyau", 0),
         ("PLANTE", "privilege", 0),
@@ -441,10 +441,15 @@ fn lancer_programmes(_: usize) {
         ("BONJOURC", "alpha beta", DROITS_TOUS),
         // Un programme Linux (Rust std, musl), sans machine virtuelle.
         ("LINUXESSAI", "un deux", DROITS_TOUS),
+        // busybox d'Alpine, lié dynamiquement à musl (son interprète est chargé avec lui).
+        ("/SYSTEME/LINUX/bin/busybox", "echo bonjour depuis busybox d'Alpine", DROITS_TOUS),
+        ("/SYSTEME/LINUX/bin/busybox", "cat /etc/alpine-release", DROITS_TOUS),
+        ("/SYSTEME/LINUX/bin/busybox", "ls -l /lib", DROITS_TOUS),
+        ("/SYSTEME/LINUX/bin/busybox", "sha256sum /lib/ld-musl-x86_64.so.1", DROITS_TOUS),
     ];
     let mut lances = Vec::new();
     for (nom, arguments, droits) in liste {
-        let chemin = alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom);
+        let chemin = if nom.contains('/') { alloc::string::String::from(nom) } else { alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom) };
         match processus::lancer_programme(&chemin, arguments, droits) {
             Ok(pid) => lances.push((pid, nom)),
             Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),

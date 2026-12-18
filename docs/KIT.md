@@ -213,10 +213,12 @@ int main(void) {
 ## Un programme Linux
 
 Le système lance aussi les programmes Linux tels quels, sans machine virtuelle : un ELF x86-64 de Linux,
-**statique** (lié à musl par exemple), copié dans `PROGRAMMES` comme les autres. Il reçoit ses arguments et
+statique ou lié dynamiquement à musl (comme les paquets d'Alpine), copié dans `PROGRAMMES` comme les autres.
+Pour un programme lié dynamiquement, ses bibliothèques sont cherchées dans la racine de Linux,
+`/SYSTEME/LINUX` (`/lib/…` y est `/SYSTEME/LINUX/lib/…`) : musl y est déjà, avec busybox. Il reçoit ses arguments et
 son environnement comme sous Linux ; ce qu'il écrit sur la sortie va au journal ; ses fichiers sont ceux des
 volumes (`/SYSTEME/…`, `NOM:/…`), avec les droits que la machine lui donne ; fils, verrous, temps et mémoire
-marchent comme d'habitude. Pas encore : liaison dynamique, `fork`/`execve`, tubes, signaux, écran (un
+marchent comme d'habitude. Pas encore : `fork`/`execve`, tubes, signaux, écran (un
 programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 
