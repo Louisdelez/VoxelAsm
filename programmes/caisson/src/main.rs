@@ -144,6 +144,7 @@ fn principal() -> i32 {
                 Ok(0) => {}
                 Ok(n) => {
                     m.t.recevoir(&tampon[..n]);
+                    let _ = c.taper(&core::mem::take(&mut m.t.reponses));
                     change = true;
                 }
                 Err(Erreur(e)) if e == -EFERME => arrete = true,
@@ -268,21 +269,9 @@ impl Machine {
             }
             return;
         };
-        let mut b = [0u8; 4];
-        let d: &[u8] = match x.usage {
-            touches::ENTREE | touches::ENTREE_PAVE => b"\r",
-            touches::EFFACER => b"\x7F",
-            touches::TAB => b"\t",
-            touches::HAUT => b"\x1B[A",
-            touches::BAS => b"\x1B[B",
-            touches::DROITE => b"\x1B[C",
-            touches::GAUCHE => b"\x1B[D",
-            _ => match char::from_u32(x.caractere) {
-                Some(ch) if x.caractere != 0 => ch.encode_utf8(&mut b).as_bytes(),
-                _ => return,
-            },
-        };
-        let _ = c.taper(d);
+        if let Some(d) = self.t.octets_touche(&x) {
+            let _ = c.taper(&d);
+        }
     }
 
     /// L'essai : chaque ligne reçue va au journal ; l'invite revenue, la commande suivante est tapée.

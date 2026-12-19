@@ -66,6 +66,10 @@ pub struct Tache {
     pub masque_linux: AtomicU64,
     /// Le masque à garder dans le cadre du prochain signal (`rt_sigsuspend`), `u64::MAX` : aucun.
     pub masque_rendu: AtomicU64,
+    /// Programmes Linux : l'appel système interrompu (numéro + 1) qu'un signal peut faire refaire, 0 : aucun.
+    pub relance: AtomicU64,
+    /// La fin (ns) du sommeil interrompu que cet appel reprendra, 0 : aucun.
+    pub sommeil: AtomicU64,
 }
 
 /// Registres x87 et SSE (`fxsave`), à leur état de départ.
@@ -127,6 +131,8 @@ fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usiz
         masque: AtomicU32::new(0),
         masque_linux: AtomicU64::new(0),
         masque_rendu: AtomicU64::new(u64::MAX),
+        relance: AtomicU64::new(0),
+        sommeil: AtomicU64::new(0),
     }))
 }
 

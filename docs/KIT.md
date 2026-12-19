@@ -2,7 +2,8 @@
 
 Une **machine** est un bloc du monde qui fait tourner un programme. On la fabrique à l'établi, on la pose, elle
 s'allume : son programme démarre, et son image apparaît sur la face du bloc tournée vers le joueur. Un clic
-droit la prend en main : le clavier et la souris vont au programme. Échap la lâche.
+droit la prend en main : le clavier et la souris vont au programme. Échap la lâche (Ctrl + Échap envoie Échap
+au programme).
 
 Le système livre huit machines, chacune avec son bloc et sa recette (un écran et ce qui fait son métier) :
 
@@ -46,7 +47,8 @@ démarrage (`essayer()`, appel `SYSTEME`, 48, qui demande `DROIT_ECRIRE`). C'est
 | Visites et liens chiffrés entre antennes | `antenne::ouvrir`, `visiter`, `dire`, `Lien` | — |
 | Hasard (du processeur) | `tls::hasard` | `voxel_aleatoire` |
 | Une machine virtuelle Linux (le caisson) | `caisson::Caisson::demarrer`, `lire`, `taper`, `demande`, `repondre` | — |
-| Un terminal texte (séquences ANSI, dessin sur l'écran) | `terminal::Terminal::new(colonnes, lignes)`, `recevoir`, `ecrire`, `dessiner` | — |
+| Un terminal texte (séquences ANSI, couleurs, dessin sur l'écran, touches) | `terminal::Terminal::new(colonnes, lignes)`, `recevoir`, `octets_touche`, `dessiner` | — |
+| Le terminal donné à un programme (écho, Ctrl-C, mode brut) | `terminal::ouvrir(colonnes, lignes)`, `Maitre::lire`, `taper`, `regler` | — |
 
 ### Le réseau
 
@@ -118,8 +120,8 @@ nouveau, jamais un mélange. Ce droit (`DROIT_DOCUMENTS`) n'est donné qu'aux pr
 ### Les droits d'une machine
 
 Le propriétaire d'une machine (celui qui l'a posée) règle ses droits en la visant (G) : fichiers (lire et
-écrire hors du monde, lancer des programmes), coffre (`DROIT_DOCUMENTS`), réseau (`DROIT_RESEAU`), son
-(`DROIT_SON` : jouer un son demande ce droit). Un appel sans le droit voulu rend `EDROIT` et s'inscrit au
+écrire hors du monde), coffre (`DROIT_DOCUMENTS`), réseau (`DROIT_RESEAU`), son (`DROIT_SON` : jouer un son
+demande ce droit), programmes (`DROIT_LANCER` : en lancer d'autres, qui ont au plus les droits du premier). Un appel sans le droit voulu rend `EDROIT` et s'inscrit au
 journal de sécurité ; un programme doit s'en passer sans tomber. Le coffre voisin n'est ouvert au programme que
 si tous ceux qui peuvent se servir de la machine peuvent l'ouvrir : une machine publique posée sur un coffre
 privé reçoit `EDROIT`.
@@ -221,9 +223,10 @@ son environnement comme sous Linux ; ce qu'il écrit sur la sortie va au journal
 volumes (`/SYSTEME/…`, `NOM:/…`), avec les droits que la machine lui donne ; fils, verrous, temps et mémoire
 marchent comme d'habitude, et aussi `fork`, `execve`, les tubes : la coquille de busybox tourne
 (`busybox sh -c '… | …'`), et les signaux (`trap`, `kill`, Ctrl-C). Lancé par un autre programme, ses
-objets 0, 1 et 2 sont l'entrée, la sortie et les erreurs ; un canal y est un flot d'octets (le programme
-`terminal` donne ainsi la coquille de busybox sur un écran du monde). Pas encore : les `ioctl` des terminaux
-(mode brut), l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
+objets 0, 1 et 2 sont l'entrée, la sortie et les erreurs : un canal y est un flot d'octets, un terminal
+(`terminal::ouvrir`) un vrai terminal, que le programme règle (le programme `terminal` donne ainsi la coquille
+de busybox, `vi`, `less` sur un écran du monde). Pas encore : `/proc`, l'écran (un programme Linux n'a pas
+l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 
 ## Construire et essayer

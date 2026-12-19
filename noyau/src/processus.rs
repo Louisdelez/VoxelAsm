@@ -29,6 +29,7 @@ use crate::verrou::Verrou;
 use crate::{cpu, horloge, memoire, rtc, stockage};
 
 mod linux;
+mod terminal;
 
 /// Pile du fil principal : 256 Kio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
@@ -59,6 +60,8 @@ enum Objet {
     Tube(Arc<linux::BoutTube>),
     /// `/dev/null`, `/dev/zero`, `/dev/urandom` des programmes Linux.
     Special(linux::Special),
+    /// Un bout de terminal.
+    Terminal(Arc<terminal::BoutTerminal>),
 }
 
 /// L'appel `CAISSON` : démarrer Linux, lire et taper sur sa console, répondre à ses demandes de fichiers.
@@ -581,7 +584,8 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         return Err(-ETROP);
     }
     let (entree, pile, depart, linux) = if linux::est_linux(&donnees) {
-        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, &nom, arguments)?;
+        let sur_terminal = matches!(objets.first(), Some(Objet::Terminal(_)));
+        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, &nom, arguments, sur_terminal)?;
         (entree, pile, [0; 2], Some(l))
     } else {
         let entree = charger_elf(&espace, &donnees)?;
@@ -605,6 +609,14 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
         }
     }
     let p = creer(nom, parent, droits, &espace, table, linux);
+    // Lancé sur un terminal : il est le sien, et lui au premier plan.
+    if p.linux.is_some()
+        && let Ok(Objet::Terminal(b)) = p.objet(0)
+        && !b.maitre
+    {
+        b.t.attacher(p.pid);
+        linux::poser_terminal(&p, Some(&b.t));
+    }
     journal!(
         "Processus {} : {} lancé{}, {} Kio, droits {:#x}, entrée {:#x}\n",
         p.pid,
@@ -805,11 +817,13 @@ fn finir_processus(p: &Arc<Processus>) {
     let mut t = PROCESSUS.prendre();
     // Ses enfants finis sont oubliés ; les autres le seront à leur fin.
     let enfants: Vec<u64> = t.values().filter(|e| e.parent.load(Ordering::Relaxed) == p.pid).map(|e| e.pid).collect();
+    let mut laisses = Vec::new();
     for pid in enfants {
         if t[&pid].fini.load(Ordering::Acquire) {
             t.remove(&pid);
         } else {
             t[&pid].parent.store(ORPHELIN, Ordering::Relaxed);
+            laisses.push(t[&pid].clone());
         }
     }
     let parent = p.parent.load(Ordering::Relaxed);
@@ -820,6 +834,7 @@ fn finir_processus(p: &Arc<Processus>) {
     p.fini.store(true, Ordering::Release);
     let parent = t.get(&parent).cloned();
     drop(t);
+    linux::fin(p, &laisses);
     p.fin.signaler();
     if let Some(x) = parent {
         if x.linux.is_some() {
@@ -1155,6 +1170,8 @@ fn ecrire_objet(p: &Processus, o: Objet, b: Vec<u8>) -> R {
             Ok(n as i64)
         }
         Objet::Canal(b2) => envoyer(p, &b2, b).map(|_| n as i64),
+        Objet::Terminal(t) if t.maitre => terminal::taper(&t, &b).map(|_| n as i64),
+        Objet::Terminal(t) => terminal::ecrire(p, &t, &b).map(|_| n as i64),
         Objet::Prise(x) if x.genre == GenrePrise::Tcp => ecrire_tcp(p, &x, &b),
         _ => Err(-EOBJET),
     }
@@ -1175,6 +1192,11 @@ fn lire_objet(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> R 
             Ok(k as i64)
         }
         Objet::Canal(b) => recevoir(p, e, &b, adresse, n, u64::MAX),
+        Objet::Terminal(t) if t.maitre => recevoir_terminal(p, e, &t, adresse, n, u64::MAX),
+        Objet::Terminal(t) => {
+            let v = terminal::lire(p, &t, n.min(1 << 16))?;
+            if e.ecrire(adresse, &v) { Ok(v.len() as i64) } else { Err(-EINVALIDE) }
+        }
         Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(p, e, &x, adresse, n, u64::MAX),
         _ => Err(-EOBJET),
     }
@@ -1327,7 +1349,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             Ok(a0 | (a1 << 32))
         }
         ENVOYER => {
-            let Objet::Canal(b) = p.objet(a[0])? else { return Err(-EOBJET) };
+            let o = p.objet(a[0])?;
             if a[2] as usize > MESSAGE_MAX {
                 return Err(-ETROP);
             }
@@ -1335,15 +1357,41 @@ fn executer(n: u64, a: [u64; 6]) -> R {
             if !e.lire(a[1], &mut m) {
                 return Err(-EINVALIDE);
             }
-            envoyer(&p, &b, m).map(|_| 0)
+            match o {
+                Objet::Canal(b) => envoyer(&p, &b, m).map(|_| 0),
+                Objet::Terminal(b) if b.maitre => terminal::taper(&b, &m).map(|_| 0),
+                _ => Err(-EOBJET),
+            }
         }
         RECEVOIR => match p.objet(a[0])? {
             Objet::Canal(b) => recevoir(&p, &e, &b, a[1], a[2] as usize, a[3]),
+            Objet::Terminal(b) if b.maitre => recevoir_terminal(&p, &e, &b, a[1], a[2] as usize, a[3]),
             Objet::Prise(x) if x.genre == GenrePrise::Tcp => lire_tcp(&p, &e, &x, a[1], a[2] as usize, a[3]),
             _ => Err(-EOBJET),
         },
         RESEAU_ETAT..=ECHO => appel_reseau(n, a, &p, &e),
         CAISSON => appel_caisson(a, &p, &e),
+        TERMINAL => {
+            let taille = |c: u64, l: u64| {
+                if (1..=1000).contains(&c) && (1..=1000).contains(&l) { Ok((c as u16, l as u16)) } else { Err(-EINVALIDE) }
+            };
+            match a[0] {
+                appels::terminal::OUVRIR => {
+                    let (colonnes, lignes) = taille(a[1], a[2])?;
+                    let (maitre, programme) = terminal::creer(colonnes, lignes);
+                    let m = p.ajouter(Objet::Terminal(Arc::new(maitre)))?;
+                    let q = p.ajouter(Objet::Terminal(Arc::new(programme)))?;
+                    Ok(m | (q << 32))
+                }
+                appels::terminal::REGLER => {
+                    let Objet::Terminal(b) = p.objet(a[1])? else { return Err(-EOBJET) };
+                    let (colonnes, lignes) = taille(a[2], a[3])?;
+                    b.t.regler_taille(colonnes, lignes);
+                    Ok(0)
+                }
+                _ => Err(-EINVALIDE),
+            }
+        }
         SYSTEME => match a[0] {
             appels::systeme::ETAT => {
                 let e = crate::systeme::emplacement();
@@ -1538,6 +1586,12 @@ fn envoyer(p: &Processus, b: &Bout, m: Vec<u8>) -> Result<(), i64> {
     c.files[autre].prendre().push_back(m);
     c.signal.signaler();
     Ok(())
+}
+
+/// Ce que le maître d'un terminal doit montrer.
+fn recevoir_terminal(p: &Processus, e: &Espace, b: &terminal::BoutTerminal, adresse: u64, n: usize, delai_ms: u64) -> R {
+    let v = terminal::montrer(p, b, n.min(1 << 16), delai_ms)?.ok_or(-EVIDE)?;
+    if e.ecrire(adresse, &v) { Ok(v.len() as i64) } else { Err(-EINVALIDE) }
 }
 
 fn recevoir(p: &Processus, e: &Espace, b: &Bout, adresse: u64, n: usize, delai_ms: u64) -> R {

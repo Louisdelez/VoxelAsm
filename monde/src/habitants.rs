@@ -769,7 +769,7 @@ pub fn touche_reglages(e: &mut Etat, p: Position, usage: u32, caractere: u32) {
         return;
     }
     if !peut_changer(e, p) {
-        if matches!(usage, T_P | T_I) || (T_UN..T_UN + 4).contains(&usage) {
+        if matches!(usage, T_P | T_I) || (T_UN..T_UN + comptes::NOMS_DROITS.len() as u32).contains(&usage) {
             e.dire(String::from("Seul son propriétaire change ces réglages"));
         }
         return;
@@ -781,7 +781,7 @@ pub fn touche_reglages(e: &mut Etat, p: Position, usage: u32, caractere: u32) {
             let actuels = e.h.acces.get(&p).map(|a| a.invites.join(" ")).unwrap_or_default();
             e.h.invites = Some(actuels);
         }
-        u if (T_UN..T_UN + 4).contains(&u) && blocs::machine(b) => {
+        u if (T_UN..T_UN + comptes::NOMS_DROITS.len() as u32).contains(&u) && blocs::machine(b) => {
             let bit = comptes::NOMS_DROITS[(u - T_UN) as usize].0;
             changer_acces(e, p, |a| a.droits ^= bit);
         }
@@ -816,7 +816,7 @@ pub fn dessiner_reglages(e: &Etat, p: Position, im: &mut Image) {
         lignes.push(String::from("Entrée : valider   Échap : laisser"));
     } else if peut_changer(e, p) {
         lignes.push(String::from("P : privé, partagé, public   I : invités"));
-        lignes.push(String::from(if blocs::machine(b) { "1 à 4 : droits   Échap : fermer" } else { "Échap : fermer" }));
+        lignes.push(String::from(if blocs::machine(b) { "1 à 5 : droits   Échap : fermer" } else { "Échap : fermer" }));
     } else {
         lignes.push(String::from("Seul son propriétaire change ces réglages   Échap : fermer"));
     }

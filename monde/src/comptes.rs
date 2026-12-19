@@ -296,8 +296,11 @@ pub const D_FICHIERS: u8 = 1;
 pub const D_COFFRE: u8 = 2;
 pub const D_RESEAU: u8 = 4;
 pub const D_SON: u8 = 8;
-pub const D_TOUS: u8 = 15;
-pub const NOMS_DROITS: [(u8, &str); 4] = [(D_FICHIERS, "fichiers"), (D_COFFRE, "coffre"), (D_RESEAU, "réseau"), (D_SON, "son")];
+/// Lancer d'autres programmes (le terminal lance la coquille) ; ils ont au plus les droits de celui-ci.
+pub const D_PROGRAMMES: u8 = 16;
+pub const D_TOUS: u8 = 31;
+pub const NOMS_DROITS: [(u8, &str); 5] =
+    [(D_FICHIERS, "fichiers"), (D_COFFRE, "coffre"), (D_RESEAU, "réseau"), (D_SON, "son"), (D_PROGRAMMES, "programmes")];
 
 /// Les droits du noyau (`appels`) pour des droits de machine.
 pub fn droits_programme(d: u8) -> u32 {
@@ -314,6 +317,9 @@ pub fn droits_programme(d: u8) -> u32 {
     }
     if d & D_SON != 0 {
         r |= DROIT_SON;
+    }
+    if d & D_PROGRAMMES != 0 {
+        r |= DROIT_LANCER;
     }
     r
 }
@@ -576,7 +582,7 @@ mod tests {
         assert!(inclus(Some(&a), Some(&c2)));
 
         use services::appels::*;
-        assert_eq!(droits_programme(D_TOUS), DROIT_LIRE | DROIT_ECRIRE | DROIT_DOCUMENTS | DROIT_RESEAU | DROIT_SON);
+        assert_eq!(droits_programme(D_TOUS), DROIT_LIRE | DROIT_ECRIRE | DROIT_DOCUMENTS | DROIT_RESEAU | DROIT_SON | DROIT_LANCER);
         assert_eq!(droits_programme(D_COFFRE), DROIT_DOCUMENTS);
 
         let mut j = Vec::new();

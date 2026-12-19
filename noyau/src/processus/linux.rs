@@ -22,13 +22,16 @@
 //! Signaux : `rt_sigaction`, masque par fil, `kill` (un processus, son groupe), donnés au retour vers le
 //! programme (cadre de Linux sur sa pile, `rt_sigreturn` par le `sa_restorer` de musl) ; une attente du noyau
 //! s'interrompt (`EINTR`) quand un signal à donner arrive. Groupes de processus (`setpgid`, hérités par
-//! `fork`). Un canal reçu du système (entrée, sortie, erreurs) est un flot d'octets. Pas encore de terminal
-//! (`ioctl` : `ENOTTY`).
+//! `fork`). Un canal reçu du système (entrée, sortie, erreurs) est un flot d'octets. Un terminal (voir
+//! `terminal.rs`) est réglé par `ioctl` ; `/dev/tty` est celui de la session. Contrôle des tâches : SIGTSTP,
+//! SIGTTIN et SIGSTOP arrêtent le processus (chaque fil attend avant de revenir au programme), SIGCONT le
+//! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
+//! de gestionnaire).
 
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -39,6 +42,7 @@ use super::{
     ARRETES, Exclusif, Objet, Processus, Verrou, attendre_sur, ecrire_objet, erreur_fat, exiger, lire_objet, ouvrir_fichier, resoudre,
     FIN_DU_FIL, seau, u16_, u32_, u64_,
 };
+use super::terminal::{self, Terminal};
 use crate::taches::Signal;
 use crate::espace::Espace;
 use crate::interruptions::Cadre;
@@ -63,6 +67,14 @@ pub struct Linux {
     groupe: AtomicU64,
     /// Arrêté par ce signal de Linux (statut de `wait4`), 0 sinon.
     fin_signal: AtomicU32,
+    /// Sa session (0 : la sienne, de son numéro) et le terminal de celle-ci.
+    session: AtomicU64,
+    terminal: Verrou<Option<Weak<Terminal>>>,
+    /// Le signal qui l'a arrêté (contrôle des tâches), 0 s'il tourne ; `reprise` sonne à SIGCONT.
+    arrete: AtomicU32,
+    reprise: Signal,
+    /// Arrêt ou reprise que `wait4` n'a pas encore dit au parent (un statut de Linux), 0 : rien.
+    a_dire: AtomicU32,
 }
 
 /// Ce que fait un signal : `struct k_sigaction` de Linux.
@@ -85,11 +97,16 @@ impl Linux {
             en_attente: AtomicU64::new(0),
             groupe: AtomicU64::new(0),
             fin_signal: AtomicU32::new(0),
+            session: AtomicU64::new(0),
+            terminal: Verrou::new(None),
+            arrete: AtomicU32::new(0),
+            reprise: Signal::new(),
+            a_dire: AtomicU32::new(0),
         }
     }
 
     /// L'état d'un enfant (`fork`) : le même (gestionnaires, masque), sans signal en attente, dans ce groupe.
-    fn dupliquer(&self, groupe: u64) -> Linux {
+    fn dupliquer(&self, groupe: u64, session: u64) -> Linux {
         Linux {
             tas: Verrou::new(*self.tas.prendre()),
             dossier: Verrou::new(self.dossier.prendre().clone()),
@@ -99,6 +116,11 @@ impl Linux {
             en_attente: AtomicU64::new(0),
             groupe: AtomicU64::new(groupe),
             fin_signal: AtomicU32::new(0),
+            session: AtomicU64::new(session),
+            terminal: Verrou::new(self.terminal.prendre().clone()),
+            arrete: AtomicU32::new(0),
+            reprise: Signal::new(),
+            a_dire: AtomicU32::new(0),
         }
     }
 
@@ -124,6 +146,11 @@ pub enum Special {
     Nul,
     Zero,
     Hasard,
+}
+
+/// `/dev/tty` : le terminal de la session.
+fn est_tty(c: &str) -> bool {
+    c.strip_prefix(RACINE) == Some("/dev/tty")
 }
 
 /// Le fichier spécial de ce chemin (du système), s'il en est un.
@@ -194,6 +221,7 @@ const TAS_MAX: u64 = 1 << 30;
 
 // Erreurs de Linux.
 const EPERM: i64 = 1;
+const ENXIO: i64 = 6;
 const EINTR: i64 = 4;
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
@@ -330,7 +358,8 @@ fn charger_elf(espace: &Espace, d: &[u8], base_relogeable: u64) -> Result<Charge
 }
 
 /// L'environnement de départ d'un programme Linux lancé par le système.
-const ENVIRONNEMENT: [&str; 4] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "TERM=dumb", "LANG=C.UTF-8"];
+/// (l'historique de la coquille n'est pas gardé : il s'écrirait dans l'emplacement du système).
+const ENVIRONNEMENT: [&str; 4] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "LANG=C.UTF-8", "HISTFILE=/dev/null"];
 
 /// Les arguments d'un programme lancé par le système : séparés par des espaces, sauf entre '…' ou "…".
 fn decouper(s: &str) -> Vec<String> {
@@ -365,10 +394,11 @@ fn decouper(s: &str) -> Vec<String> {
 }
 
 /// Charge un programme Linux lancé par le système (`nom` et ses arguments, l'environnement de départ).
-pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str) -> Result<(u64, u64, Linux), i64> {
+pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str, sur_terminal: bool) -> Result<(u64, u64, Linux), i64> {
     let mut argv = alloc::vec![String::from(nom)];
     argv.extend(decouper(arguments));
-    let envp: Vec<String> = ENVIRONNEMENT.iter().map(|e| String::from(*e)).collect();
+    let genre = if sur_terminal { "TERM=xterm" } else { "TERM=dumb" };
+    let envp: Vec<String> = ENVIRONNEMENT.iter().chain(&[genre]).map(|e| String::from(*e)).collect();
     charger_avec(p_droits, espace, d, &argv, &envp, nom)
 }
 
@@ -574,7 +604,7 @@ fn nature(p: &Processus, c: &str) -> Result<Option<u64>, i64> {
 
 /// La structure `stat` d'un chemin du système ; `suivre` : celle de la cible d'un lien, sinon celle du lien.
 fn stat_chemin(p: &Processus, c: String, suivre_liens: bool) -> Result<[u8; 144], i64> {
-    if special(&c).is_some() {
+    if special(&c).is_some() || est_tty(&c) {
         return Ok(stat(S_IFCHR, 0));
     }
     let c = if suivre_liens {
@@ -613,7 +643,7 @@ fn stat_objet(o: &Objet) -> [u8; 144] {
     match o {
         Objet::Fichier(f) => stat(S_IFREG, f.prendre().donnees.len() as u64),
         Objet::Dossier(_) => stat(S_IFDIR, 4096),
-        Objet::Entree | Objet::Sortie | Objet::Special(_) => stat(S_IFCHR, 0),
+        Objet::Entree | Objet::Sortie | Objet::Special(_) | Objet::Terminal(_) => stat(S_IFCHR, 0),
         _ => stat(S_IFIFO, 0),
     }
 }
@@ -642,12 +672,21 @@ fn lire_temps(e: &Espace, adresse: u64) -> Result<i64, i64> {
     Ok(s.saturating_mul(1_000_000_000).saturating_add(ns))
 }
 
-/// Dort `ns` nanosecondes ; `EINTR` si un signal arrive (s'arrête aussi si le processus doit finir).
-fn dormir(p: &Processus, ns: i64) -> Result<i64, i64> {
-    let fin = horloge::ns().saturating_add(ns.max(0) as u64);
+/// Dort `ns` nanosecondes (s'arrête si le processus doit finir) ; `EINTR` si un signal arrive
+/// (un arrêt puis SIGCONT reprend le même sommeil) et le temps qui restait est écrit à `reste` (si non nul).
+fn dormir(p: &Processus, e: &Espace, ns: i64, reste: u64) -> Result<i64, i64> {
+    let t = taches::courante();
+    let fin = match t.sommeil.swap(0, Ordering::Relaxed) {
+        0 => horloge::ns().saturating_add(ns.max(0) as u64),
+        fin => fin,
+    };
     let l = p.linux.as_ref().unwrap();
     while horloge::ns() < fin && !p.mourant() {
         if interrompu(l) {
+            t.sommeil.store(fin, Ordering::Relaxed);
+            if reste != 0 {
+                ecrire(e, reste, &temps(fin.saturating_sub(horloge::ns()) as i64))?;
+            }
             return Err(-EINTR);
         }
         taches::dormir_ms(((fin - horloge::ns()) / 1_000_000).clamp(1, 20));
@@ -725,6 +764,7 @@ fn fin_fil(e: &Espace) {
 pub fn appel(cadre: &mut Cadre, p: &Arc<Processus>) -> bool {
     let a = [cadre.rdi, cadre.rsi, cadre.rdx, cadre.r10, cadre.r8, cadre.r9];
     let n = cadre.rax;
+    taches::courante().relance.store(0, Ordering::Relaxed);
     if n == 15 {
         // rt_sigreturn : les registres d'avant le gestionnaire (rax compris) ; rien à rendre.
         return !retour_signal(cadre, p);
@@ -739,6 +779,9 @@ pub fn appel(cadre: &mut Cadre, p: &Arc<Processus>) -> bool {
         Err(FIN_DU_FIL) | Ok(FIN_DU_FIL) => true,
         Ok(v) | Err(v) => {
             cadre.rax = v as u64;
+            if r == Err(-EINTR) {
+                taches::courante().relance.store(n + 1, Ordering::Relaxed);
+            }
             false
         }
     }
@@ -784,7 +827,8 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                     ecrire_lx(p, o.clone(), b)?
                 };
                 total += k;
-                if (k as usize) < longueur {
+                // Une fois quelque chose lu, ne pas attendre la suite.
+                if (k as usize) < longueur || (n == 19 && k > 0 && !matches!(o, Objet::Fichier(_))) {
                     break;
                 }
             }
@@ -806,6 +850,10 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             let c = suivre(chemin(l, &chaine(&e, adresse)?))?;
             let fd = match special(&c) {
                 Some(x) => ici(p.ajouter(Objet::Special(x)))?,
+                None if est_tty(&c) => {
+                    let tty = l.terminal.prendre().as_ref().and_then(Weak::upgrade).ok_or(-ENXIO)?;
+                    ici(p.ajouter(Objet::Terminal(Arc::new(tty.rouvrir()))))?
+                }
                 None => ouvrir(p, &c, drapeaux)?,
             };
             l.marquer(fd, drapeaux & O_CLOEXEC != 0);
@@ -873,7 +921,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // access, faccessat
         21 | 269 => {
             let c = suivre(chemin(l, &chaine(&e, if n == 21 { a[0] } else { a[1] })?))?;
-            if special(&c).is_some() {
+            if special(&c).is_some() || est_tty(&c) {
                 return Ok(0);
             }
             ici(nature(p, &c)).map(|_| 0)
@@ -932,32 +980,101 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             let r = if matches!(n, 83 | 258) { volume.creer_dossier(&c) } else { volume.supprimer(&c) };
             r.map(|_| 0).map_err(|x| errno(erreur_fat(x)))
         }
-        // ioctl : pas de terminal.
-        16 => Err(-ENOTTY),
+        // ftruncate
+        77 => {
+            let Objet::Fichier(f) = objet(p, a[0])? else { return Err(-EINVAL) };
+            let mut f = f.prendre();
+            if !f.ecriture || a[1] > u64::from(u32::MAX) {
+                return Err(-EINVAL);
+            }
+            let n = a[1] as usize;
+            let avant = f.donnees.len();
+            if n != avant {
+                if f.donnees.try_reserve(n.saturating_sub(avant)).is_err() {
+                    return Err(-ENOMEM);
+                }
+                f.donnees.resize(n, 0);
+                f.modifie = true;
+            }
+            Ok(0)
+        }
+        // ioctl : les terminaux.
+        16 => {
+            let Objet::Terminal(b) = objet(p, a[0])? else { return Err(-ENOTTY) };
+            let op = a[1] & 0xFFFF_FFFF;
+            let mut d = vec![0u8; terminal::octets_lus(op)];
+            if !d.is_empty() && !e.lire(a[2], &mut d) {
+                return Err(-EFAULT);
+            }
+            match terminal::ioctl(p, &b.t, op, a[2], &d) {
+                Some(terminal::Reponse::Rien) => Ok(0),
+                Some(terminal::Reponse::Octets(v)) => ecrire(&e, a[2], &v).map(|_| 0),
+                None => Err(-ENOTTY),
+            }
+        }
         // poll, ppoll
         7 | 271 => {
-            let mut prets = 0;
-            for i in 0..a[1].min(1024) {
-                let adresse = a[0] + 8 * i;
-                let mut b = [0u8; 8];
-                if !e.lire(adresse, &mut b) {
+            let nombre = a[1].min(1024) as usize;
+            let mut d = vec![0u8; 8 * nombre];
+            if !e.lire(a[0], &mut d) {
+                return Err(-EFAULT);
+            }
+            let delai = if n == 7 {
+                u64::try_from(a[2] as i32).unwrap_or(u64::MAX)
+            } else if a[2] == 0 {
+                u64::MAX
+            } else {
+                (lire_temps(&e, a[2])?.max(0) as u64).div_ceil(1_000_000)
+            };
+            let demandes: Vec<(i32, i16)> =
+                d.chunks_exact(8).map(|x| (i32::from_le_bytes(x[..4].try_into().unwrap()), i16::from_le_bytes([x[4], x[5]]))).collect();
+            let rendus = attendre_prets(p, &demandes, delai)?;
+            for (i, r) in rendus.iter().enumerate() {
+                ecrire(&e, a[0] + 8 * i as u64 + 6, &r.to_le_bytes())?;
+            }
+            Ok(rendus.iter().filter(|r| **r != 0).count() as i64)
+        }
+        // select, pselect6 : les mêmes attentes, demandées par trois ensembles de bits.
+        23 | 270 => {
+            let nombre = a[0].min(1024) as usize;
+            let octets = nombre.div_ceil(64) * 8;
+            let delai = if a[4] == 0 {
+                u64::MAX
+            } else {
+                let (s, reste) = (lire_u64(&e, a[4])?, lire_u64(&e, a[4] + 8)?);
+                s.saturating_mul(1000).saturating_add(reste.div_ceil(if n == 23 { 1000 } else { 1_000_000 }))
+            };
+            let mut ensembles = [vec![0u8; octets], vec![0u8; octets], vec![0u8; octets]];
+            for (i, x) in ensembles.iter_mut().enumerate() {
+                if a[1 + i] != 0 && !e.lire(a[1 + i], x) {
                     return Err(-EFAULT);
                 }
-                let fd = i32::from_le_bytes(b[0..4].try_into().unwrap());
-                let voulu = i16::from_le_bytes(b[4..6].try_into().unwrap());
-                let rendu: i16 = if fd < 0 {
-                    0
-                } else if p.objet(fd as u64).is_ok() {
-                    voulu & (1 | 4)
-                } else {
-                    0x20
-                };
-                if rendu != 0 {
-                    prets += 1;
-                }
-                ecrire(&e, adresse + 6, &rendu.to_le_bytes())?;
             }
-            Ok(prets)
+            const SENS: [i16; 3] = [1, 4, 2];
+            let voulu = |fd: usize| (0..3).filter(|&k| ensembles[k][fd / 8] & (1 << (fd % 8)) != 0).fold(0, |v, k| v | SENS[k]);
+            let demandes: Vec<(i32, i16)> = (0..nombre).filter(|&fd| voulu(fd) != 0).map(|fd| (fd as i32, voulu(fd))).collect();
+            let rendus = attendre_prets(p, &demandes, delai)?;
+            if rendus.iter().any(|r| r & 0x20 != 0) {
+                return Err(-EBADF);
+            }
+            let mut sortie = [vec![0u8; octets], vec![0u8; octets], vec![0u8; octets]];
+            let mut total = 0;
+            for (&(fd, voulu), &r) in demandes.iter().zip(&rendus) {
+                // Un bout fermé se lit (fin) et s'écrit (erreur) sans attendre.
+                let r = if r & 0x18 != 0 { r | 5 } else { r };
+                for k in 0..3 {
+                    if voulu & r & SENS[k] != 0 {
+                        sortie[k][fd as usize / 8] |= 1 << (fd % 8);
+                        total += 1;
+                    }
+                }
+            }
+            for (i, x) in sortie.iter().enumerate() {
+                if a[1 + i] != 0 {
+                    ecrire(&e, a[1 + i], x)?;
+                }
+            }
+            Ok(total)
         }
         // fcntl, dup, dup2, dup3
         72 => match a[1] {
@@ -1035,7 +1152,6 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // fork, vfork (une copie), wait4
         57 | 58 => fork(p, &e, cadre),
         61 => wait4(p, &e, a),
-        // Groupes et sessions : un seul, le processus lui-même.
         // setpgid(pid, groupe), getpgrp, setsid, getpgid(pid), getsid
         109 => {
             let c = if a[0] == 0 || a[0] == p.pid {
@@ -1049,15 +1165,18 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         }
         112 => {
             l.groupe.store(p.pid, Ordering::Relaxed);
+            l.session.store(p.pid, Ordering::Relaxed);
+            *l.terminal.prendre() = None;
             Ok(p.pid as i64)
         }
         111 => Ok(groupe(p) as i64),
         121 | 124 => {
+            let de = if n == 121 { groupe } else { session };
             if a[0] == 0 || a[0] == p.pid {
-                return Ok(groupe(p) as i64);
+                return Ok(de(p) as i64);
             }
             let c = super::chercher(a[0]).filter(|c| c.linux.is_some()).ok_or(-ESRCH)?;
-            Ok(groupe(&c) as i64)
+            Ok(de(&c) as i64)
         }
         95 => Ok(0o022),
         // mmap, mprotect, munmap, mremap, madvise, brk
@@ -1308,7 +1427,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             }
             Ok(s)
         }
-        35 => dormir(p, lire_temps(&e, a[0])?),
+        35 => dormir(p, &e, lire_temps(&e, a[0])?, a[1]),
         230 => {
             let t = lire_temps(&e, a[2])?;
             let reste = if a[1] & 1 == 0 {
@@ -1318,12 +1437,20 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             } else {
                 t - horloge::ns() as i64
             };
-            dormir(p, reste)
+            dormir(p, &e, reste, if a[1] & 1 == 0 { a[3] } else { 0 })
         }
         // readlink, readlinkat
         89 | 267 => {
             let (c, tampon, taille) = if n == 89 { (a[0], a[1], a[2]) } else { (a[1], a[2], a[3]) };
-            let c = chemin(l, &chaine(&e, c)?);
+            let demande = chaine(&e, c)?;
+            // Le nom d'un terminal ouvert (`ttyname`).
+            if let Some(fd) = demande.strip_prefix("/proc/self/fd/").and_then(|x| x.parse().ok()) {
+                let Objet::Terminal(_) = objet(p, fd)? else { return Err(-ENOENT) };
+                let k = taille.min(8) as usize;
+                ecrire(&e, tampon, &b"/dev/tty"[..k])?;
+                return Ok(k as i64);
+            }
+            let c = chemin(l, &demande);
             match lien(&c) {
                 Some(cible) => {
                     let k = cible.len().min(taille as usize);
@@ -1341,6 +1468,62 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                 crate::journal!("Linux : processus {} ({}) : appel système {} pas pris en charge\n", p.pid, p.nom, n);
             }
             Err(-ENOSYS)
+        }
+    }
+}
+
+/// Ce qu'un objet permet sans attendre, parmi `voulu` (bits de `poll` : 1 lire, 4 écrire), avec 8 (erreur) et
+/// 0x10 (bout fermé).
+fn pret(o: &Objet, voulu: i16) -> i16 {
+    let (lire, ecrire, ferme) = match o {
+        Objet::Terminal(b) if !b.maitre => b.t.pret(),
+        Objet::Tube(b) => {
+            let n = b.tube.octets.prendre().len();
+            if b.ecriture {
+                let ferme = b.tube.lecteurs.load(Ordering::Acquire) == 0;
+                return if ferme { voulu & 4 | 8 } else if n < TUBE_MAX { voulu & 4 } else { 0 };
+            }
+            (n > 0, false, b.tube.ecrivains.load(Ordering::Acquire) == 0)
+        }
+        Objet::Canal(b) => {
+            let ferme = !b.canal.ouverts[1 - b.cote].load(Ordering::Acquire);
+            (ferme || !b.reste.prendre().is_empty() || !b.canal.files[b.cote].prendre().is_empty(), true, ferme)
+        }
+        _ => (true, true, false),
+    };
+    (voulu & (i16::from(lire) | i16::from(ecrire) << 2)) | i16::from(ferme) << 4
+}
+
+/// Attend (au plus `delai_ms`) qu'un de ces objets soit prêt ; rend ce que chacun permet (0x20 : pas ouvert).
+fn attendre_prets(p: &Processus, demandes: &[(i32, i16)], delai_ms: u64) -> Result<Vec<i16>, i64> {
+    let objets: Vec<Option<Result<Objet, i64>>> = demandes.iter().map(|d| (d.0 >= 0).then(|| p.objet(d.0 as u64))).collect();
+    let etat = || -> Vec<i16> {
+        objets
+            .iter()
+            .zip(demandes)
+            .map(|(o, d)| match o {
+                None => 0,
+                Some(Err(_)) => 0x20,
+                Some(Ok(o)) => pret(o, d.1),
+            })
+            .collect()
+    };
+    let quelque = || etat().iter().any(|r| *r != 0);
+    // Un seul objet à attendre : son signal réveille aussitôt. Plusieurs : regardés toutes les 5 ms.
+    let rien = Signal::new();
+    let mut ouverts = objets.iter().flatten().flatten();
+    let (signal, pas) = match (ouverts.next(), ouverts.next()) {
+        (Some(Objet::Terminal(b)), None) => (b.t.signal(), u64::MAX),
+        (Some(Objet::Tube(b)), None) => (&b.tube.signal, u64::MAX),
+        (Some(Objet::Canal(b)), None) => (&b.canal.signal, u64::MAX),
+        (None, _) => (&rien, u64::MAX),
+        _ => (&rien, 5),
+    };
+    let fin = horloge::ns().saturating_add(delai_ms.saturating_mul(1_000_000));
+    loop {
+        let reste = fin.saturating_sub(horloge::ns()).div_ceil(1_000_000);
+        if ici(attendre_sur(p, signal, reste.min(pas), quelque))? || reste <= pas {
+            return Ok(etat());
         }
     }
 }
@@ -1467,6 +1650,11 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
     match o {
         Objet::Tube(b) => tube_lire(p, e, &b, adresse, n),
         Objet::Canal(b) => canal_lire(p, e, &b, adresse, n),
+        Objet::Terminal(b) if !b.maitre => {
+            let v = terminal::lire(p, &b, n).map_err(|x| if x == -appels::EFERME { -EIO } else { errno(x) })?;
+            ecrire(e, adresse, &v)?;
+            Ok(v.len() as i64)
+        }
         Objet::Special(Special::Nul) => Ok(0),
         Objet::Special(x) => {
             let n = n.min(1 << 16);
@@ -1487,6 +1675,11 @@ fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
     let r = match o {
         Objet::Tube(b) => tube_ecrire(p, &b, &octets),
         Objet::Special(_) => Ok(octets.len() as i64),
+        // Un terminal disparu : EIO, pas SIGPIPE (SIGHUP est déjà parti).
+        Objet::Terminal(b) if !b.maitre => {
+            terminal::ecrire(p, &b, &octets).map_err(|x| if x == -appels::EFERME { -EIO } else { errno(x) })?;
+            Ok(octets.len() as i64)
+        }
         Objet::Canal(b) => {
             let mut fait = 0;
             for morceau in octets.chunks(super::MESSAGE_MAX) {
@@ -1624,7 +1817,7 @@ fn fork(p: &Arc<Processus>, e: &Espace, cadre: &Cadre) -> Result<i64, i64> {
     let l = p.linux.as_ref().unwrap();
     let espace = e.copier().ok_or(-ENOMEM)?;
     let table = p.objets.prendre().clone();
-    let enfant = super::creer(p.nom.clone(), p.pid, p.droits, &espace, table, Some(l.dupliquer(groupe(p))));
+    let enfant = super::creer(p.nom.clone(), p.pid, p.droits, &espace, table, Some(l.dupliquer(groupe(p), session(p))));
     let mut c = *cadre;
     c.rax = 0;
     let fs = taches::courante().fs.load(Ordering::Relaxed);
@@ -1644,34 +1837,54 @@ pub fn signal_linux(s: u32) -> u32 {
     }
 }
 
-/// `wait4(pid, *statut, options)` : attend la fin d'un enfant (`pid` > 0 : celui-là ; sinon n'importe lequel).
+/// `wait4(pid, *statut, options)` : attend la fin d'un enfant (ou son arrêt, sa reprise s'ils sont demandés) ;
+/// `pid` > 0 : celui-là, -1 : n'importe lequel, 0 : de son groupe, -g : du groupe g.
 fn wait4(p: &Arc<Processus>, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
     const WNOHANG: u64 = 1;
-    let voulu = a[0] as i64;
+    const WUNTRACED: u64 = 2;
+    const WCONTINUED: u64 = 8;
+    let voulu = i64::from(a[0] as i32);
+    let choisi = |c: &Processus| match voulu {
+        -1 => true,
+        0 => groupe(c) == groupe(p),
+        v if v > 0 => c.pid == v as u64,
+        v => groupe(c) == v.unsigned_abs(),
+    };
+    // Un arrêt ou une reprise à dire, si on le demande.
+    let nouvelle = |c: &Processus| {
+        let s = c.linux.as_ref().map_or(0, |x| x.a_dire.load(Ordering::Acquire));
+        s != 0 && a[2] & (if s == REPRIS { WCONTINUED } else { WUNTRACED }) != 0
+    };
     loop {
         let enfants: Vec<Arc<Processus>> = super::PROCESSUS
             .prendre()
             .values()
-            .filter(|c| c.parent.load(Ordering::Relaxed) == p.pid && (voulu <= 0 || c.pid == voulu as u64))
+            .filter(|c| c.parent.load(Ordering::Relaxed) == p.pid && choisi(c))
             .cloned()
             .collect();
         if enfants.is_empty() {
             return Err(-ECHILD);
         }
+        let dire = |c: &Processus, statut: u32| {
+            if a[1] != 0 {
+                ecrire(e, a[1], &statut.to_le_bytes())?;
+            }
+            Ok(c.pid as i64)
+        };
         if let Some(c) = enfants.iter().find(|c| c.fini.load(Ordering::Acquire)) {
             super::PROCESSUS.prendre().remove(&c.pid);
             let code = c.code.load(Ordering::Acquire);
             let par_signal = c.linux.as_ref().map_or(0, |x| x.fin_signal.load(Ordering::Acquire));
-            let statut = if par_signal != 0 { par_signal & 0x7F } else { ((code & 0xFF) << 8) as u32 };
-            if a[1] != 0 {
-                ecrire(e, a[1], &statut.to_le_bytes())?;
-            }
-            return Ok(c.pid as i64);
+            return dire(c, if par_signal != 0 { par_signal & 0x7F } else { ((code & 0xFF) << 8) as u32 });
+        }
+        if let Some(c) = enfants.iter().find(|c| nouvelle(c)) {
+            let statut = c.linux.as_ref().unwrap().a_dire.swap(0, Ordering::AcqRel);
+            return dire(c, statut);
         }
         if a[2] & WNOHANG != 0 {
             return Ok(0);
         }
-        attendre_sur(p, &p.signal_enfants, u64::MAX, || enfants.iter().any(|c| c.fini.load(Ordering::Acquire))).map_err(errno)?;
+        attendre_sur(p, &p.signal_enfants, u64::MAX, || enfants.iter().any(|c| c.fini.load(Ordering::Acquire) || nouvelle(c))).map_err(errno)?;
     }
 }
 
@@ -1753,6 +1966,14 @@ fn execve(p: &Arc<Processus>, a: [u64; 6]) -> Result<(), i64> {
 // --- Signaux --------------------------------------------------------------------------------------------------------
 
 pub const SIGCHLD: u32 = 17;
+pub const SIGCONT: u32 = 18;
+pub const SIGTSTP: u32 = 20;
+const SIGTTIN: u32 = 21;
+const SA_RESTART: u64 = 0x1000_0000;
+/// Les signaux qui arrêtent : SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU (bits).
+const ARRETS: u64 = 0b1111 << 18;
+/// Statut de `wait4` d'un processus repris par SIGCONT.
+const REPRIS: u32 = 0xFFFF;
 const SIGKILL: u64 = 9;
 const SIGSTOP: u64 = 19;
 const SIGPIPE: u32 = 13;
@@ -1765,10 +1986,75 @@ const SA_RESETHAND: u64 = 0x8000_0000;
 const IMBLOCABLES: u64 = (1 << (SIGKILL - 1)) | (1 << (SIGSTOP - 1));
 
 /// Le groupe de processus d'un programme Linux.
-fn groupe(p: &Processus) -> u64 {
+pub fn groupe(p: &Processus) -> u64 {
     match p.linux.as_ref().map(|l| l.groupe.load(Ordering::Relaxed)) {
         Some(g) if g != 0 => g,
         _ => p.pid,
+    }
+}
+
+/// Sa session.
+pub fn session(p: &Processus) -> u64 {
+    match p.linux.as_ref().map(|l| l.session.load(Ordering::Relaxed)) {
+        Some(s) if s != 0 => s,
+        _ => p.pid,
+    }
+}
+
+/// Le terminal de sa session (`/dev/tty`).
+pub fn poser_terminal(p: &Processus, t: Option<&Arc<Terminal>>) {
+    if let Some(l) = &p.linux {
+        *l.terminal.prendre() = t.map(Arc::downgrade);
+    }
+}
+
+/// Un programme Linux a fini : s'il menait sa session, son terminal se ferme ; ses tâches suspendues, que plus
+/// personne ne reprendrait, reçoivent SIGHUP et repartent.
+pub fn fin(p: &Processus, enfants: &[Arc<Processus>]) {
+    let Some(l) = &p.linux else { return };
+    for c in enfants {
+        if c.linux.as_ref().is_some_and(|x| x.arrete.load(Ordering::Acquire) != 0) {
+            envoyer(c, 1);
+            envoyer(c, SIGCONT);
+        }
+    }
+    let t = l.terminal.prendre().as_ref().and_then(Weak::upgrade);
+    if session(p) == p.pid
+        && let Some(t) = t
+    {
+        t.raccrocher();
+    }
+}
+
+/// Vrai si ce programme Linux, de la session du terminal, n'est pas du groupe au premier plan.
+pub fn en_arriere_plan(p: &Processus, session_terminal: u64, premier: u64) -> bool {
+    p.linux.is_some() && session(p) == session_terminal && groupe(p) != premier
+}
+
+/// Un programme en arrière-plan lit son terminal : SIGTTIN à son groupe (la lecture sera refaite), ou une
+/// erreur (`EIO`) s'il l'ignore ou si personne ne pourrait le reprendre.
+pub fn refuser_lecture(p: &Processus) -> i64 {
+    let l = p.linux.as_ref().unwrap();
+    let ignore = l.actions.prendre()[SIGTTIN as usize - 1].gestionnaire == SIG_IGN;
+    let bloque = taches::courante().masque_linux.load(Ordering::Relaxed) & (1 << (SIGTTIN - 1)) != 0;
+    if ignore || bloque || !reprenable(p) {
+        return -appels::EFERME;
+    }
+    envoyer_groupe(groupe(p), SIGTTIN);
+    EINTERROMPU
+}
+
+/// Son parent est un programme Linux (une coquille) : arrêté, il peut être repris.
+fn reprenable(p: &Processus) -> bool {
+    super::chercher(p.parent.load(Ordering::Relaxed)).is_some_and(|x| x.linux.is_some())
+}
+
+/// Envoie un signal à tout un groupe (0 : aucun).
+pub fn envoyer_groupe(g: u64, s: u32) {
+    if g != 0 {
+        for c in membres(g) {
+            envoyer(&c, s);
+        }
     }
 }
 
@@ -1782,9 +2068,9 @@ fn membres(g: u64) -> Vec<Arc<Processus>> {
         .collect()
 }
 
-/// Ignoré sans gestionnaire : SIGCHLD, SIGCONT, SIGURG, SIGWINCH ; et les arrêts (pas de contrôle des tâches).
+/// Ignoré sans gestionnaire : SIGCHLD, SIGCONT, SIGURG, SIGWINCH.
 fn ignore_par_defaut(s: u32) -> bool {
-    matches!(s, 17 | 18 | 23 | 28 | 19 | 20 | 21 | 22)
+    matches!(s, 17 | 18 | 23 | 28)
 }
 
 /// Envoie le signal de Linux `s` à un processus (Linux, ou du système : traduit).
@@ -1807,9 +2093,34 @@ pub fn envoyer(c: &Processus, s: u32) {
         l.fin_par(9);
         ARRETES.fetch_add(1, Ordering::Relaxed);
         c.mourir(128 + 9);
+        l.reprise.signaler();
         return;
     }
-    l.en_attente.fetch_or(1 << (s - 1), Ordering::AcqRel);
+    let bit = 1u64 << (s - 1);
+    if s == SIGCONT {
+        l.en_attente.fetch_and(!ARRETS, Ordering::AcqRel);
+        if l.arrete.swap(0, Ordering::AcqRel) != 0 {
+            l.a_dire.store(REPRIS, Ordering::Release);
+            l.reprise.signaler();
+            prevenir_parent(c);
+        }
+    } else if bit & ARRETS != 0 {
+        // Sans coquille pour le reprendre, un arrêt demandé au clavier est oublié (comme Linux).
+        let defaut = l.actions.prendre()[s as usize - 1].gestionnaire == SIG_DFL;
+        if u64::from(s) != SIGSTOP && defaut && !reprenable(c) {
+            return;
+        }
+        l.en_attente.fetch_and(!(1 << (SIGCONT - 1)), Ordering::AcqRel);
+    }
+    l.en_attente.fetch_or(bit, Ordering::AcqRel);
+}
+
+/// Un enfant s'est arrêté ou a repris : son parent Linux le sait (SIGCHLD, `wait4`).
+fn prevenir_parent(c: &Processus) {
+    if let Some(x) = super::chercher(c.parent.load(Ordering::Relaxed)).filter(|x| x.linux.is_some()) {
+        envoyer(&x, SIGCHLD);
+        x.signal_enfants.signaler();
+    }
 }
 
 /// Un signal du système envoyé à un programme Linux : l'interruption (Ctrl-C) est son SIGINT, pour tout son
@@ -1855,10 +2166,45 @@ const CADRE_SIGNAL: u64 = 8 + 304 + 128;
 
 /// Juste avant de revenir dans le programme : donne un signal en attente (son gestionnaire, sur la pile du fil,
 /// avec le cadre de Linux) ; vrai si le processus doit finir (action par défaut).
+///
+/// Arrêté (SIGTSTP…), chaque fil du processus attend ici SIGCONT. Un appel interrompu est refait si aucun
+/// gestionnaire n'est appelé, ou si le sien le demande (`SA_RESTART`).
 pub fn livrer(cadre: &mut Cadre, p: &Processus) -> bool {
     let l = p.linux.as_ref().unwrap();
     let t = taches::courante();
-    let Some(s) = prochain(l, t.masque_linux.load(Ordering::Relaxed)) else { return false };
+    let relance = t.relance.swap(0, Ordering::Relaxed);
+    let s = loop {
+        while l.arrete.load(Ordering::Acquire) != 0 {
+            if p.mourant() {
+                return true;
+            }
+            l.reprise.attendre_que(100, || l.arrete.load(Ordering::Acquire) == 0 || p.mourant());
+        }
+        if p.mourant() {
+            return true;
+        }
+        let Some(s) = prochain(l, t.masque_linux.load(Ordering::Relaxed)) else {
+            if relance != 0 {
+                // L'appel interrompu pour rien est refait : `syscall` fait deux octets.
+                let masque = t.masque_rendu.swap(u64::MAX, Ordering::Relaxed);
+                if masque != u64::MAX {
+                    t.masque_linux.store(masque, Ordering::Relaxed);
+                }
+                cadre.rax = relance - 1;
+                cadre.rip -= 2;
+            }
+            return false;
+        };
+        if (1 << (s - 1)) & ARRETS == 0 || l.actions.prendre()[s as usize - 1].gestionnaire != SIG_DFL {
+            break s;
+        }
+        l.en_attente.fetch_and(!(1 << (s - 1)), Ordering::AcqRel);
+        l.arrete.store(s, Ordering::Release);
+        l.a_dire.store(s << 8 | 0x7F, Ordering::Release);
+        crate::journal!("Linux : processus {} ({}) : signal {}, suspendu\n", p.pid, p.nom, s);
+        prevenir_parent(p);
+    };
+    t.sommeil.store(0, Ordering::Relaxed);
     // Le masque à rétablir après le gestionnaire : celui d'avant `rt_sigsuspend`, ou celui du fil.
     let masque = match t.masque_rendu.swap(u64::MAX, Ordering::Relaxed) {
         u64::MAX => t.masque_linux.load(Ordering::Relaxed),
@@ -1878,6 +2224,11 @@ pub fn livrer(cadre: &mut Cadre, p: &Processus) -> bool {
     }
     if x.drapeaux & SA_RESTORER == 0 {
         return mourir(" (gestionnaire sans retour)");
+    }
+    // read, write, readv, writev, ioctl, wait4, futex : refaits après le gestionnaire s'il le demande.
+    if x.drapeaux & SA_RESTART != 0 && matches!(relance.wrapping_sub(1), 0 | 1 | 16 | 19 | 20 | 61 | 202) {
+        cadre.rax = relance - 1;
+        cadre.rip -= 2;
     }
     // Sous la zone rouge : l'état flottant (aligné sur 64), puis le cadre ; rsp + 8 aligné sur 16 à l'entrée
     // du gestionnaire, comme après un `call`.

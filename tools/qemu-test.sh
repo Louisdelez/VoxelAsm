@@ -604,6 +604,20 @@ lancer caisson-sans caisson-sans q35 512
 attendre "$OUT/caisson-sans.log" "caisson : linux ne demarre pas"
 arreter
 
+# Le terminal posé dans le monde, de vraies touches : ls, vi (Ctrl + Échap : Échap pour lui), cat, puis Échap.
+image terminal "test-terminal sans-programmes"
+lancer terminal terminal q35 512
+attendre "$OUT/terminal.log" "Monde : ecran pris en main .terminal"
+taper vi; monitor "sendkey spc"; taper t; monitor "sendkey ret"; sleep 1
+taper ibonjour; monitor "sendkey ctrl-esc"; sleep 1
+capture terminal
+monitor "sendkey dot"; taper wq; monitor "sendkey ret"; sleep 1
+taper cat; monitor "sendkey spc"; taper t; monitor "sendkey ret"
+attendre "$OUT/terminal.log" "terminal > bonjour"
+monitor "sendkey esc"
+attendre "$OUT/terminal.log" "Monde : ecran lache"
+arreter
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -714,17 +728,32 @@ verifier $P "\\[busybox\\] PRETTY_NAME=\"ALPINE LINUX V" "coquille de busybox : 
 verifier $P "\\[busybox\\] coquille finie : x86_64" "coquille de busybox : uname dans \\$(…)"
 verifier $P "Processus [0-9]+ : execve /SYSTEME/LINUX/bin/busybox" "coquille de busybox : execve"
 verifier $P "Programme /SYSTEME/LINUX/bin/busybox \\(processus [0-9]+\\) : code 3" "coquille de busybox : exit 3"
-verifier $P "\\[terminal\\] terminal > bonjour du terminal" "terminal : coquille de busybox, entrée et sortie par un canal"
+verifier $P "\\[terminal\\] terminal > bonjour du terminal" "terminal : coquille de busybox sur un terminal du système"
 verifier $P "\\[terminal\\] terminal > $NB_BIN" "terminal : tube dans la coquille"
-verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 2, arrêté" "terminal : Ctrl-C (SIGINT au groupe : sleep arrêté, la coquille reste)"
+verifier $P "\\[terminal\\] terminal > 25 80" "terminal : sa taille (stty, TIOCGWINSZ)"
+verifier $P "\\[terminal\\] terminal > /dev/tty" "terminal : son nom (tty)"
+verifier $P "\\[terminal\\] terminal > edition" "terminal : la coquille édite sa ligne (flèche à gauche, mode brut)"
+verifier $P "\\[terminal\\] terminal > rappel fait" "terminal : historique de la coquille (flèche en haut)"
+verifier $P "\\[terminal\\] terminal > $ALPINE_VERSION" "terminal : nom de fichier complété par Tab"
+verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 2, arrêté" "terminal : Ctrl-C (SIGINT au groupe au premier plan : sleep arrêté, la coquille reste)"
 verifier $P "\\[terminal\\] terminal > statut 130" "terminal : statut d'une commande arrêtée par SIGINT (wait4)"
+verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 20, suspendu" "contrôle des tâches : Ctrl-Z suspend la commande (SIGTSTP)"
+verifier $P "\\[terminal\\] terminal > .*\\[1\\]\\+  Stopped +sleep 30" "contrôle des tâches : la coquille le sait (wait4, WUNTRACED ; jobs)"
+verifier $P "\\[terminal\\] terminal > repris 0" "contrôle des tâches : fg reprend la commande (SIGCONT, sommeil continué)"
 verifier $P "\\[terminal\\] terminal > tue 143" "signaux de Linux : kill d'une commande en arrière-plan (SIGTERM)"
 verifier $P "\\[terminal\\] terminal > attrape" "signaux de Linux : gestionnaire (trap), cadre sur la pile et rt_sigreturn"
 verifier $P "\\[terminal\\] terminal > apres" "signaux de Linux : la coquille reprend après son gestionnaire"
+verifier $P "\\[terminal\\] terminal > LU LIGNE" "terminal : mode canonique (Ctrl-W et effacement corrigent la ligne, Ctrl-D la finit)"
+verifier $P "\\[terminal\\] terminal \\| vi 2 : deuxieme ligne" "vi : en plein écran (curseur, effacements, ligne d'état)"
+verifier $P "\\[terminal\\] terminal \\| vi 25 : - /SYSTEME/ESSAIVI.TXT \\[Modified\\] 1/2 50%" "vi : sa ligne d'état en bas"
+verifier $P "\\[terminal\\] terminal > bonjour de v" "vi : fichier corrigé (Échap, k, x) et enregistré"
+verifier $P "\\[terminal\\] terminal > You have stopped jobs" "contrôle des tâches : la coquille prévient avant de quitter"
+verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 1, arrêté" "contrôle des tâches : tâche suspendue réveillée par SIGHUP à la fin de la coquille"
 verifier $P "\\[terminal\\] terminal : coquille finie, code 7" "terminal : exit 7, coquille finie"
+verifier $P "Processus [0-9]+ : terminal fini, code 0" "terminal : essai suivi jusqu'au bout (less compris)"
 for j in demarrage demarrage-6g; do
     verifier $j "Programmes : espaces memoire tous rendus" "$j : espaces mémoire de tous les programmes finis rendus"
-    verifier $j "Programmes : 32 lances, 5 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 46 lances, 7 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"
@@ -863,8 +892,8 @@ verifier accueil2 "En clair dans le magasin : premier habitant accueilli 0 fois"
 verifier comptes "Securite : ada : habitant accueilli : bob" "habitants : le gardien accueille un habitant"
 verifier comptes "Securite : ada : visionneuse .* : acces prive \(ada\) -> public" "accès : machine rendue publique par son propriétaire"
 verifier comptes "Securite : ada : programme visionneuse \(machine .*\) : coffre .* \(prive \(ada\)\) refuse" "accès : programme d'une machine publique privé du coffre privé"
-verifier comptes "Securite : ada : ecran .* : droits fichiers, coffre, reseau, son -> fichiers, coffre, reseau" "droits : son retiré à un écran par son propriétaire"
-verifier comptes "Processus [0-9]+ : ardoise lanc.+, droits 0x33," "droits : programme relancé sans DROIT_SON"
+verifier comptes "Securite : ada : ecran .* : droits fichiers, coffre, reseau, son, programmes -> fichiers, coffre, reseau, programmes" "droits : son retiré à un écran par son propriétaire"
+verifier comptes "Processus [0-9]+ : ardoise lanc.+, droits 0x37," "droits : programme relancé sans DROIT_SON"
 verifier comptes "\[ardoise\] son refuse : droit manquant" "droits : son refusé au programme (EDROIT)"
 verifier comptes "Securite : ada : programme ardoise \(machine .*\) : le son refuse" "droits : refus du noyau noté au journal de sécurité"
 verifier comptes "Securite : bob : entree" "habitants : changement d'habitant"
@@ -923,6 +952,9 @@ verifier caisson-linux "Caisson : Linux s'est arrete apres [0-9]+ s, [0-9]+ sort
 verifier caisson-linux "Caisson : carte reseau 02:56:[0-9a-f:]+ branchee sur le pont" "réseau du caisson : carte branchée sur le pont du noyau"
 verifier caisson-linux "pci 0000:00:03.0: \[1af4:1000\] type 00 class 0x020000" "réseau du caisson : Linux voit la carte sur le bus PCI émulé"
 verifier caisson-linux "Caisson : caisson : reseau : adresse 10\.0\.2\.[0-9]+, passerelle 10\.0\.2\.2" "réseau du caisson : modules chargés, sa propre adresse par DHCP"
+verifier terminal "Processus [0-9]+ : terminal lanc.+, droits 0x77," "terminal : un écran posé a le droit de lancer des programmes"
+verifier terminal "\[terminal\] terminal > bonjour" "terminal : tapé au clavier dans le monde, écrit avec vi, relu par cat"
+verifier terminal "Monde : ecran lache" "terminal : Échap seul lâche l'écran (Ctrl + Échap va au programme)"
 verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
 verifier caisson-monde "Linux demarre \(256 Mio, reseau branche, disque de 1024 Mio\)" "caisson : Linux branché sur le réseau (droit au réseau), avec un disque"
 verifier caisson-monde "virtio_blk virtio[0-9]: \[vda\] 2097152 512-byte" "caisson : Linux voit son disque (virtio-blk émulé)"
@@ -958,7 +990,7 @@ verifier caisson-monde "Monde : programme [0-9]+ : cree reponse.txt \(30 octets"
 verifier caisson-monde "\[caisson\] caisson : \| Linux 6\..* #1 SMP" "caisson : commande tapée, réponse affichée (uname)"
 verifier caisson-monde "\[caisson\] caisson : linux s'est arrete" "caisson : Linux éteint depuis la console"
 verifier caisson-sans "\[caisson\] caisson : linux ne demarre pas : pas de virtualisation" "caisson : sans virtualisation, il le dit"
-for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite ab-repli installation-entier installation-a-cote caisson panne panique ecriture pile; do
+for c in demarrage demarrage-pc demarrage-6g partie2 machines bureau1 circuits antenne visite antenne-visiteur accueil accueil-refus journal-securite ab-repli installation-entier installation-a-cote caisson terminal panne panique ecriture pile; do
     if [ -f "$OUT/$c.png" ]; then echo "OK     capture $c"; ok=$((ok + 1)); else echo "ÉCHEC  capture $c"; echecs=$((echecs + 1)); fi
 done
 echo "Résultat : $ok OK, $echecs échec(s). Captures et journaux : $OUT/"

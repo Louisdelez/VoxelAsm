@@ -468,6 +468,9 @@ pub fn jouer() -> ! {
     if s().option("test-caisson-monde") && e.b.machines.is_empty() {
         bureau::essai_caisson(&mut e);
     }
+    if s().option("test-terminal") && e.b.machines.is_empty() {
+        bureau::essai_terminal(&mut e);
+    }
     crate::antenne::preparer(&mut e);
 
     let mut avant = ns();
@@ -493,7 +496,7 @@ pub fn jouer() -> ! {
         if e.b.essai.is_some() {
             bureau::essai_avancer(&mut e);
         }
-        bureau::essai_caisson_suivre(&mut e);
+        bureau::essai_ecran_suivre(&mut e);
         crate::courant::essai(&mut e);
         crate::habitants::avancer(&mut e);
         crate::installer::avancer(&mut e);
@@ -644,7 +647,8 @@ struct Actions {
 }
 
 fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
-    // Un écran pris en main : tout va à son programme, sauf Échap qui le lâche.
+    // Un écran pris en main : tout va à son programme, sauf Échap qui le lâche (Ctrl + Échap : Échap pour le
+    // programme, dont les éditeurs ont besoin).
     if let Ecran::Machine(p) = e.ecran {
         if ev.genre == SOURIS {
             e.boutons = ev.boutons;
@@ -657,7 +661,8 @@ fn commande(e: &mut Etat, ev: &Evenement, a: &mut Actions, l: usize, h: usize) {
         } else if ev.genre == TOUCHE && ev.usage <= 255 {
             let deja = e.touches[ev.usage as usize];
             e.touches[ev.usage as usize] = ev.appuyee;
-            if ev.usage == T_ECHAP {
+            let ctrl = e.touches[0xE0] || e.touches[0xE4];
+            if ev.usage == T_ECHAP && !ctrl {
                 if ev.appuyee && !deja {
                     e.ecran = Ecran::Jeu;
                     journal!("Monde : ecran lache\n");

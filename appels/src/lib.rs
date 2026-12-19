@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -39,7 +39,7 @@ pub const RETIRER: u64 = 9;
 /// `lancer(chemin, longueur, arguments, longueur, droits, objets)` → numéro du processus. `objets` : adresse
 /// d'une liste de numéros d'objets (u32) terminée par `u32::MAX`, transmis dans l'ordre (3, 4…), ou 0. Pour un
 /// programme Linux, les trois premiers deviennent son entrée, sa sortie et ses erreurs (0, 1, 2) : un canal y
-/// est lu et écrit comme un flot d'octets.
+/// est lu et écrit comme un flot d'octets ; un terminal ([`terminal`]) devient le sien (premier plan, `/dev/tty`).
 pub const LANCER: u64 = 10;
 /// `attendre(processus)` → son code de fin (`FIN_PAR_SIGNAL + n` s'il a été arrêté par le signal `n`).
 pub const ATTENDRE: u64 = 11;
@@ -145,6 +145,20 @@ pub const ALEATOIRE: u64 = 47;
 pub const SYSTEME: u64 = 48;
 /// `(opération, …)` : un autre système (Linux) dans une machine virtuelle (module [`caisson`]).
 pub const CAISSON: u64 = 49;
+/// `(opération, …)` : les terminaux (module [`terminal`]).
+pub const TERMINAL: u64 = 50;
+
+/// Un terminal : deux bouts. Le maître l'affiche : il lit (`RECEVOIR`) ce que le programme y écrit (texte et
+/// séquences ANSI) et y envoie (`ENVOYER`) les touches ; l'autre bout est donné à un programme ([`LANCER`]), qui
+/// le règle comme un terminal de Linux. Ctrl-C, Ctrl-Z, l'écho et l'édition de ligne sont faits par le système
+/// selon ces réglages. Le maître reçoit [`EFERME`] quand plus aucun programme ne tient l'autre bout ; fermer le
+/// maître envoie SIGHUP.
+pub mod terminal {
+    /// `(OUVRIR, colonnes, lignes)` → deux objets : le maître (bas du résultat), le bout du programme (haut).
+    pub const OUVRIR: u64 = 0;
+    /// `(REGLER, maître, colonnes, lignes)` : sa taille a changé (SIGWINCH).
+    pub const REGLER: u64 = 1;
+}
 
 /// Le caisson : Linux (`/SYSTEME/CAISSON/LINUX.BIN`, disque mémoire `INITRD.IMG`) tourne dans une machine
 /// virtuelle (AMD-V ou Intel VT-x ; `EVIRTUALISATION` si le processeur ne le permet pas). Sa console est un

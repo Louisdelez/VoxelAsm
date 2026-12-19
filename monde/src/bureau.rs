@@ -79,7 +79,7 @@ pub struct Bureau {
     pub machines: BTreeMap<Position, Machine>,
     machines_changees: BTreeSet<Position>,
     /// Essai du caisson : l'écran à prendre en main dès qu'il montre une image.
-    pub essai_caisson: Option<Position>,
+    pub essai_ecran: Option<Position>,
     /// Coffre que l'index montre (chemin affiché).
     pub guide: Option<(Position, String)>,
     /// Coffre où une ficelle est attachée.
@@ -1078,18 +1078,13 @@ fn essai_machines(e: &mut Etat, s_: &Essai) {
     journal!("Monde : essai : {} machines posees\n", MACHINES.len() + 1);
 }
 
-/// Essai du caisson (option `test-caisson-monde`) : un caisson posé sur un coffre où attend un carnet. Son
-/// programme, lancé avec l'argument `essai`, tape lui-même ses commandes dans Linux (prendre le carnet, en
-/// déposer un autre ; avec l'option `caisson-web=URL[,URL_TLS]`, lire une page et télécharger un fichier de ce
-/// serveur, et par HTTPS ; avec `caisson-plus=…`, des commandes de plus)
-/// puis l'éteint.
-pub fn essai_caisson(e: &mut Etat) {
+/// Pour un essai : en création, la vue vers −z dégagée ; rend la place devant le joueur.
+fn place_devant(e: &mut Etat) -> Position {
     e.changer_mode(monde::survie::Mode::Creation);
     e.joueur.lacet = 0.0;
     e.joueur.tangage = -0.1;
     let (x, y, z) = e.joueur.yeux();
     let (x, y, z) = (monde::math::plancher64(x) as i32, monde::math::plancher64(y) as i32, monde::math::plancher64(z) as i32);
-    let p = (x, y, z - 3);
     for dx in -1..=1 {
         for dy in -1..=1 {
             for dz in 1..=3 {
@@ -1099,6 +1094,27 @@ pub fn essai_caisson(e: &mut Etat) {
             }
         }
     }
+    (x, y, z - 3)
+}
+
+/// Essai du terminal (option `test-terminal`) : un écran devant le joueur, le terminal dessus, pris en main dès sa
+/// première image ; les touches viennent du clavier.
+pub fn essai_terminal(e: &mut Etat) {
+    let p = place_devant(e);
+    changer(e, p.0, p.1, p.2, ECRAN);
+    e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
+    e.b.machines_changees.insert(p);
+    lancer_avec(e, p, "TERMINAL.ELF", "journal");
+    e.b.essai_ecran = Some(p);
+}
+
+/// Essai du caisson (option `test-caisson-monde`) : un caisson posé sur un coffre où attend un carnet. Son
+/// programme, lancé avec l'argument `essai`, tape lui-même ses commandes dans Linux (prendre le carnet, en
+/// déposer un autre ; avec l'option `caisson-web=URL[,URL_TLS]`, lire une page et télécharger un fichier de ce
+/// serveur, et par HTTPS ; avec `caisson-plus=…`, des commandes de plus)
+/// puis l'éteint.
+pub fn essai_caisson(e: &mut Etat) {
+    let p = place_devant(e);
     let c = (p.0, p.1 - 1, p.2);
     changer(e, c.0, c.1, c.2, COFFRE);
     let _ = e.coffre(c);
@@ -1119,15 +1135,15 @@ pub fn essai_caisson(e: &mut Etat) {
     let vide = |x: &str| if x.is_empty() { String::from("-") } else { String::from(x) };
     let plus = option("caisson-plus=").unwrap_or_default();
     lancer_avec(e, p, "CAISSON.ELF", &format!("essai {} {} {}", vide(http), vide(tls), vide(&plus)));
-    e.b.essai_caisson = Some(p);
+    e.b.essai_ecran = Some(p);
     journal!("Monde : essai du caisson, carnet {} dans le coffre\n", id);
 }
 
-/// Essai du caisson : son écran pris en main dès sa première image.
-pub fn essai_caisson_suivre(e: &mut Etat) {
-    let Some(p) = e.b.essai_caisson else { return };
+/// Essais du caisson et du terminal : l'écran pris en main dès sa première image.
+pub fn essai_ecran_suivre(e: &mut Etat) {
+    let Some(p) = e.b.essai_ecran else { return };
     if e.ecran == Ecran::Jeu && e.b.machines.get(&p).is_some_and(|m| m.l > 0) {
-        e.b.essai_caisson = None;
+        e.b.essai_ecran = None;
         utiliser_ecran(e, p, 0, 0);
     }
 }

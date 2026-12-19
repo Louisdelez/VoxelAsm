@@ -645,9 +645,22 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   `voxel::terminal`. Essai : `echo`, tube, `sleep 30` interrompu (statut 130), `kill` d'une commande en
   arrière-plan (143), `trap` (gestionnaire puis reprise), `exit 7`. 434/434 (8 de plus).
 
-  Pas encore : un vrai terminal pour Linux (`ioctl` des terminaux, mode brut : l'édition de ligne de la
-  coquille, les éditeurs plein écran), les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau
-  de Linux : `socket`).
+  **Vrai terminal (fait).** Le noyau a des terminaux (`noyau/src/processus/terminal.rs`, appel `TERMINAL`) :
+  un bout pour le programme qui l'affiche, l'autre pour Linux, qui le règle (`ioctl` : `termios`, taille,
+  groupe au premier plan, `/dev/tty`). Mode canonique (écho, effacement, Ctrl-U, Ctrl-W, Ctrl-D) et mode brut :
+  la coquille édite sa ligne (flèches, historique, Tab), `vi` et `less` sont en plein écran. Contrôle des
+  tâches : Ctrl-Z, `jobs`, `fg`, `bg` (processus suspendus et repris, `wait4` avec `WUNTRACED`, SIGTTIN,
+  SIGHUP à la fin de la coquille). Vraies attentes pour `poll` et `select` ; appels refaits après un signal
+  (`SA_RESTART`) ; `ftruncate`. L'émulateur (`voxel::terminal`) connaît les couleurs, les zones de défilement,
+  l'autre écran, et a sa police en minuscules et avec tous les signes ; le caisson en profite. Ctrl + Échap
+  envoie Échap au programme (Échap seul lâche l'écran). Nouveau droit des machines, « programmes » (en lancer
+  d'autres, qui n'ont jamais plus de droits) : sans lui, le terminal de l'étape d'avant ne pouvait pas lancer
+  sa coquille sur un écran posé dans le monde, seulement dans l'essai du démarrage. Les écrans posés avant ne
+  l'ont pas : G, puis 5. Essai `test-terminal` : `vi` ouvert, écrit et quitté au clavier dans le monde.
+  453/453 (19 de plus).
+
+  Pas encore : `/proc` (`ps`, `top`), l'historique de la coquille gardé d'une fois à l'autre, les autres paquets
+  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 
