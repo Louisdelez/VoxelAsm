@@ -15,6 +15,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::arch::naked_asm;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -461,12 +462,51 @@ pub fn attendre() -> ! {
 pub fn tic(_cadre: &mut Cadre) {
     apic::fin();
     let c = coeurs::courant();
-    c.tics.fetch_add(1, Ordering::Relaxed);
+    if c.tics.fetch_add(1, Ordering::Relaxed) % (5 * FREQUENCE) == 0 && c.index == 0 {
+        mesurer_charge();
+    }
     let tranche = c.tranche.fetch_add(1, Ordering::Relaxed) + 1;
     let reveil = REVEIL.load(Ordering::Relaxed) && REVEIL.swap(false, Ordering::Acquire);
     if tranche >= TRANCHE || reveil || c.tache.load(Ordering::Relaxed) == c.attente.load(Ordering::Relaxed) {
         planifier();
     }
+}
+
+/// Le temps passé depuis le dernier compte va à la tâche en cours (à son programme, si c'en est un).
+fn compter(c: &Coeur, t: *mut Tache, repos: bool, maintenant: u64) {
+    let avant = c.compte.swap(maintenant, Ordering::Relaxed);
+    let duree = if avant == 0 { 0 } else { maintenant.saturating_sub(avant) };
+    if repos {
+        c.repos.fetch_add(duree, Ordering::Relaxed);
+    } else if let Some(p) = unsafe { &(*t).processus } {
+        p.temps.fetch_add(duree, Ordering::Relaxed);
+        c.temps_programmes.fetch_add(duree, Ordering::Relaxed);
+    } else {
+        c.temps_systeme.fetch_add(duree, Ordering::Relaxed);
+    }
+}
+
+/// La charge moyenne sur 1, 5 et 15 minutes (en 2048es, comme Linux) : tâches en cours ou prêtes, regardées
+/// toutes les 5 secondes.
+pub static CHARGE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn mesurer_charge() {
+    let pretes = FILE.prendre().iter().filter(|t| !attendait(unsafe { &*t.0 })).count() as u64;
+    let en_cours = (0..coeurs::nombre())
+        .filter_map(coeurs::coeur)
+        .filter(|c| c.tache.load(Ordering::Relaxed) != c.attente.load(Ordering::Relaxed))
+        .count() as u64;
+    for (x, e) in CHARGE.iter().zip([1884u64, 2014, 2037]) {
+        let v = x.load(Ordering::Relaxed);
+        x.store((v * e + (pretes + en_cours) * 2048 * (2048 - e)) >> 11, Ordering::Relaxed);
+    }
+}
+
+/// Combien de fils de chaque programme attendent quelque chose (numéro du processus, une fois par fil).
+pub fn en_attente() -> Vec<u64> {
+    let mut v = Vec::with_capacity(128);
+    v.extend(FILE.prendre().iter().map(|t| unsafe { &*t.0 }).filter(|t| attendait(t)).filter_map(|t| t.processus.as_ref().map(|p| p.pid)));
+    v
 }
 
 /// Choisit la tâche suivante sur ce cœur et y passe (interruptions coupées).
@@ -475,6 +515,7 @@ fn planifier() {
     let ancienne = c.tache.load(Ordering::Relaxed);
     let attente = c.attente.load(Ordering::Relaxed);
     let maintenant = horloge::ns();
+    compter(c, ancienne, ancienne == attente, maintenant);
     let suivante = {
         let mut f = FILE.prendre();
         // D'abord une tâche qui attendait (sommeil, signal) et peut repartir : les tâches qui attendent des

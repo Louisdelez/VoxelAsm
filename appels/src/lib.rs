@@ -12,7 +12,7 @@
 #![no_std]
 
 /// Change à chaque modification de ce contrat.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 // --- Appels système ---------------------------------------------------------------------------------------------
 
@@ -158,6 +158,14 @@ pub mod terminal {
     pub const OUVRIR: u64 = 0;
     /// `(REGLER, maître, colonnes, lignes)` : sa taille a changé (SIGWINCH).
     pub const REGLER: u64 = 1;
+    /// `(HISTOIRE_LIRE, maître, adresse, n)` → la version de l'historique (haut du résultat) et sa longueur (bas),
+    /// ses `n` premiers octets écrits à `adresse`. C'est le fichier `/dev/histoire` de la coquille lancée sur ce
+    /// terminal, une commande par ligne ; sa version avance chaque fois que la coquille l'écrit.
+    pub const HISTOIRE_LIRE: u64 = 2;
+    /// `(HISTOIRE_POSER, maître, adresse, n)` : l'historique que la coquille trouvera (avant de la lancer).
+    pub const HISTOIRE_POSER: u64 = 3;
+    /// Au plus tant d'octets (les plus vieilles commandes sont oubliées).
+    pub const HISTOIRE_MAX: usize = 32 * 1024;
 }
 
 /// Le caisson : Linux (`/SYSTEME/CAISSON/LINUX.BIN`, disque mémoire `INITRD.IMG`) tourne dans une machine
@@ -290,6 +298,13 @@ pub mod monde {
     pub const DISQUE_ECRIRE: u8 = 8;
     pub const DISQUE_OCTETS: u64 = super::caisson::DISQUE_MAX_MIO << 20;
     pub const LIRE_MAX: u32 = 1 << 20;
+    /// `[MEMOIRE_LIRE]` → ce que ce programme a gardé dans cette machine (rien si c'est la première fois).
+    /// Rangé dans le magasin du monde, chiffré comme le reste, attaché à la machine et au nom du programme ; il
+    /// disparaît quand on casse la machine.
+    pub const MEMOIRE_LIRE: u8 = 9;
+    /// `[MEMOIRE_ECRIRE, octets…]` → rien : remplace ce que ce programme garde (au plus [`MEMOIRE_MAX`]).
+    pub const MEMOIRE_ECRIRE: u8 = 10;
+    pub const MEMOIRE_MAX: usize = 64 * 1024;
     /// Genres de document.
     pub const CARNET: u8 = 0;
     pub const TOILE: u8 = 1;

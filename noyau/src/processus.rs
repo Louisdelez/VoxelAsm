@@ -29,7 +29,9 @@ use crate::verrou::Verrou;
 use crate::{cpu, horloge, memoire, rtc, stockage};
 
 mod linux;
+mod proc;
 mod terminal;
+mod tmp;
 
 /// Pile du fil principal : 256 Kio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
@@ -342,8 +344,17 @@ fn appel_reseau(n: u64, a: [u64; 6], p: &Arc<Processus>, e: &Espace) -> R {
     }
 }
 
+/// Où s'écrit un fichier ouvert.
+enum Vers {
+    Volume(Arc<Volume>),
+    /// L'historique de la coquille d'un terminal.
+    Histoire(Arc<terminal::Terminal>),
+    /// Nulle part (`/proc`).
+    Rien,
+}
+
 struct Fichier {
-    volume: Arc<Volume>,
+    vers: Vers,
     chemin: String,
     donnees: Vec<u8>,
     position: usize,
@@ -351,14 +362,30 @@ struct Fichier {
     modifie: bool,
 }
 
+impl Fichier {
+    /// Écrit le contenu à sa place, s'il a changé.
+    fn enregistrer(&mut self) -> Result<(), i64> {
+        if !core::mem::take(&mut self.modifie) {
+            return Ok(());
+        }
+        match &self.vers {
+            Vers::Volume(v) => v.ecrire(&self.chemin, &self.donnees).map_err(|e| {
+                journal!("Fichier {} : non écrit ({:?})\n", self.chemin, e);
+                erreur_fat(e)
+            }),
+            Vers::Histoire(t) => {
+                t.poser_histoire(&self.donnees);
+                Ok(())
+            }
+            Vers::Rien => Ok(()),
+        }
+    }
+}
+
 impl Drop for Fichier {
     fn drop(&mut self) {
         // Le contenu est écrit à la fermeture (dernière copie de l'objet).
-        if self.modifie
-            && let Err(e) = self.volume.ecrire(&self.chemin, &self.donnees)
-        {
-            journal!("Fichier {} : non écrit ({:?})\n", self.chemin, e);
-        }
+        let _ = self.enregistrer();
     }
 }
 
@@ -423,6 +450,10 @@ pub struct Processus {
     linux: Option<linux::Linux>,
     /// Signalé quand un de ses enfants finit (`wait4` de Linux).
     signal_enfants: Signal,
+    /// Son temps de calcul et celui de ses enfants attendus (ns) ; quand il a été lancé.
+    pub temps: AtomicU64,
+    temps_enfants: AtomicU64,
+    debut: u64,
 }
 
 impl Processus {
@@ -510,6 +541,16 @@ pub fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
     Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, chemin))
 }
 
+/// De même pour un chemin demandé par ce programme : le `/tmp` d'un programme Linux est le sien.
+fn resoudre_pour(p: &Processus, chemin: &str) -> Result<(Arc<Volume>, String), i64> {
+    if let Some(l) = &p.linux
+        && let Some(reste) = linux::sous_tmp(chemin)
+    {
+        return Ok((l.famille.tmp()?, String::from(if reste.is_empty() { "/" } else { reste })));
+    }
+    resoudre(chemin)
+}
+
 pub fn erreur_fat(e: fat::Erreur) -> i64 {
     -match e {
         fat::Erreur::Introuvable => EINTROUVABLE,
@@ -585,7 +626,7 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
     }
     let (entree, pile, depart, linux) = if linux::est_linux(&donnees) {
         let sur_terminal = matches!(objets.first(), Some(Objet::Terminal(_)));
-        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, &nom, arguments, sur_terminal)?;
+        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, chemin, &nom, arguments, sur_terminal)?;
         (entree, pile, [0; 2], Some(l))
     } else {
         let entree = charger_elf(&espace, &donnees)?;
@@ -664,6 +705,9 @@ fn creer(nom: String, parent: u64, droits: u32, espace: &Arc<Espace>, table: Vec
         prochaine_demande: AtomicU64::new(1),
         linux,
         signal_enfants: Signal::new(),
+        temps: AtomicU64::new(0),
+        temps_enfants: AtomicU64::new(0),
+        debut: horloge::ns(),
     });
     p.pages.store(espace.pages.load(Ordering::Relaxed), Ordering::Relaxed);
     PROCESSUS.prendre().insert(pid, p.clone());
@@ -1205,7 +1249,7 @@ fn lire_objet(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> R 
 /// Ouvre un fichier (`mode` : `LECTURE`, `ECRITURE` qui le vide, `AJOUT`) ; rend l'objet.
 fn ouvrir_fichier(p: &Processus, chemin: &str, mode: u64) -> Result<Objet, i64> {
     exiger(p, if mode == LECTURE { DROIT_LIRE } else { DROIT_ECRIRE })?;
-    let (volume, chemin) = resoudre(chemin)?;
+    let (volume, chemin) = resoudre_pour(p, chemin)?;
     let donnees = match mode {
         LECTURE => volume.lire(&chemin).map_err(erreur_fat)?,
         ECRITURE => Vec::new(),
@@ -1217,7 +1261,7 @@ fn ouvrir_fichier(p: &Processus, chemin: &str, mode: u64) -> Result<Objet, i64> 
         _ => return Err(-EINVALIDE),
     };
     let position = if mode == AJOUT { donnees.len() } else { 0 };
-    let f = Fichier { volume, chemin, donnees, position, ecriture: mode != LECTURE, modifie: mode == ECRITURE };
+    let f = Fichier { vers: Vers::Volume(volume), chemin, donnees, position, ecriture: mode != LECTURE, modifie: mode == ECRITURE };
     Ok(Objet::Fichier(Arc::new(Exclusif::new(f))))
 }
 
@@ -1387,6 +1431,28 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                     let Objet::Terminal(b) = p.objet(a[1])? else { return Err(-EOBJET) };
                     let (colonnes, lignes) = taille(a[2], a[3])?;
                     b.t.regler_taille(colonnes, lignes);
+                    Ok(0)
+                }
+                appels::terminal::HISTOIRE_LIRE | appels::terminal::HISTOIRE_POSER => {
+                    let b = match p.objet(a[1])? {
+                        Objet::Terminal(b) if b.maitre => b,
+                        _ => return Err(-EOBJET),
+                    };
+                    if a[0] == appels::terminal::HISTOIRE_LIRE {
+                        let (version, d) = b.t.histoire();
+                        if !e.ecrire(a[2], &d[..d.len().min(a[3] as usize)]) {
+                            return Err(-EINVALIDE);
+                        }
+                        return Ok(i64::from(version) << 32 | d.len() as i64);
+                    }
+                    if a[3] > 2 * appels::terminal::HISTOIRE_MAX as u64 {
+                        return Err(-ETROP);
+                    }
+                    let mut d = vec![0u8; a[3] as usize];
+                    if !e.lire(a[2], &mut d) {
+                        return Err(-EINVALIDE);
+                    }
+                    b.t.poser_histoire(&d);
                     Ok(0)
                 }
                 _ => Err(-EINVALIDE),

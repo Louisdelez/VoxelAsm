@@ -116,6 +116,21 @@ fn traiter(e: &mut Etat, p: Position, pid: u64, id: u64, d: &[u8]) {
             }
             return;
         }
+        // Ce que le programme garde dans sa machine, sous son nom.
+        m::MEMOIRE_LIRE | m::MEMOIRE_ECRIRE => {
+            let Some(nom) = e.b.machines.get(&p).map(|x| String::from(x.nom())).filter(|n| !n.is_empty()) else {
+                repondre(pid, id, Err(EINVALIDE));
+                return;
+            };
+            if d[0] == m::MEMOIRE_LIRE {
+                travaux::confier(Travail::MemoireLire { pid, req: id, machine: p, nom });
+            } else if d.len() - 1 > m::MEMOIRE_MAX {
+                repondre(pid, id, Err(ETROP));
+            } else {
+                travaux::confier(Travail::MemoireEcrire { pid, req: id, machine: p, nom, donnees: d[1..].to_vec() });
+            }
+            return;
+        }
         m::ANTENNE => {
             let texte = d.get(2..).and_then(|x| core::str::from_utf8(x).ok()).unwrap_or("").trim();
             let r = match d.get(1).copied() {

@@ -40,6 +40,24 @@ impl Maitre {
         resultat(appel4(TERMINAL, terminal::REGLER, u64::from(self.0), colonnes as u64, lignes as u64)).map(|_| ())
     }
 
+    /// La version de l'historique de la coquille : elle avance quand la coquille l'écrit.
+    pub fn version_histoire(&self) -> u32 {
+        resultat(appel4(TERMINAL, terminal::HISTOIRE_LIRE, u64::from(self.0), self as *const _ as u64, 0)).map_or(0, |r| (r >> 32) as u32)
+    }
+
+    /// L'historique de la coquille (son fichier `/dev/histoire`, une commande par ligne) et sa version.
+    pub fn histoire(&self) -> Resultat<(u32, Vec<u8>)> {
+        let mut d = alloc::vec![0u8; terminal::HISTOIRE_MAX];
+        let r = resultat(appel4(TERMINAL, terminal::HISTOIRE_LIRE, u64::from(self.0), d.as_mut_ptr() as u64, d.len() as u64))?;
+        d.truncate((r & 0xFFFF_FFFF) as usize);
+        Ok(((r >> 32) as u32, d))
+    }
+
+    /// L'historique que la coquille trouvera (à donner avant de la lancer).
+    pub fn poser_histoire(&self, d: &[u8]) -> Resultat<()> {
+        resultat(appel4(TERMINAL, terminal::HISTOIRE_POSER, u64::from(self.0), d.as_ptr() as u64, d.len() as u64)).map(|_| ())
+    }
+
     pub fn fermer(self) {
         fermer(self.0);
     }

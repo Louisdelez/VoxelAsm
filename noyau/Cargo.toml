@@ -16,3 +16,4 @@ demarrage = { path = "../demarrage" }
 services = { path = "../services" }
 magasin = { path = "../magasin" }
 reseau = { path = "../reseau" }
+installation = { path = "../installation" }

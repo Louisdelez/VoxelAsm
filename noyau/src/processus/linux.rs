@@ -27,6 +27,9 @@
 //! SIGTTIN et SIGSTOP arrêtent le processus (chaque fil attend avant de revenir au programme), SIGCONT le
 //! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
 //! de gestionnaire).
+//!
+//! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`). L'historique de la coquille
+//! (`/dev/histoire`) est gardé par son terminal, que le programme qui l'affiche range où il veut.
 
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
@@ -39,10 +42,12 @@ use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use appels::{DROIT_ECRIRE, DROIT_LIRE, FIN_UTILISATEUR, AJOUT, ECRITURE, LECTURE};
 
 use super::{
-    ARRETES, Exclusif, Objet, Processus, Verrou, attendre_sur, ecrire_objet, erreur_fat, exiger, lire_objet, ouvrir_fichier, resoudre,
-    FIN_DU_FIL, seau, u16_, u32_, u64_,
+    ARRETES, Exclusif, Fichier, Objet, Processus, Verrou, Vers, attendre_sur, ecrire_objet, erreur_fat, exiger, lire_objet, ouvrir_fichier,
+    resoudre, resoudre_pour, FIN_DU_FIL, seau, u16_, u32_, u64_,
 };
+use super::proc::{self, Vu};
 use super::terminal::{self, Terminal};
+use super::tmp::Famille;
 use crate::taches::Signal;
 use crate::espace::Espace;
 use crate::interruptions::Cadre;
@@ -54,7 +59,7 @@ pub struct Linux {
     /// Le tas (`brk`) : son début et sa fin.
     tas: Verrou<(u64, u64)>,
     /// Le dossier courant (chemins relatifs).
-    dossier: Verrou<String>,
+    pub(super) dossier: Verrou<String>,
     /// Les appels inconnus déjà notés au journal.
     inconnus: Verrou<BTreeSet<u64>>,
     /// Les objets fermés par `execve` (`O_CLOEXEC`, `FD_CLOEXEC`).
@@ -75,6 +80,18 @@ pub struct Linux {
     reprise: Signal,
     /// Arrêt ou reprise que `wait4` n'a pas encore dit au parent (un statut de Linux), 0 : rien.
     a_dire: AtomicU32,
+    /// Ce qu'il partage avec les programmes nés du même lancement.
+    pub(super) famille: Arc<Famille>,
+    /// Ce qui a été lancé (`/proc/N/comm`, `cmdline`, `exe`).
+    pub(super) ligne: Verrou<Ligne>,
+}
+
+/// Le programme en cours : son nom, son fichier (chemin de Linux), ses arguments.
+#[derive(Clone, Default)]
+pub struct Ligne {
+    pub nom: String,
+    pub exe: String,
+    pub arguments: Vec<String>,
 }
 
 /// Ce que fait un signal : `struct k_sigaction` de Linux.
@@ -102,7 +119,14 @@ impl Linux {
             arrete: AtomicU32::new(0),
             reprise: Signal::new(),
             a_dire: AtomicU32::new(0),
+            famille: Arc::new(Famille::new()),
+            ligne: Verrou::new(Ligne::default()),
         }
+    }
+
+    /// Arrêté par le contrôle des tâches ?
+    pub fn suspendu(&self) -> bool {
+        self.arrete.load(Ordering::Acquire) != 0
     }
 
     /// L'état d'un enfant (`fork`) : le même (gestionnaires, masque), sans signal en attente, dans ce groupe.
@@ -121,6 +145,8 @@ impl Linux {
             arrete: AtomicU32::new(0),
             reprise: Signal::new(),
             a_dire: AtomicU32::new(0),
+            famille: self.famille.clone(),
+            ligne: Verrou::new(self.ligne.prendre().clone()),
         }
     }
 
@@ -146,6 +172,19 @@ pub enum Special {
     Nul,
     Zero,
     Hasard,
+    /// Toujours plein (`/dev/full`).
+    Plein,
+}
+
+impl Special {
+    pub fn nom(self) -> &'static str {
+        match self {
+            Special::Nul => "null",
+            Special::Zero => "zero",
+            Special::Hasard => "urandom",
+            Special::Plein => "full",
+        }
+    }
 }
 
 /// `/dev/tty` : le terminal de la session.
@@ -159,7 +198,40 @@ fn special(c: &str) -> Option<Special> {
         "/dev/null" => Some(Special::Nul),
         "/dev/zero" => Some(Special::Zero),
         "/dev/urandom" | "/dev/random" => Some(Special::Hasard),
+        "/dev/full" => Some(Special::Plein),
         _ => None,
+    }
+}
+
+/// L'objet déjà ouvert que nomme un chemin (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`).
+fn objet_nomme(p: &Processus, c: &str) -> Option<u64> {
+    let c = c.strip_prefix(RACINE)?;
+    match c {
+        "/dev/stdin" => return Some(0),
+        "/dev/stdout" => return Some(1),
+        "/dev/stderr" => return Some(2),
+        _ => {}
+    }
+    let moi = format!("/proc/{}/fd/", p.pid);
+    c.strip_prefix("/dev/fd/").or_else(|| c.strip_prefix("/proc/self/fd/")).or_else(|| c.strip_prefix(&*moi))?.parse().ok()
+}
+
+/// Le fichier de l'historique de la coquille.
+fn est_histoire(c: &str) -> bool {
+    c.strip_prefix(RACINE) == Some("/dev/histoire")
+}
+
+/// Ce qui suit `/tmp` dans ce chemin (du système), s'il y mène.
+pub fn sous_tmp(c: &str) -> Option<&str> {
+    c.strip_prefix(RACINE)?.strip_prefix("/tmp").filter(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Un chemin du système en chemin de Linux (dans sa racine).
+pub fn chemin_linux(c: &str) -> String {
+    match c.strip_prefix(RACINE) {
+        Some("") => String::from("/"),
+        Some(r) if r.starts_with('/') => String::from(r),
+        _ => String::from(c),
     }
 }
 
@@ -190,6 +262,10 @@ impl Drop for BoutTube {
 
 /// `open`, `pipe2`, `dup3` : fermé par `execve`.
 const O_CLOEXEC: u64 = 0x8_0000;
+const O_TRUNC: u64 = 0x200;
+const O_APPEND: u64 = 0x400;
+/// `AT_FDCWD` : relatif au dossier courant.
+const ICI: u64 = -100i64 as u64;
 /// Au plus tant d'octets en attente dans un tube (comme Linux).
 const TUBE_MAX: usize = 65536;
 
@@ -198,6 +274,8 @@ const LIEN: &[u8] = b"!<voxlien>";
 
 /// Un dossier ouvert (`getdents64`) : ses entrées (nom, dossier ?) et la prochaine à rendre.
 pub struct Dossier {
+    /// Son chemin (du système).
+    pub(super) chemin: String,
     entrees: Vec<(String, bool)>,
     suivante: usize,
 }
@@ -212,7 +290,7 @@ const BASE_RELOGEABLE: u64 = 0x40_0000;
 /// Où est placé l'interprète d'un programme lié dynamiquement (au-dessus des zones de `mmap`).
 const BASE_INTERPRETE: u64 = 0x7000_0000_0000;
 /// La racine des fichiers de Linux (voir le début du module).
-const RACINE: &str = "/SYSTEME/LINUX";
+pub const RACINE: &str = "/SYSTEME/LINUX";
 /// La pile du fil principal : 1 Mio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
 const PILE_PAGES: u64 = 256;
@@ -248,6 +326,10 @@ const ENOEXEC: i64 = 8;
 const EMFILE: i64 = 24;
 const EPIPE: i64 = 32;
 const ETIMEDOUT: i64 = 110;
+const EBUSY: i64 = 16;
+const EXDEV: i64 = 18;
+const EROFS: i64 = 30;
+const ENAMETOOLONG: i64 = 36;
 
 /// Une erreur du système (`-EXXX` de `appels`) en erreur de Linux (`-errno`).
 fn errno(e: i64) -> i64 {
@@ -358,8 +440,10 @@ fn charger_elf(espace: &Espace, d: &[u8], base_relogeable: u64) -> Result<Charge
 }
 
 /// L'environnement de départ d'un programme Linux lancé par le système.
-/// (l'historique de la coquille n'est pas gardé : il s'écrirait dans l'emplacement du système).
-const ENVIRONNEMENT: [&str; 4] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "LANG=C.UTF-8", "HISTFILE=/dev/null"];
+const ENVIRONNEMENT: [&str; 3] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "LANG=C.UTF-8"];
+/// Sur un terminal : sa sorte, et l'historique de la coquille, qu'il garde. Sinon, pas d'historique.
+const SUR_TERMINAL: [&str; 2] = ["TERM=xterm", "HISTFILE=/dev/histoire"];
+const SANS_TERMINAL: [&str; 2] = ["TERM=dumb", "HISTFILE=/dev/null"];
 
 /// Les arguments d'un programme lancé par le système : séparés par des espaces, sauf entre '…' ou "…".
 fn decouper(s: &str) -> Vec<String> {
@@ -394,12 +478,22 @@ fn decouper(s: &str) -> Vec<String> {
 }
 
 /// Charge un programme Linux lancé par le système (`nom` et ses arguments, l'environnement de départ).
-pub fn charger(p_droits: u32, espace: &Espace, d: &[u8], nom: &str, arguments: &str, sur_terminal: bool) -> Result<(u64, u64, Linux), i64> {
+pub fn charger(
+    p_droits: u32,
+    espace: &Espace,
+    d: &[u8],
+    chemin: &str,
+    nom: &str,
+    arguments: &str,
+    sur_terminal: bool,
+) -> Result<(u64, u64, Linux), i64> {
     let mut argv = alloc::vec![String::from(nom)];
     argv.extend(decouper(arguments));
-    let genre = if sur_terminal { "TERM=xterm" } else { "TERM=dumb" };
-    let envp: Vec<String> = ENVIRONNEMENT.iter().chain(&[genre]).map(|e| String::from(*e)).collect();
-    charger_avec(p_droits, espace, d, &argv, &envp, nom)
+    let plus = if sur_terminal { &SUR_TERMINAL } else { &SANS_TERMINAL };
+    let envp: Vec<String> = ENVIRONNEMENT.iter().chain(plus).map(|e| String::from(*e)).collect();
+    let (entree, pile, l) = charger_avec(p_droits, espace, d, &argv, &envp, nom)?;
+    *l.ligne.prendre() = Ligne { nom: String::from(nom), exe: chemin_linux(chemin), arguments: argv };
+    Ok((entree, pile, l))
 }
 
 /// Charge un programme Linux (et son interprète s'il est lié dynamiquement) et prépare sa pile de départ ;
@@ -537,9 +631,14 @@ fn chemin(l: &Linux, c: &str) -> String {
     normaliser(&complet)
 }
 
-/// La cible d'un lien émulé (chemin du système), si `c` en est un.
-fn lien(c: &str) -> Option<String> {
-    let (volume, f) = resoudre(c).ok()?;
+/// La cible d'un lien (émulé, ou de `/proc`), si `c` (chemin du système) en est un.
+fn lien(p: &Processus, c: &str) -> Option<String> {
+    match proc::voir(p, c) {
+        Some(Ok(Vu::Lien(x))) => return Some(x),
+        Some(_) => return None,
+        None => {}
+    }
+    let (volume, f) = resoudre_pour(p, c).ok()?;
     let x = volume.decrire(&f).ok()?;
     if x.dossier || (x.taille as usize) <= LIEN.len() || x.taille > 1024 {
         return None;
@@ -559,9 +658,9 @@ fn cible_de(c: &str, cible: &str) -> String {
 }
 
 /// Le chemin, liens suivis (au plus huit de suite).
-fn suivre(mut c: String) -> Result<String, i64> {
+fn suivre(p: &Processus, mut c: String) -> Result<String, i64> {
     for _ in 0..8 {
-        match lien(&c) {
+        match lien(p, &c) {
             Some(x) => c = cible_de(&c, &x),
             None => return Ok(c),
         }
@@ -588,47 +687,120 @@ fn normaliser(complet: &str) -> String {
     format!("{}/{}", prefixe, parties.join("/"))
 }
 
-/// Ce qu'est un chemin (du système, liens non suivis) : `Some(taille)` un fichier, `None` un dossier.
-fn nature(p: &Processus, c: &str) -> Result<Option<u64>, i64> {
-    exiger(p, DROIT_LIRE)?;
-    let (volume, c) = resoudre(c)?;
-    if c == "/" || c.is_empty() {
-        return Ok(None);
-    }
-    match volume.decrire(&c) {
-        Ok(x) if x.dossier => Ok(None),
-        Ok(x) => Ok(Some(u64::from(x.taille))),
-        Err(x) => Err(erreur_fat(x)),
+/// Ce qu'est un chemin : de quoi remplir `stat`.
+struct Fiche {
+    mode: u32,
+    taille: u64,
+    /// `st_dev` et `st_ino` : différents pour deux fichiers différents.
+    lieu: (u64, u64),
+    /// Dernière écriture (secondes depuis 1970).
+    date: i64,
+}
+
+impl Fiche {
+    fn dossier(&self) -> bool {
+        self.mode & 0o170_000 == 0o040_000
     }
 }
 
-/// La structure `stat` d'un chemin du système ; `suivre` : celle de la cible d'un lien, sinon celle du lien.
-fn stat_chemin(p: &Processus, c: String, suivre_liens: bool) -> Result<[u8; 144], i64> {
-    if special(&c).is_some() || est_tty(&c) {
-        return Ok(stat(S_IFCHR, 0));
+/// `st_dev` et `st_ino` d'un fichier d'un volume : son disque, une empreinte de son chemin (sans la casse, FAT).
+fn lieu(volume: u64, c: &str) -> (u64, u64) {
+    let h = c.chars().flat_map(char::to_lowercase).fold(0xCBF2_9CE4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01B3));
+    (volume + 1, (h >> 8) | 1)
+}
+
+/// `st_dev` des fichiers qui ne sont sur aucun disque.
+const SANS_DISQUE: u64 = 0xFFF0;
+
+fn fiche_dev(nom: &str) -> Fiche {
+    Fiche { mode: S_IFCHR, taille: 0, lieu: lieu(SANS_DISQUE, nom), date: 0 }
+}
+
+/// Une date FAT en secondes depuis 1970.
+fn date_fat((date, heure): (u16, u16)) -> i64 {
+    let (d, h) = (u32::from(date), u32::from(heure));
+    if d == 0 {
+        return 0;
     }
-    let c = if suivre_liens {
-        suivre(c)?
-    } else {
-        if let Some(cible) = lien(&c) {
-            return Ok(stat(S_IFLNK, cible.len() as u64));
+    super::secondes_unix(1980 + (d >> 9), (d >> 5 & 15).max(1), (d & 31).max(1)) + i64::from((h >> 11) * 3600 + (h >> 5 & 63) * 60 + (h & 31) * 2)
+}
+
+/// Des secondes depuis 1970 en date FAT (1980 au plus tôt).
+fn vers_date_fat(s: i64) -> (u16, u16) {
+    let s = s.clamp(315_532_800, 4_354_819_198);
+    let (jours, reste) = (s.div_euclid(86400), s.rem_euclid(86400));
+    // Jours en (année, mois, jour), calendrier grégorien.
+    let z = jours + 719_468;
+    let ere = z.div_euclid(146_097);
+    let jde = z - ere * 146_097;
+    let ade = (jde - jde / 1460 + jde / 36524 - jde / 146_096) / 365;
+    let jda = jde - (365 * ade + ade / 4 - ade / 100);
+    let mp = (5 * jda + 2) / 153;
+    let (jour, mois) = (jda - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let annee = ade + ere * 400 + i64::from(mois <= 2);
+    (((annee - 1980) << 9 | mois << 5 | jour) as u16, (reste / 3600 << 11 | reste / 60 % 60 << 5 | reste % 60 / 2) as u16)
+}
+
+/// Ce qu'est un chemin (du système, liens non suivis).
+fn decrire(p: &Processus, c: &str) -> Result<Fiche, i64> {
+    if special(c).is_some() || est_tty(c) || est_histoire(c) {
+        return Ok(fiche_dev(&chemin_linux(c)));
+    }
+    exiger(p, DROIT_LIRE)?;
+    if let Some(v) = proc::voir(p, c) {
+        let mode = match v? {
+            Vu::Dossier(_) => 0o040_555,
+            Vu::Texte(_) => 0o100_444,
+            Vu::Lien(_) => S_IFLNK,
+        };
+        return Ok(Fiche { mode, taille: 0, lieu: lieu(SANS_DISQUE, c), date: ns_reel() / 1_000_000_000 });
+    }
+    let (volume, c) = resoudre_pour(p, c)?;
+    let lieu = lieu(u64::from(volume.disque.numero), &c);
+    if c == "/" || c.is_empty() {
+        return Ok(Fiche { mode: S_IFDIR, taille: 4096, lieu, date: 0 });
+    }
+    let x = volume.decrire(&c).map_err(erreur_fat)?;
+    let date = date_fat(x.modifie);
+    Ok(if x.dossier { Fiche { mode: S_IFDIR, taille: 4096, lieu, date } } else { Fiche { mode: S_IFREG, taille: u64::from(x.taille), lieu, date } })
+}
+
+/// `Some(taille)` un fichier, `None` un dossier.
+fn nature(p: &Processus, c: &str) -> Result<Option<u64>, i64> {
+    decrire(p, c).map(|f| (!f.dossier()).then_some(f.taille))
+}
+
+/// La structure `stat` d'un chemin du système ; `suivre_liens` : celle de la cible d'un lien, sinon celle du lien.
+fn stat_chemin(p: &Processus, c: String, suivre_liens: bool) -> Result<[u8; 144], i64> {
+    if suivre_liens {
+        if let Some(fd) = objet_nomme(p, &c) {
+            return Ok(stat_objet(&objet(p, fd).map_err(|_| -ENOENT)?));
         }
-        c
-    };
-    Ok(match ici(nature(p, &c))? {
-        Some(taille) => stat(S_IFREG, taille),
-        None => stat(S_IFDIR, 4096),
-    })
+        let c = suivre(p, c)?;
+        return ici(decrire(p, &c)).map(|f| stat(&f));
+    }
+    let mut f = ici(decrire(p, &c))?;
+    if !f.dossier()
+        && let Some(cible) = lien(p, &c)
+    {
+        (f.mode, f.taille) = (S_IFLNK, cible.len() as u64);
+    }
+    Ok(stat(&f))
 }
 
 /// La structure `stat` de Linux (144 octets).
-fn stat(mode: u32, taille: u64) -> [u8; 144] {
+fn stat(f: &Fiche) -> [u8; 144] {
     let mut s = [0u8; 144];
+    s[0..8].copy_from_slice(&f.lieu.0.to_le_bytes());
+    s[8..16].copy_from_slice(&f.lieu.1.to_le_bytes());
     s[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
-    s[24..28].copy_from_slice(&mode.to_le_bytes());
-    s[48..56].copy_from_slice(&taille.to_le_bytes());
+    s[24..28].copy_from_slice(&f.mode.to_le_bytes());
+    s[48..56].copy_from_slice(&f.taille.to_le_bytes());
     s[56..64].copy_from_slice(&4096u64.to_le_bytes());
-    s[64..72].copy_from_slice(&taille.div_ceil(512).to_le_bytes());
+    s[64..72].copy_from_slice(&f.taille.div_ceil(512).to_le_bytes());
+    for i in [72, 88, 104] {
+        s[i..i + 8].copy_from_slice(&f.date.to_le_bytes());
+    }
     s
 }
 
@@ -640,12 +812,80 @@ const S_IFIFO: u32 = 0o010_600;
 const S_IFLNK: u32 = 0o120_777;
 
 fn stat_objet(o: &Objet) -> [u8; 144] {
-    match o {
-        Objet::Fichier(f) => stat(S_IFREG, f.prendre().donnees.len() as u64),
-        Objet::Dossier(_) => stat(S_IFDIR, 4096),
-        Objet::Entree | Objet::Sortie | Objet::Special(_) | Objet::Terminal(_) => stat(S_IFCHR, 0),
-        _ => stat(S_IFIFO, 0),
+    stat(&match o {
+        Objet::Fichier(f) => {
+            let f = f.prendre();
+            let (mode, lieu, date) = match &f.vers {
+                Vers::Volume(v) => {
+                    let date = v.decrire(&f.chemin).map_or(0, |x| date_fat(x.modifie));
+                    (S_IFREG, lieu(u64::from(v.disque.numero), &f.chemin), date)
+                }
+                _ => (0o100_444, lieu(SANS_DISQUE, &f.chemin), 0),
+            };
+            Fiche { mode, taille: f.donnees.len() as u64, lieu, date }
+        }
+        Objet::Dossier(d) => Fiche { mode: S_IFDIR, taille: 4096, lieu: lieu(SANS_DISQUE, &d.prendre().chemin), date: 0 },
+        Objet::Terminal(_) => fiche_dev("/dev/tty"),
+        Objet::Special(x) => fiche_dev(&format!("/dev/{}", x.nom())),
+        Objet::Entree | Objet::Sortie => fiche_dev("/dev/console"),
+        _ => Fiche { mode: S_IFIFO, taille: 0, lieu: (SANS_DISQUE, 1), date: 0 },
+    })
+}
+
+/// Le chemin (du système) que donne un programme : relatif au dossier `fd` (`openat`…), ou au dossier courant.
+fn chemin_a(p: &Processus, fd: u64, c: &str) -> Result<String, i64> {
+    let l = p.linux.as_ref().unwrap();
+    if fd as i32 == -100 || c.starts_with('/') || c.contains(":/") {
+        return Ok(chemin(l, c));
     }
+    let Objet::Dossier(d) = objet(p, fd)? else { return Err(-ENOTDIR) };
+    let base = d.prendre().chemin.clone();
+    Ok(normaliser(&format!("{base}/{c}")))
+}
+
+/// Ce chemin peut-il être créé, supprimé, renommé ? `/proc`, `/dev` et `/tmp` (lui-même) non.
+fn modifiable(c: &str) -> Result<(), i64> {
+    let Some(r) = c.strip_prefix(RACINE) else { return Ok(()) };
+    let mut parties = r.split('/').filter(|x| !x.is_empty());
+    match (parties.next(), parties.next()) {
+        (None, _) | (Some("tmp"), None) => Err(-EBUSY),
+        (Some("proc" | "dev"), _) => Err(-EROFS),
+        _ => Ok(()),
+    }
+}
+
+/// Sa place dans le contrôle des tâches : groupe, session, terminal (`tty_nr`), groupe au premier plan.
+pub fn place(p: &Processus) -> (u64, u64, u64, i64) {
+    let t = p.linux.as_ref().and_then(|l| l.terminal.prendre().as_ref().and_then(Weak::upgrade));
+    (groupe(p), session(p), if t.is_some() { 0x500 } else { 0 }, t.map_or(-1, |t| t.premier() as i64))
+}
+
+/// `statfs` (120 octets) du volume où mène ce chemin.
+fn statfs(p: &Processus, c: &str) -> Result<[u8; 120], i64> {
+    let (genre, taille, libre) = if proc::voir(p, c).is_some() || special(c).is_some() {
+        (0x9FA0, 0, 0)
+    } else if sous_tmp(c).is_some() {
+        let (taille, libre) = ici(p.linux.as_ref().unwrap().famille.place())?;
+        (0x0102_1994, taille, libre)
+    } else {
+        let (v, _) = ici(resoudre_pour(p, c))?;
+        (0x4D44, v.taille(), v.libre().unwrap_or(0))
+    };
+    let mut s = [0u8; 120];
+    for (i, v) in [genre, 4096, taille / 4096, libre / 4096, libre / 4096, 0, 0].into_iter().enumerate() {
+        s[8 * i..8 * i + 8].copy_from_slice(&u64::to_le_bytes(v));
+    }
+    s[64..72].copy_from_slice(&255u64.to_le_bytes());
+    s[72..80].copy_from_slice(&4096u64.to_le_bytes());
+    Ok(s)
+}
+
+/// `struct rusage` : le temps de calcul (ns), le reste à zéro.
+fn rusage(ns: u64) -> [u8; 144] {
+    let mut r = [0u8; 144];
+    r[..8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
+    r[8..16].copy_from_slice(&(ns / 1000 % 1_000_000).to_le_bytes());
+    r
 }
 
 /// La date « réelle » : la date de l'horloge de la machine au premier appel, suivie par l'horloge du noyau.
@@ -846,10 +1086,24 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         },
         // open, openat, close
         2 | 257 => {
-            let (adresse, drapeaux) = if n == 2 { (a[0], a[1]) } else { (a[1], a[2]) };
-            let c = suivre(chemin(l, &chaine(&e, adresse)?))?;
+            let (dossier, adresse, drapeaux) = if n == 2 { (ICI, a[0], a[1]) } else { (a[0], a[1], a[2]) };
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            if let Some(fd) = objet_nomme(p, &c) {
+                let o = objet(p, fd).map_err(|_| -ENOENT)?;
+                let fd = ajouter_depuis(p, o, 0)?;
+                l.marquer(fd, drapeaux & O_CLOEXEC != 0);
+                return Ok(fd);
+            }
+            let c = suivre(p, c)?;
             let fd = match special(&c) {
                 Some(x) => ici(p.ajouter(Objet::Special(x)))?,
+                None if est_histoire(&c) => {
+                    let t = l.terminal.prendre().as_ref().and_then(Weak::upgrade).ok_or(-ENXIO)?;
+                    let donnees = if drapeaux & O_TRUNC != 0 { Vec::new() } else { t.histoire().1 };
+                    let position = if drapeaux & O_APPEND != 0 { donnees.len() } else { 0 };
+                    let f = Fichier { vers: Vers::Histoire(t), chemin: c, donnees, position, ecriture: drapeaux & 3 != 0, modifie: drapeaux & O_TRUNC != 0 };
+                    ici(p.ajouter(Objet::Fichier(Arc::new(Exclusif::new(f)))))?
+                }
                 None if est_tty(&c) => {
                     let tty = l.terminal.prendre().as_ref().and_then(Weak::upgrade).ok_or(-ENXIO)?;
                     ici(p.ajouter(Objet::Terminal(Arc::new(tty.rouvrir()))))?
@@ -914,16 +1168,18 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             let s = if c.is_empty() && a[3] & 0x1000 != 0 {
                 stat_objet(&objet(p, a[0])?)
             } else {
-                stat_chemin(p, chemin(l, &c), a[3] & 0x100 == 0)?
+                stat_chemin(p, chemin_a(p, a[0], &c)?, a[3] & 0x100 == 0)?
             };
             ecrire(&e, a[2], &s).map(|_| 0)
         }
         // access, faccessat
         21 | 269 => {
-            let c = suivre(chemin(l, &chaine(&e, if n == 21 { a[0] } else { a[1] })?))?;
-            if special(&c).is_some() || est_tty(&c) {
-                return Ok(0);
+            let (dossier, adresse) = if n == 21 { (ICI, a[0]) } else { (a[0], a[1]) };
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            if let Some(fd) = objet_nomme(p, &c) {
+                return objet(p, fd).map(|_| 0).map_err(|_| -ENOENT);
             }
+            let c = suivre(p, c)?;
             ici(nature(p, &c)).map(|_| 0)
         }
         // getdents64
@@ -954,7 +1210,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         }
         // getcwd, chdir
         79 => {
-            let mut d = l.dossier.prendre().clone().into_bytes();
+            let mut d = chemin_linux(&l.dossier.prendre()).into_bytes();
             d.push(0);
             if d.len() > a[1] as usize {
                 return Err(-ERANGE);
@@ -963,7 +1219,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             Ok(d.len() as i64)
         }
         80 => {
-            let c = suivre(chemin(l, &chaine(&e, a[0])?))?;
+            let c = suivre(p, chemin(l, &chaine(&e, a[0])?))?;
             match ici(nature(p, &c))? {
                 None => {
                     *l.dossier.prendre() = c;
@@ -975,10 +1231,128 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // mkdir, mkdirat, unlink, unlinkat, rmdir
         83 | 258 | 87 | 263 | 84 => {
             exiger(p, DROIT_ECRIRE).map_err(errno)?;
-            let c = chaine(&e, if matches!(n, 258 | 263) { a[1] } else { a[0] })?;
-            let (volume, c) = ici(resoudre(&chemin(l, &c)))?;
-            let r = if matches!(n, 83 | 258) { volume.creer_dossier(&c) } else { volume.supprimer(&c) };
+            let (dossier, adresse) = if matches!(n, 258 | 263) { (a[0], a[1]) } else { (ICI, a[0]) };
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            let creer = matches!(n, 83 | 258);
+            if let Err(x) = modifiable(&c) {
+                return Err(if creer && nature(p, &c).is_ok() { -EEXIST } else { x });
+            }
+            if !creer {
+                // `unlink` ne supprime que des fichiers, `rmdir` que des dossiers.
+                let voulu = n == 84 || (n == 263 && a[2] & 0x200 != 0);
+                match ici(decrire(p, &c))?.dossier() {
+                    true if !voulu => return Err(-EISDIR),
+                    false if voulu => return Err(-ENOTDIR),
+                    _ => {}
+                }
+            }
+            let (volume, c) = ici(resoudre_pour(p, &c))?;
+            let r = if creer { volume.creer_dossier(&c) } else { volume.supprimer(&c) };
             r.map(|_| 0).map_err(|x| errno(erreur_fat(x)))
+        }
+        // fchdir
+        81 => {
+            let Objet::Dossier(d) = objet(p, a[0])? else { return Err(-ENOTDIR) };
+            *l.dossier.prendre() = d.prendre().chemin.clone();
+            Ok(0)
+        }
+        // rename, renameat, renameat2 (1 : ne remplace rien)
+        82 | 264 | 316 => {
+            exiger(p, DROIT_ECRIRE).map_err(errno)?;
+            let (d1, c1, d2, c2) = if n == 82 { (ICI, a[0], ICI, a[1]) } else { (a[0], a[1], a[2], a[3]) };
+            let (c1, c2) = (chemin_a(p, d1, &chaine(&e, c1)?)?, chemin_a(p, d2, &chaine(&e, c2)?)?);
+            modifiable(&c1)?;
+            modifiable(&c2)?;
+            if n == 316 {
+                match a[4] {
+                    0 => {}
+                    1 if nature(p, &c2).is_ok() => return Err(-EEXIST),
+                    1 => {}
+                    _ => return Err(-EINVAL),
+                }
+            }
+            let ((v1, c1), (v2, c2)) = (ici(resoudre_pour(p, &c1))?, ici(resoudre_pour(p, &c2))?);
+            if !Arc::ptr_eq(&v1, &v2) {
+                return Err(-EXDEV);
+            }
+            v1.renommer(&c1, &c2).map(|_| 0).map_err(|x| errno(erreur_fat(x)))
+        }
+        // symlink, symlinkat : un lien émulé (voir le début du module) ; link : FAT32 n'en a pas.
+        88 | 266 => {
+            exiger(p, DROIT_ECRIRE).map_err(errno)?;
+            let cible = chaine(&e, a[0])?;
+            let (dossier, adresse) = if n == 88 { (ICI, a[1]) } else { (a[1], a[2]) };
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            modifiable(&c)?;
+            if nature(p, &c).is_ok() {
+                return Err(-EEXIST);
+            }
+            if cible.is_empty() || cible.len() > 1000 {
+                return Err(if cible.is_empty() { -ENOENT } else { -ENAMETOOLONG });
+            }
+            let (volume, c) = ici(resoudre_pour(p, &c))?;
+            volume.ecrire(&c, &[LIEN, cible.as_bytes()].concat()).map(|_| 0).map_err(|x| errno(erreur_fat(x)))
+        }
+        86 | 265 => Err(-EPERM),
+        // chmod, fchmod, fchmodat, chown… : FAT32 ne garde ni droits ni propriétaire (accepté, sans effet).
+        90 | 92 | 94 | 260 | 268 => {
+            let (dossier, adresse) = if n >= 260 { (a[0], a[1]) } else { (ICI, a[0]) };
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            ici(decrire(p, &c)).map(|_| 0)
+        }
+        91 | 93 => objet(p, a[0]).map(|_| 0),
+        // utime, utimes, futimesat, utimensat : la date de dernière écriture.
+        132 | 235 | 261 | 280 => {
+            exiger(p, DROIT_ECRIRE).map_err(errno)?;
+            let (dossier, adresse, dates) = if n >= 261 { (a[0], a[1], a[2]) } else { (ICI, a[0], a[1]) };
+            if adresse == 0 {
+                return objet(p, dossier).map(|_| 0);
+            }
+            let c = chemin_a(p, dossier, &chaine(&e, adresse)?)?;
+            let c = if n == 280 && a[3] & 0x100 != 0 { c } else { suivre(p, c)? };
+            ici(decrire(p, &c))?;
+            if special(&c).is_some() || est_tty(&c) || modifiable(&c).is_err() {
+                return Ok(0);
+            }
+            // Maintenant (pas de dates, UTIME_NOW), inchangée (UTIME_OMIT), ou la seconde date donnée.
+            let date = if dates == 0 {
+                Some(crate::fat::maintenant_fat())
+            } else if n == 132 {
+                Some(vers_date_fat(lire_u64(&e, dates + 8)? as i64))
+            } else {
+                match lire_u64(&e, dates + 24)? {
+                    0x3FFF_FFFF if n == 280 => Some(crate::fat::maintenant_fat()),
+                    0x3FFF_FFFE if n == 280 => None,
+                    _ => Some(vers_date_fat(lire_u64(&e, dates + 16)? as i64)),
+                }
+            };
+            let (volume, c) = ici(resoudre_pour(p, &c))?;
+            match date {
+                Some(d) if c != "/" => volume.dater(&c, d).map(|_| 0).map_err(|x| errno(erreur_fat(x))),
+                _ => Ok(0),
+            }
+        }
+        // fsync, fdatasync ; sync, syncfs
+        74 | 75 => {
+            if let Objet::Fichier(f) = objet(p, a[0])? {
+                ici(f.prendre().enregistrer())?;
+            }
+            Ok(0)
+        }
+        162 | 306 => Ok(0),
+        // statfs, fstatfs
+        137 | 138 => {
+            let c = if n == 137 {
+                suivre(p, chemin(l, &chaine(&e, a[0])?))?
+            } else {
+                match objet(p, a[0])? {
+                    Objet::Dossier(d) => d.prendre().chemin.clone(),
+                    Objet::Fichier(_) => String::from("/SYSTEME"),
+                    _ => return Err(-ENOSYS),
+                }
+            };
+            ici(decrire(p, &c))?;
+            ecrire(&e, a[1], &statfs(p, &c)?).map(|_| 0)
         }
         // ftruncate
         77 => {
@@ -1361,13 +1735,73 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         39 => Ok(p.pid as i64),
         110 => Ok(p.parent.load(Ordering::Relaxed) as i64),
         102 | 104 | 107 | 108 => Ok(0),
+        // setuid, setgid… : il n'y a qu'un utilisateur, aucun droit n'en dépend.
+        105 | 106 | 113 | 114 | 115 | 116 | 117 | 119 => Ok(0),
+        118 | 120 => {
+            for x in &a[..3] {
+                ecrire(&e, *x, &[0; 4])?;
+            }
+            Ok(0)
+        }
+        // getpriority (20 moins la priorité), setpriority
+        140 => Ok(20),
+        141 => Ok(0),
+        // prctl : PR_SET_NAME, PR_GET_NAME
+        157 => match a[0] {
+            15 => {
+                let mut b = [0u8; 16];
+                if !e.lire(a[1], &mut b) {
+                    return Err(-EFAULT);
+                }
+                let nom = b.split(|&x| x == 0).next().unwrap_or(&[]);
+                l.ligne.prendre().nom = String::from_utf8_lossy(nom).into_owned();
+                Ok(0)
+            }
+            16 => {
+                let mut b = [0u8; 16];
+                let nom = l.ligne.prendre().nom.clone();
+                let k = nom.len().min(15);
+                b[..k].copy_from_slice(&nom.as_bytes()[..k]);
+                ecrire(&e, a[1], &b).map(|_| 0)
+            }
+            _ => Err(-EINVAL),
+        },
+        // getrusage, times : temps de calcul (le sien, celui de ses enfants attendus).
+        98 => {
+            let ns = if a[0] as i32 == -1 { &p.temps_enfants } else { &p.temps };
+            ecrire(&e, a[1], &rusage(ns.load(Ordering::Relaxed))).map(|_| 0)
+        }
+        100 => {
+            if a[0] != 0 {
+                let mut b = [0u8; 32];
+                b[..8].copy_from_slice(&proc::centiemes(p.temps.load(Ordering::Relaxed)).to_le_bytes());
+                b[16..24].copy_from_slice(&proc::centiemes(p.temps_enfants.load(Ordering::Relaxed)).to_le_bytes());
+                ecrire(&e, a[0], &b)?;
+            }
+            Ok(proc::centiemes(horloge::ns()) as i64)
+        }
+        // sysinfo
+        99 => {
+            let mut b = [0u8; 112];
+            let (libres, total) = memoire::bilan();
+            let mut mettre = |i: usize, v: u64| b[i..i + 8].copy_from_slice(&v.to_le_bytes());
+            mettre(0, horloge::ns() / 1_000_000_000);
+            for (i, x) in taches::CHARGE.iter().enumerate() {
+                mettre(8 + 8 * i, x.load(Ordering::Relaxed) << 5);
+            }
+            mettre(32, total * PAGE);
+            mettre(40, libres * PAGE);
+            mettre(80, super::PROCESSUS.prendre().len() as u64);
+            mettre(104, 1);
+            ecrire(&e, a[0], &b).map(|_| 0)
+        }
         24 => {
             taches::ceder();
             Ok(0)
         }
         63 => {
             let mut u = [0u8; 390];
-            for (i, champ) in ["Linux", "voxelasm", "6.1.0-voxelasm", "#1 VoxelAsm (compatibilite Linux)", "x86_64", "(none)"].iter().enumerate() {
+            for (i, champ) in ["Linux", "voxelasm", proc::VERSION, "#1 VoxelAsm (compatibilite Linux)", "x86_64", "(none)"].iter().enumerate() {
                 u[65 * i..65 * i + champ.len()].copy_from_slice(champ.as_bytes());
             }
             ecrire(&e, a[0], &u).map(|_| 0)
@@ -1441,17 +1875,14 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         }
         // readlink, readlinkat
         89 | 267 => {
-            let (c, tampon, taille) = if n == 89 { (a[0], a[1], a[2]) } else { (a[1], a[2], a[3]) };
-            let demande = chaine(&e, c)?;
-            // Le nom d'un terminal ouvert (`ttyname`).
-            if let Some(fd) = demande.strip_prefix("/proc/self/fd/").and_then(|x| x.parse().ok()) {
-                let Objet::Terminal(_) = objet(p, fd)? else { return Err(-ENOENT) };
-                let k = taille.min(8) as usize;
-                ecrire(&e, tampon, &b"/dev/tty"[..k])?;
-                return Ok(k as i64);
-            }
-            let c = chemin(l, &demande);
-            match lien(&c) {
+            let (dossier, c, tampon, taille) = if n == 89 { (ICI, a[0], a[1], a[2]) } else { (a[0], a[1], a[2], a[3]) };
+            let c = chemin_a(p, dossier, &chaine(&e, c)?)?;
+            // L'entrée standard… : le nom de ce qui est ouvert.
+            let c = match objet_nomme(p, &c) {
+                Some(fd) => format!("{RACINE}/proc/self/fd/{fd}"),
+                None => c,
+            };
+            match lien(p, &c) {
                 Some(cible) => {
                     let k = cible.len().min(taille as usize);
                     ecrire(&e, tampon, &cible.as_bytes()[..k])?;
@@ -1533,8 +1964,6 @@ fn attendre_prets(p: &Processus, demandes: &[(i32, i16)], delai_ms: u64) -> Resu
 fn ouvrir(p: &Processus, c: &str, drapeaux: u64) -> Result<i64, i64> {
     const O_CREAT: u64 = 0x40;
     const O_EXCL: u64 = 0x80;
-    const O_TRUNC: u64 = 0x200;
-    const O_APPEND: u64 = 0x400;
     const O_DIRECTORY: u64 = 0x1_0000;
     let acces = drapeaux & 3;
     let existe = match nature(p, c) {
@@ -1550,17 +1979,48 @@ fn ouvrir(p: &Processus, c: &str, drapeaux: u64) -> Result<i64, i64> {
             if acces != 0 {
                 return Err(-EISDIR);
             }
-            let (volume, c2) = resoudre(c).map_err(errno)?;
             let mut entrees = vec![(String::from("."), true), (String::from(".."), true)];
-            for x in volume.lister(&c2).map_err(|x| errno(erreur_fat(x)))?.iter().filter(|x| !x.cache()) {
-                entrees.push((x.nom.clone(), x.dossier));
+            if let Some(v) = proc::voir(p, c) {
+                let Vu::Dossier(v) = ici(v)? else { return Err(-ENOTDIR) };
+                entrees.extend(v);
+            } else {
+                let (volume, c2) = resoudre_pour(p, c).map_err(errno)?;
+                for x in volume.lister(&c2).map_err(|x| errno(erreur_fat(x)))?.iter().filter(|x| !x.cache()) {
+                    entrees.push((x.nom.clone(), x.dossier));
+                }
+                if c == RACINE {
+                    for n in proc::RACINE_EN_PLUS {
+                        if !entrees.iter().any(|x| x.0 == n) {
+                            entrees.push((String::from(n), true));
+                        }
+                    }
+                }
             }
-            Objet::Dossier(Arc::new(Exclusif::new(Dossier { entrees, suivante: 0 })))
+            Objet::Dossier(Arc::new(Exclusif::new(Dossier { chemin: String::from(c), entrees, suivante: 0 })))
         }
         _ if drapeaux & O_DIRECTORY != 0 => return Err(if existe.is_none() { -ENOENT } else { -ENOTDIR }),
         None if drapeaux & O_CREAT == 0 => return Err(-ENOENT),
-        _ if acces == 0 => ouvrir_fichier(p, c, LECTURE).map_err(errno)?,
-        None => ouvrir_fichier(p, c, ECRITURE).map_err(errno)?,
+        Some(Some(_)) if let Some(v) = proc::voir(p, c) => {
+            let Vu::Texte(donnees) = ici(v)? else { return Err(-ELOOP) };
+            if acces != 0 {
+                return Err(-EACCES);
+            }
+            Objet::Fichier(Arc::new(Exclusif::new(Fichier { vers: Vers::Rien, chemin: String::from(c), donnees, position: 0, ecriture: false, modifie: false })))
+        }
+        _ if acces == 0 && existe.is_some() => ouvrir_fichier(p, c, LECTURE).map_err(errno)?,
+        // Un nouveau fichier existe dès son ouverture, pas seulement à sa fermeture.
+        None => {
+            modifiable(c)?;
+            ici(exiger(p, DROIT_ECRIRE))?;
+            let (volume, c2) = ici(resoudre_pour(p, c))?;
+            volume.ecrire(&c2, &[]).map_err(|x| errno(erreur_fat(x)))?;
+            let o = ouvrir_fichier(p, c, ECRITURE).map_err(errno)?;
+            if let Objet::Fichier(f) = &o {
+                let mut f = f.prendre();
+                (f.modifie, f.ecriture) = (false, acces != 0);
+            }
+            o
+        }
         Some(Some(_)) if drapeaux & O_TRUNC != 0 => ouvrir_fichier(p, c, ECRITURE).map_err(errno)?,
         Some(Some(_)) => {
             let o = ouvrir_fichier(p, c, AJOUT).map_err(errno)?;
@@ -1658,7 +2118,7 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
         Objet::Special(Special::Nul) => Ok(0),
         Objet::Special(x) => {
             let n = n.min(1 << 16);
-            let d: Vec<u8> = if x == Special::Zero {
+            let d: Vec<u8> = if matches!(x, Special::Zero | Special::Plein) {
                 vec![0; n]
             } else {
                 (0..n.div_ceil(8)).flat_map(|_| cpu::aleatoire().to_le_bytes()).take(n).collect()
@@ -1674,6 +2134,7 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
 fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
     let r = match o {
         Objet::Tube(b) => tube_ecrire(p, &b, &octets),
+        Objet::Special(Special::Plein) => Err(-ENOSPC),
         Objet::Special(_) => Ok(octets.len() as i64),
         // Un terminal disparu : EIO, pas SIGPIPE (SIGHUP est déjà parti).
         Objet::Terminal(b) if !b.maitre => {
@@ -1873,6 +2334,11 @@ fn wait4(p: &Arc<Processus>, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
         };
         if let Some(c) = enfants.iter().find(|c| c.fini.load(Ordering::Acquire)) {
             super::PROCESSUS.prendre().remove(&c.pid);
+            let temps = c.temps.load(Ordering::Relaxed) + c.temps_enfants.load(Ordering::Relaxed);
+            p.temps_enfants.fetch_add(temps, Ordering::Relaxed);
+            if a[3] != 0 {
+                ecrire(e, a[3], &rusage(temps))?;
+            }
             let code = c.code.load(Ordering::Acquire);
             let par_signal = c.linux.as_ref().map_or(0, |x| x.fin_signal.load(Ordering::Acquire));
             return dire(c, if par_signal != 0 { par_signal & 0x7F } else { ((code & 0xFF) << 8) as u32 });
@@ -1915,10 +2381,10 @@ fn execve(p: &Arc<Processus>, a: [u64; 6]) -> Result<(), i64> {
     drop(e);
     ici(exiger(p, DROIT_LIRE))?;
     let lire = |c: &str| -> Result<Vec<u8>, i64> {
-        let (volume, f) = ici(resoudre(c))?;
+        let (volume, f) = ici(resoudre_pour(p, c))?;
         volume.lire(&f).map_err(|x| errno(erreur_fat(x)))
     };
-    let mut c = suivre(chemin(l, &demande))?;
+    let mut c = suivre(p, chemin(l, &demande))?;
     let mut d = lire(&c)?;
     if d.starts_with(b"#!") {
         let ligne = d[2..].split(|&b| b == b'\n').next().unwrap_or(&[]);
@@ -1932,7 +2398,7 @@ fn execve(p: &Arc<Processus>, a: [u64; 6]) -> Result<(), i64> {
         nouveaux.push(demande.clone());
         nouveaux.extend(argv.into_iter().skip(1));
         argv = nouveaux;
-        c = suivre(chemin(l, interprete))?;
+        c = suivre(p, chemin(l, interprete))?;
         d = lire(&c)?;
     }
     if !est_linux(&d) {
@@ -1944,6 +2410,8 @@ fn execve(p: &Arc<Processus>, a: [u64; 6]) -> Result<(), i64> {
     // Plus de retour en arrière : le nouveau programme remplace l'ancien. Ses gestionnaires de signaux
     // n'existent plus (les signaux ignorés le restent).
     *l.tas.prendre() = *neuf.tas.prendre();
+    let nom = String::from(demande.rsplit('/').next().unwrap_or(&demande));
+    *l.ligne.prendre() = Ligne { nom, exe: chemin_linux(&c), arguments: argv };
     for x in l.actions.prendre().iter_mut() {
         if x.gestionnaire != SIG_IGN {
             *x = Action::default();

@@ -77,6 +77,20 @@ pub fn disque_ecrire(decalage: u64, donnees: &[u8]) -> Resultat<()> {
     demander(&q).map(|_| ())
 }
 
+/// Ce que ce programme a gardé dans sa machine (rien la première fois) : rangé et chiffré dans le monde, effacé
+/// quand on casse la machine.
+pub fn memoire() -> Resultat<Vec<u8>> {
+    demander(&[m::MEMOIRE_LIRE])
+}
+
+/// Remplace ce que ce programme garde dans sa machine (au plus `appels::monde::MEMOIRE_MAX` octets).
+pub fn retenir(donnees: &[u8]) -> Resultat<()> {
+    let mut q = Vec::with_capacity(1 + donnees.len());
+    q.push(m::MEMOIRE_ECRIRE);
+    q.extend_from_slice(donnees);
+    demander(&q).map(|_| ())
+}
+
 fn lire_u32(d: &[u8], i: usize) -> Resultat<u32> {
     Ok(u32::from_le_bytes(d.get(i..i + 4).ok_or(Erreur(-EINVALIDE))?.try_into().unwrap()))
 }

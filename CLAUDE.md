@@ -55,7 +55,7 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     haut), quitte le firmware et saute au noyau ; les structures UEFI sont écrites à la main (`chargeur/src/efi.rs`) ;
   - `noyau/` — cible `x86_64-unknown-none` → `VOXELASM/NOYAU.ELF`, placé à `0xFFFFFFFF80000000`
     (`noyau/link.ld`, `code-model=kernel`, `relocation-model=static` dans `.cargo/config.toml`) ;
-  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 11) : numéros des appels système, erreurs,
+  - `appels/` — le contrat entre le noyau et les programmes (`VERSION` 12) : numéros des appels système, erreurs,
     droits, signaux, contexte donné aux gestionnaires de signaux, demandes au monde (`MONDE`, module `monde` :
     documents du coffre voisin d'une machine, circuit qui la touche, antenne), réseau (appels 38 à 46,
     `DROIT_RESEAU`, module `reseau`), hasard (`ALEATOIRE`), système (`SYSTEME`, 48 : état des emplacements,
@@ -114,13 +114,17 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   dynamiquement : l'interprète `PT_INTERP` chargé à `0x7000_0000_0000` ; `fork` (espace recopié), `execve`,
   `wait4`, tubes, `dup2` ; signaux de Linux : gestionnaires, cadre sur la pile, `rt_sigreturn`, groupes ;
   entrée et sortie par un canal, flot d'octets, ou par un terminal, `noyau/src/processus/terminal.rs` :
-  `termios`, modes canonique et brut, `/dev/tty`, contrôle des tâches ; pas encore `/proc`). Racine de Linux : `/SYSTEME/LINUX` (tout
+  `termios`, modes canonique et brut, `/dev/tty`, contrôle des tâches ; `/proc` et `/dev` par `proc.rs` ; `/tmp`
+  en mémoire, propre à chaque lancement, par `tmp.rs` ; pas encore `socket`). Racine de Linux : `/SYSTEME/LINUX` (tout
   chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox et musl d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).
   Essais lancés au démarrage : `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`,
   et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes) ; `terminal essai` (la coquille
   `sh -i` tapée par le programme `terminal` : édition de ligne, Ctrl-C, Ctrl-Z, `kill`, `trap`, `vi`, `less`).
-  Dans le monde, option `test-terminal` (un écran posé, le terminal dessus, pris en main ; touches du clavier).
+  Dans le monde, option `test-terminal` (un écran posé, le terminal dessus, pris en main ; touches du clavier ; au
+  démarrage suivant, le même écran, ou cassé et reposé avec `terminal-casse`). L'historique de la coquille
+  (`/dev/histoire`) est gardé par son terminal ; le programme `terminal` le range dans la machine
+  (`voxel::documents::retenir`, clés `machine/X,Y,Z/PROGRAMME` du magasin, effacées avec la machine).
   Échap lâche un écran pris en main ; Ctrl + Échap envoie Échap à son programme.
   Un fil ne finit jamais au fond d'un appel : l'appel rend `FIN_DU_FIL` et `terminer` (qui prend l'`Arc` du
   processus) est appelé tout en haut, sinon les copies d'`Arc` de la pile fuiraient (espace jamais rendu).
@@ -213,7 +217,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 `make qemu-test` construit le système et le démarre dans QEMU avec OVMF, le firmware UEFI de référence (EDK2), sans
 fenêtre : démarrage (q35 avec NVMe et USB : clavier, souris, clé, concentrateur, branchement à chaud ;
 ancienne machine pc avec PS/2 ; 6 Gio de mémoire), le monde (chargé, généré, dessiné ; en survie, sol creusé et
-ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `sans-monde`
+ramassé dans le sac ; en création, bloc posé et cassé à la souris USB et au clavier PS/2 ; option `graine=N` pour
+imposer la graine d'un nouveau monde, tirée au hasard sinon ; option `sans-monde`
 pour ne pas le lancer ; le bureau : documents, coffres-dossiers, index, incinérateur, quai d'échange avec une
 clé USB, programme sur un écran du monde, toile, bobine et cristal sonore ouverts, sept machines et l'exemple C
 posés sur leurs coffres et utilisés, option `test-bureau` ; un banc de circuits, compteur compilé comparé à

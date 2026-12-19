@@ -345,6 +345,12 @@ impl Etat {
     }
 }
 
+/// La graine d'un nouveau monde : tirée au hasard, ou imposée par l'option d'essai `graine=N` (décimal).
+fn nouvelle_graine() -> u32 {
+    let imposee = s().options().split_ascii_whitespace().find_map(|o| o.strip_prefix("graine=")?.parse().ok());
+    imposee.unwrap_or_else(|| (s().aleatoire)() as u32)
+}
+
 pub fn jouer() -> ! {
     // Qui joue : rien du monde ne se lit avant (le magasin est chiffré avec la clé de ses habitants).
     let mut trame = Trame::new(1, 1);
@@ -352,11 +358,11 @@ pub fn jouer() -> ! {
     let session = crate::habitants::accueillir(&mut trame, &mut colonnes);
     let habitant = session.as_ref().map(|s| s.nom.clone());
     let reprise = enregistreur::reprendre(habitant.as_deref(), || {
-        let graine = (s().aleatoire)() as u32;
+        let graine = nouvelle_graine();
         let j = Joueur::new(generation::apparition(graine));
         (graine, Partie::de(&j, 0.0, 0, DISTANCE_DEPART, HAUTEUR_DEPART))
     });
-    let graine = reprise.as_ref().map_or_else(|| (s().aleatoire)() as u32, |r| r.graine);
+    let graine = reprise.as_ref().map_or_else(nouvelle_graine, |r| r.graine);
     let participants = equipe::participants();
     let ecran = s().ecran;
     journal!(
@@ -468,7 +474,7 @@ pub fn jouer() -> ! {
     if s().option("test-caisson-monde") && e.b.machines.is_empty() {
         bureau::essai_caisson(&mut e);
     }
-    if s().option("test-terminal") && e.b.machines.is_empty() {
+    if s().option("test-terminal") {
         bureau::essai_terminal(&mut e);
     }
     crate::antenne::preparer(&mut e);

@@ -57,6 +57,8 @@ pub struct Entree {
     pub taille: u32,
     pub cluster: u32,
     pub attributs: u8,
+    /// Dernière écriture, au format FAT (date, heure).
+    pub modifie: (u16, u16),
     /// Emplacements (secteur, décalage) de l'entrée : noms longs puis entrée courte (la dernière).
     places: Vec<(u64, usize)>,
     court: [u8; 11],
@@ -107,6 +109,13 @@ fn u32_(b: &[u8], o: usize) -> u32 {
 
 /// Monte le volume FAT32 d'une partition (ou d'un disque sans table), s'il y en a un.
 pub fn monter(disque: &Arc<Disque>) -> Option<Arc<Volume>> {
+    let v = monter_seul(disque)?;
+    VOLUMES.prendre().push(v.clone());
+    Some(v)
+}
+
+/// De même, sans l'inscrire parmi les volumes du système : il disparaît avec celui qui le tient.
+pub fn monter_seul(disque: &Arc<Disque>) -> Option<Arc<Volume>> {
     let ts = disque.taille_secteur as usize;
     let mut s = vec![0u8; ts];
     disque.lire(0, &mut s).ok()?;
@@ -164,9 +173,7 @@ pub fn monter(disque: &Arc<Disque>) -> Option<Arc<Volume>> {
     // Étiquette : celle de la racine (à jour), sinon celle du secteur de démarrage.
     let nom = v.etiquette_racine().unwrap_or(etiquette);
     v.nom = if nom.is_empty() || nom == "NO NAME" { String::from("SANS NOM") } else { nom };
-    let v = Arc::new(v);
-    VOLUMES.prendre().push(v.clone());
-    Some(v)
+    Some(Arc::new(v))
 }
 
 /// Nom d'une entrée courte (8 + 3), avec les indications de minuscules de Windows NT (octet 12).
@@ -218,7 +225,7 @@ fn composants(chemin: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Date et heure au format FAT (date, heure).
-fn maintenant_fat() -> (u16, u16) {
+pub fn maintenant_fat() -> (u16, u16) {
     match rtc::maintenant() {
         Some(d) if d.annee >= 1980 => (
             (((d.annee - 1980) << 9) | (d.mois << 5) | d.jour) as u16,
@@ -335,6 +342,7 @@ impl Volume {
     fn liberer_chaine(&self, e: &mut Etat, premier: u32) -> R<()> {
         for c in self.chaine(e, premier)? {
             self.poser_fat(e, c, 0)?;
+            self.disque.oublier(self.lba(c), self.g.spc);
             if e.libres != u32::MAX {
                 e.libres += 1;
             }
@@ -450,6 +458,7 @@ impl Volume {
                     taille: u32_(d, 28),
                     cluster: (u32::from(u16_(d, 20)) << 16) | u32::from(u16_(d, 26)),
                     attributs: d[11],
+                    modifie: (u16_(d, 24), u16_(d, 22)),
                     places: core::mem::take(&mut places),
                     court,
                 });
@@ -791,16 +800,100 @@ impl Volume {
         if x.dossier && self.entrees(&mut e, x.cluster)?.iter().any(|y| y.nom != "." && y.nom != "..") {
             return Err(Erreur::DossierNonVide);
         }
+        self.retirer_entree(&x)?;
+        if x.cluster >= 2 {
+            self.liberer_chaine(&mut e, x.cluster)?;
+        }
+        self.vider_fat(&mut e)
+    }
+
+    /// Renomme ou déplace un fichier ou un dossier dans ce volume ; un fichier déjà là est remplacé (comme un
+    /// dossier vide par un dossier). À tout moment, l'ancien nom ou le nouveau mène au contenu.
+    pub fn renommer(&self, de: &str, vers: &str) -> R<()> {
+        let mut e = self.etat.prendre();
+        let (d1, nom1) = self.parent(&mut e, de)?;
+        let x = self.chercher(&mut e, d1, nom1)?.ok_or(Erreur::Introuvable)?;
+        // Un dossier ne va pas dans lui-même.
+        let mut dedans = composants(vers);
+        if x.dossier && composants(de).all(|a| dedans.next().is_some_and(|b| egaux(a, b))) && dedans.next().is_some() {
+            return Err(Erreur::NomInvalide);
+        }
+        let (d2, nom2) = self.parent(&mut e, vers)?;
+        valider(nom2)?;
+        let cible = self.chercher(&mut e, d2, nom2)?;
+        let meme = cible.as_ref().is_some_and(|y| y.places == x.places);
+        if let Some(y) = cible.filter(|_| !meme) {
+            if y.dossier != x.dossier {
+                return Err(if y.dossier { Erreur::EstUnDossier } else { Erreur::PasUnDossier });
+            }
+            if y.dossier {
+                if self.entrees(&mut e, y.cluster)?.iter().any(|z| z.nom != "." && z.nom != "..") {
+                    return Err(Erreur::DossierNonVide);
+                }
+                self.retirer_entree(&y)?;
+            } else {
+                // L'entrée qui porte déjà ce nom prend le contenu ; l'ancien nom s'en va ensuite.
+                let place = *y.places.last().unwrap();
+                let (mut neuve, ancienne) = (self.lire_place(place)?, self.lire_place(*x.places.last().unwrap())?);
+                neuve[20..32].copy_from_slice(&ancienne[20..32]);
+                self.ecrire_place(place, &neuve)?;
+                self.retirer_entree(&x)?;
+            }
+            if y.cluster >= 2 {
+                self.liberer_chaine(&mut e, y.cluster)?;
+            }
+            if !y.dossier {
+                return self.vider_fat(&mut e);
+            }
+        }
+        if meme {
+            if x.nom == nom2 {
+                return Ok(());
+            }
+            // Seule la casse change : les deux noms ne peuvent pas être là ensemble.
+            self.retirer_entree(&x)?;
+        }
+        self.creer_entree(&mut e, d2, nom2, x.attributs, x.cluster, x.taille)?;
+        if !meme {
+            self.retirer_entree(&x)?;
+        }
+        // Un dossier déplacé : son « .. » mène à son nouveau parent.
+        if x.dossier && d1 != d2 {
+            let mut t = vec![0u8; self.octets_cluster()];
+            self.lire_cluster(x.cluster, &mut t)?;
+            if t[32..].starts_with(b"..") {
+                let parent = if d2 == self.g.racine { 0 } else { d2 };
+                t[32 + 20..32 + 22].copy_from_slice(&((parent >> 16) as u16).to_le_bytes());
+                t[32 + 26..32 + 28].copy_from_slice(&(parent as u16).to_le_bytes());
+                self.ecrire_cluster(x.cluster, &t)?;
+            }
+        }
+        self.vider_fat(&mut e)
+    }
+
+    /// Les emplacements d'une entrée redeviennent libres (pas son contenu).
+    fn retirer_entree(&self, x: &Entree) -> R<()> {
         for &place in &x.places {
             let mut entree = self.lire_place(place)?;
             entree[0] = LIBRE;
             self.ecrire_place(place, &entree)?;
         }
         self.disque.vider()?;
-        if x.cluster >= 2 {
-            self.liberer_chaine(&mut e, x.cluster)?;
-        }
-        self.vider_fat(&mut e)
+        Ok(())
+    }
+
+    /// Change la date de dernière écriture d'un fichier ou d'un dossier (date, heure au format FAT).
+    pub fn dater(&self, chemin: &str, (date, heure): (u16, u16)) -> R<()> {
+        let mut e = self.etat.prendre();
+        let (d, nom) = self.parent(&mut e, chemin)?;
+        let x = self.chercher(&mut e, d, nom)?.ok_or(Erreur::Introuvable)?;
+        let place = *x.places.last().unwrap();
+        let mut entree = self.lire_place(place)?;
+        entree[22..24].copy_from_slice(&heure.to_le_bytes());
+        entree[24..26].copy_from_slice(&date.to_le_bytes());
+        self.ecrire_place(place, &entree)?;
+        self.disque.vider()?;
+        Ok(())
     }
 
     /// Octets libres, si le volume les tient à jour (FSInfo).

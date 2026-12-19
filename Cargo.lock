@@ -49,6 +49,7 @@ version = "0.1.0"
 dependencies = [
  "appels",
  "demarrage",
+ "installation",
  "magasin",
  "reseau",
  "services",

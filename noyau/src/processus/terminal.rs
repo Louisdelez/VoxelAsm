@@ -79,6 +79,8 @@ pub struct Terminal {
     programmes: AtomicU32,
     /// Le programme qui menait la session (la coquille) a fini : plus rien à montrer après ce qui attend.
     raccroche: AtomicBool,
+    /// L'historique de la coquille (`/dev/histoire`) et sa version.
+    histoire: Verrou<(u32, Vec<u8>)>,
 }
 
 /// Un bout de terminal ; il se ferme quand plus personne ne le tient.
@@ -135,6 +137,7 @@ pub fn creer(colonnes: u16, lignes: u16) -> (BoutTerminal, BoutTerminal) {
         maitre: AtomicBool::new(true),
         programmes: AtomicU32::new(1),
         raccroche: AtomicBool::new(false),
+        histoire: Verrou::new((0, Vec::new())),
     });
     (BoutTerminal { t: t.clone(), maitre: true }, BoutTerminal { t, maitre: false })
 }
@@ -261,6 +264,28 @@ impl Terminal {
         linux::envoyer_groupe(groupe, 1);
         linux::envoyer_groupe(groupe, linux::SIGCONT);
         self.signal.signaler();
+    }
+
+    /// Le groupe au premier plan.
+    pub fn premier(&self) -> u64 {
+        self.etat.prendre().groupe
+    }
+
+    /// L'historique de la coquille et sa version.
+    pub fn histoire(&self) -> (u32, Vec<u8>) {
+        self.histoire.prendre().clone()
+    }
+
+    /// Remplace l'historique ; trop long, il perd ses plus vieilles lignes.
+    pub fn poser_histoire(&self, d: &[u8]) {
+        let trop = d.len().saturating_sub(appels::terminal::HISTOIRE_MAX);
+        let debut = if trop == 0 { 0 } else { d[trop..].iter().position(|&b| b == b'\n').map_or(d.len(), |i| trop + i + 1) };
+        let neuf = d[debut..].to_vec();
+        let mut h = self.histoire.prendre();
+        h.0 = h.0.wrapping_add(1) & 0x7FFF_FFFF;
+        let ancien = core::mem::replace(&mut h.1, neuf);
+        drop(h);
+        drop(ancien);
     }
 
     /// Un bout de plus côté programme (`/dev/tty`).

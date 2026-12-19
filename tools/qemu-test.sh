@@ -199,7 +199,8 @@ volume cleb CLEUSB MBRSPUD 40m "$OUT/contenu/bureau"
 rm -rf "$OUT/contenu"
 image normal
 for o in fichiers extinction redemarrage panne panique ecriture pile coupure; do image "$o" "test-$o"; done
-image partie sans-programmes
+# Graine imposée : de l'herbe sous les pieds (né sur un arbre, on creuse du feuillage, qui ne donne presque rien).
+image partie "sans-programmes graine=477574513"
 image bureau "test-bureau test-circuits sans-programmes"
 image son "test-son sans-programmes sans-monde"
 
@@ -606,7 +607,7 @@ arreter
 
 # Le terminal posé dans le monde, de vraies touches : ls, vi (Ctrl + Échap : Échap pour lui), cat, puis Échap.
 image terminal "test-terminal sans-programmes"
-lancer terminal terminal q35 512
+PERSISTANT=1 lancer terminal terminal q35 512
 attendre "$OUT/terminal.log" "Monde : ecran pris en main .terminal"
 taper vi; monitor "sendkey spc"; taper t; monitor "sendkey ret"; sleep 1
 taper ibonjour; monitor "sendkey ctrl-esc"; sleep 1
@@ -616,6 +617,18 @@ taper cat; monitor "sendkey spc"; taper t; monitor "sendkey ret"
 attendre "$OUT/terminal.log" "terminal > bonjour"
 monitor "sendkey esc"
 attendre "$OUT/terminal.log" "Monde : ecran lache"
+arreter
+# Son historique, gardé dans la machine : retrouvé au démarrage suivant (flèche en haut), effacé avec l'écran.
+clair "$OUT/terminal.img" machine/ "vi t" >> "$OUT/terminal.log"
+GARDER=1 image terminal "test-terminal sans-programmes"
+PERSISTANT=1 lancer terminal2 terminal q35 512
+attendre "$OUT/terminal2.log" "Monde : ecran pris en main .terminal"
+monitor "sendkey up"; monitor "sendkey ret"
+attendre "$OUT/terminal2.log" "terminal > .*# cat t"
+arreter
+GARDER=1 image terminal "test-terminal terminal-casse sans-programmes"
+lancer terminal3 terminal q35 512
+attendre "$OUT/terminal3.log" "terminal : coquille lancee"
 arreter
 
 essai extinction extinction "Extinction" seul
@@ -736,6 +749,26 @@ verifier $P "\\[terminal\\] terminal > edition" "terminal : la coquille édite s
 verifier $P "\\[terminal\\] terminal > rappel fait" "terminal : historique de la coquille (flèche en haut)"
 verifier $P "\\[terminal\\] terminal > $ALPINE_VERSION" "terminal : nom de fichier complété par Tab"
 verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 2, arrêté" "terminal : Ctrl-C (SIGINT au groupe au premier plan : sleep arrêté, la coquille reste)"
+verifier $P "\\[terminal\\] terminal >  +[0-9]+ +[0-9]+ R +ps +ps -o pid,ppid,stat,comm,args" "/proc : ps liste les processus (état, nom, arguments)"
+verifier $P "\\[terminal\\] terminal >  +[0-9]+ +0 S +terminal +terminal" "/proc : les programmes du système y sont aussi"
+verifier $P "\\[terminal\\] terminal > champs 52 \\(awk\\) R" "/proc : /proc/self/stat a les 52 champs de Linux"
+verifier $P "\\[terminal\\] terminal > memoire 1" "/proc : free (sysinfo, meminfo)"
+verifier $P "\\[terminal\\] terminal > coeurs 4 4" "/proc : nproc et cpuinfo"
+verifier $P "\\[terminal\\] terminal > charge average: [0-9]+\\.[0-9]+, " "/proc : uptime (charge moyenne)"
+verifier $P "\\[terminal\\] terminal > plus de sommeil" "/proc : pidof et killall trouvent un programme par son nom"
+verifier $P "\\[terminal\\] terminal > calcul 1" "temps de calcul compté par programme (times)"
+verifier $P "\\[terminal\\] terminal \\| top 1 : Mem: [1-9][0-9]*K used, [1-9][0-9]*K free" "top : mémoire"
+verifier $P "\\[terminal\\] terminal \\| top [0-9]+ : +[0-9]+ +[0-9]+ root +R .* top" "top : lui-même dans sa liste, en plein écran"
+verifier $P "\\[terminal\\] terminal > tmp tmp 1" "/tmp : en mémoire (df, statfs)"
+verifier $P "\\[terminal\\] terminal > deux" "/tmp : fichiers écrits, renommés (rename remplace), relus"
+verifier $P "\\[terminal\\] terminal > d/e" "liens symboliques créés (ln -s, readlink)"
+verifier $P "\\[terminal\\] terminal > date Feb292020" "dates des fichiers (touch -d, ls -l)"
+verifier $P "\\[terminal\\] terminal > refuse" "rename : un dossier ne va pas dans lui-même"
+verifier $P "\\[terminal\\] terminal > copie" "/tmp : cp distingue ses fichiers (st_ino), cmp les dit égaux"
+verifier $P "\\[terminal\\] terminal > /: bin dev etc lib proc sbin tmp usr +/dev: fd full null" "/dev et la racine : dossiers listés"
+verifier $P "\\[terminal\\] terminal > plein" "/dev/full : écriture refusée"
+verifier $P "\\[terminal\\] terminal > tube" "/dev/stdin : relu par son nom"
+verifier $P "\\[terminal\\] terminal > tail -n 1 .HISTFILE" "historique de la coquille : /dev/histoire"
 verifier $P "\\[terminal\\] terminal > statut 130" "terminal : statut d'une commande arrêtée par SIGINT (wait4)"
 verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 20, suspendu" "contrôle des tâches : Ctrl-Z suspend la commande (SIGTSTP)"
 verifier $P "\\[terminal\\] terminal > .*\\[1\\]\\+  Stopped +sleep 30" "contrôle des tâches : la coquille le sait (wait4, WUNTRACED ; jobs)"
@@ -753,7 +786,7 @@ verifier $P "\\[terminal\\] terminal : coquille finie, code 7" "terminal : exit 
 verifier $P "Processus [0-9]+ : terminal fini, code 0" "terminal : essai suivi jusqu'au bout (less compris)"
 for j in demarrage demarrage-6g; do
     verifier $j "Programmes : espaces memoire tous rendus" "$j : espaces mémoire de tous les programmes finis rendus"
-    verifier $j "Programmes : 46 lances, 7 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 96 lances, 8 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"
@@ -955,6 +988,12 @@ verifier caisson-linux "Caisson : caisson : reseau : adresse 10\.0\.2\.[0-9]+, p
 verifier terminal "Processus [0-9]+ : terminal lanc.+, droits 0x77," "terminal : un écran posé a le droit de lancer des programmes"
 verifier terminal "\[terminal\] terminal > bonjour" "terminal : tapé au clavier dans le monde, écrit avec vi, relu par cat"
 verifier terminal "Monde : ecran lache" "terminal : Échap seul lâche l'écran (Ctrl + Échap va au programme)"
+verifier terminal "En clair dans le magasin : machine/ [1-9]" "historique : rangé dans la machine"
+verifier terminal "En clair dans le magasin : vi t 0 fois" "historique : chiffré dans le magasin"
+verifier terminal2 "terminal : coquille lancee .*, historique de [2-9] lignes" "historique : gardé d'un démarrage à l'autre"
+verifier terminal2 "\[terminal\] terminal > .*# cat t" "historique : la flèche en haut rappelle la dernière commande"
+verifier terminal3 "Monde : ecran casse" "historique : écran cassé puis reposé au même endroit"
+verifier terminal3 "terminal : coquille lancee .*, historique de 0 lignes" "historique : effacé avec l'écran"
 verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
 verifier caisson-monde "Linux demarre \(256 Mio, reseau branche, disque de 1024 Mio\)" "caisson : Linux branché sur le réseau (droit au réseau), avec un disque"
 verifier caisson-monde "virtio_blk virtio[0-9]: \[vda\] 2097152 512-byte" "caisson : Linux voit son disque (virtio-blk émulé)"

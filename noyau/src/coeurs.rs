@@ -49,6 +49,11 @@ pub struct Coeur {
     pub tics: AtomicU64,
     pub changements: AtomicU64,
     pub tranche: AtomicU32,
+    /// Temps (ns) : depuis quand la tâche en cours est comptée, calcul des programmes, du noyau et du monde, repos.
+    pub compte: AtomicU64,
+    pub temps_programmes: AtomicU64,
+    pub temps_systeme: AtomicU64,
+    pub repos: AtomicU64,
     tss: core::cell::UnsafeCell<Tss>,
     gdt: [u64; 7],
 }
@@ -118,6 +123,10 @@ fn creer(index: u32, apic: u32) -> &'static mut Coeur {
         tics: AtomicU64::new(0),
         changements: AtomicU64::new(0),
         tranche: AtomicU32::new(0),
+        compte: AtomicU64::new(0),
+        temps_programmes: AtomicU64::new(0),
+        temps_systeme: AtomicU64::new(0),
+        repos: AtomicU64::new(0),
         tss: core::cell::UnsafeCell::new(Tss::default()),
         gdt: GDT,
     });

@@ -1098,9 +1098,21 @@ fn place_devant(e: &mut Etat) -> Position {
 }
 
 /// Essai du terminal (option `test-terminal`) : un écran devant le joueur, le terminal dessus, pris en main dès sa
-/// première image ; les touches viennent du clavier.
+/// première image ; les touches viennent du clavier. Au démarrage suivant, le même écran (son historique est
+/// gardé) ; avec l'option `terminal-casse`, il est d'abord cassé puis reposé au même endroit (historique effacé).
 pub fn essai_terminal(e: &mut Etat) {
-    let p = place_devant(e);
+    let ancien = e.b.machines.keys().copied().find(|p| e.carte.bloc(p.0, p.1, p.2) == ECRAN);
+    if let Some(p) = ancien {
+        if s().option("terminal-casse") {
+            changer(e, p.0, p.1, p.2, monde::blocs::AIR);
+            ecran_casse(e, p);
+        } else {
+            lancer_avec(e, p, "TERMINAL.ELF", "journal");
+            e.b.essai_ecran = Some(p);
+            return;
+        }
+    }
+    let p = ancien.unwrap_or_else(|| place_devant(e));
     changer(e, p.0, p.1, p.2, ECRAN);
     e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
     e.b.machines_changees.insert(p);

@@ -18,6 +18,8 @@ pub trait Peripherique: Send + Sync {
     fn ecrire(&self, lba: u64, n: u32, donnees: &[u8]) -> bool;
     fn vider(&self) -> bool;
     fn max_secteurs(&self) -> u32;
+    /// Ces secteurs ne servent plus (un disque en mémoire rend leur place).
+    fn oublier(&self, _lba: u64, _n: u64) {}
 }
 
 pub struct Disque {
@@ -101,6 +103,11 @@ impl Disque {
         Ok(())
     }
 
+    /// Ces secteurs ne servent plus.
+    pub fn oublier(&self, lba: u64, n: u64) {
+        self.pilote.oublier(lba, n);
+    }
+
     /// Le cache du disque est écrit sur le support.
     pub fn vider(&self) -> Result<(), Erreur> {
         if self.retire() {
@@ -110,9 +117,9 @@ impl Disque {
     }
 }
 
-/// Ajoute un disque ; rend son numéro.
-pub fn ajouter(genre: String, modele: String, taille_secteur: u32, secteurs: u64, pilote: Box<dyn Peripherique>) -> Arc<Disque> {
-    let d = Arc::new(Disque {
+/// Un disque connu de celui qui le crée seulement (pas dans la liste).
+pub fn seul(genre: String, modele: String, taille_secteur: u32, secteurs: u64, pilote: Box<dyn Peripherique>) -> Arc<Disque> {
+    Arc::new(Disque {
         numero: NUMERO.fetch_add(1, Ordering::Relaxed),
         genre,
         modele,
@@ -121,7 +128,12 @@ pub fn ajouter(genre: String, modele: String, taille_secteur: u32, secteurs: u64
         partition: None,
         retire: AtomicBool::new(false),
         pilote,
-    });
+    })
+}
+
+/// Ajoute un disque à la liste.
+pub fn ajouter(genre: String, modele: String, taille_secteur: u32, secteurs: u64, pilote: Box<dyn Peripherique>) -> Arc<Disque> {
+    let d = seul(genre, modele, taille_secteur, secteurs, pilote);
     DISQUES.prendre().push(d.clone());
     d
 }

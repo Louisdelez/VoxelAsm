@@ -659,8 +659,20 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   l'ont pas : G, puis 5. Essai `test-terminal` : `vi` ouvert, écrit et quitté au clavier dans le monde.
   453/453 (19 de plus).
 
-  Pas encore : `/proc` (`ps`, `top`), l'historique de la coquille gardé d'une fois à l'autre, les autres paquets
-  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`).
+  **`/proc`, `/dev`, `/tmp` et l'historique (fait).** `/proc` (`noyau/src/processus/proc.rs`) est écrit au moment
+  où on l'ouvre : processus, mémoire, charge, processeurs, volumes ; `ps`, `top`, `free`, `uptime`, `pidof`,
+  `killall`, `df`, `times` marchent. Le noyau compte pour cela le temps de calcul de chaque programme et de chaque
+  cœur. Les arguments et les fichiers ouverts d'un programme ne se voient que de la même machine du monde. `/tmp`
+  (`tmp.rs`) est en mémoire (FAT32 sur un disque vif, 64 Mio au plus), propre à chaque programme lancé et à ses
+  descendants, effacé à la fin du dernier. Nouveaux appels : `rename`, `symlink` (liens émulés), dates des fichiers,
+  `statfs`, `sysinfo`, `getrusage`, `openat` relatif à un dossier… `stat` distingue enfin deux fichiers (`st_ino`)
+  et donne leur date. L'historique de la coquille (`/dev/histoire`, gardé par le terminal) est rangé, chiffré, dans
+  la machine (demandes `MEMOIRE_LIRE` et `MEMOIRE_ECRIRE` au monde, pour tout programme d'une machine) : retrouvé
+  au démarrage suivant, effacé quand on casse l'écran. Le test complet : 479/479 (26 de plus).
+
+  Pas encore : un dossier personnel gardé dans le monde (`HOME` est l'emplacement du système), les autres paquets
+  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Un fichier ouvert en écriture n'est
+  visible des autres programmes qu'à sa fermeture (ou à `fsync`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
 
