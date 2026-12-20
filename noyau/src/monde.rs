@@ -168,6 +168,7 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         magasin_copier: s_magasin_copier,
         dossier_creer: s_dossier_creer,
         supprimer: s_supprimer,
+        maison: s_maison,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -625,8 +626,21 @@ extern "sysv64" fn s_fichier_ecrire(chemin: *const u8, n: usize, donnees: *const
     }
 }
 
-extern "sysv64" fn s_programme_lancer(chemin: *const u8, n: usize, args: *const u8, na: usize, droits: u32) -> i64 {
-    match crate::processus::lancer_programme(texte(chemin, n), texte(args, na), droits & appels::DROITS_TOUS) {
+extern "sysv64" fn s_maison(op: u32, nom: *const u8, n: usize, k: u64, tampon: *mut u8, taille: usize) -> i64 {
+    let t: &mut [u8] = if tampon.is_null() || taille == 0 { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(tampon, taille) } };
+    crate::processus::maison::service(op, texte(nom, n), k, t)
+}
+
+extern "sysv64" fn s_programme_lancer(
+    chemin: *const u8,
+    n: usize,
+    args: *const u8,
+    na: usize,
+    droits: u32,
+    maison: *const u8,
+    nm: usize,
+) -> i64 {
+    match crate::processus::lancer_programme(texte(chemin, n), texte(args, na), droits & appels::DROITS_TOUS, texte(maison, nm)) {
         Ok(pid) => pid as i64,
         Err(e) => e,
     }

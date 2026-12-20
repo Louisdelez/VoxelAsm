@@ -23,6 +23,7 @@ pub mod inventaire;
 pub mod joueur;
 pub mod lumiere;
 pub mod maillage;
+pub mod maison;
 pub mod math;
 pub mod objets;
 #[path = "../../noyau/src/police.rs"]

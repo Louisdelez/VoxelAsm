@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMOND9");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMONDA");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -186,9 +186,17 @@ pub struct Services {
     pub fichier_lire: extern "sysv64" fn(chemin: *const u8, longueur: usize, tampon: *mut u8, capacite: usize) -> i64,
     /// Écrit (crée ou remplace) un fichier ; rend 0.
     pub fichier_ecrire: extern "sysv64" fn(chemin: *const u8, longueur: usize, donnees: *const u8, taille: usize) -> i64,
-    /// Lance un programme (ELF) avec ces arguments et ces droits (`appels::DROIT_…`) ; rend son numéro.
-    pub programme_lancer:
-        extern "sysv64" fn(chemin: *const u8, longueur: usize, arguments: *const u8, taille: usize, droits: u32) -> i64,
+    /// Lance un programme (ELF) avec ces arguments et ces droits (`appels::DROIT_…`) ; rend son numéro. `maison` :
+    /// l'habitant dont il voit la maison (`/MAISON`, voir le module `maison`), vide s'il n'en voit pas.
+    pub programme_lancer: extern "sysv64" fn(
+        chemin: *const u8,
+        longueur: usize,
+        arguments: *const u8,
+        taille: usize,
+        droits: u32,
+        maison: *const u8,
+        longueur_maison: usize,
+    ) -> i64,
     /// Arrête un programme ; faux s'il n'est pas en marche.
     pub programme_arreter: extern "sysv64" fn(numero: u64) -> bool,
     /// [`PROGRAMME_INCONNU`], [`PROGRAMME_EN_MARCHE`] ou [`PROGRAMME_FINI`] (son code est écrit dans `code`, et
@@ -249,6 +257,35 @@ pub struct Services {
     pub dossier_creer: extern "sysv64" fn(chemin: *const u8, longueur: usize) -> i64,
     /// Supprime un fichier ou un dossier vide ; rend 0.
     pub supprimer: extern "sysv64" fn(chemin: *const u8, longueur: usize) -> i64,
+    /// Les maisons des habitants (voir le module `maison`) : `nom` est celui de l'habitant ; rend 0 ou plus, ou
+    /// une erreur négative ([`ABSENT`], [`ERREUR`], [`PLEIN`]).
+    pub maison: extern "sysv64" fn(op: u32, nom: *const u8, longueur: usize, k: u64, tampon: *mut u8, taille: usize) -> i64,
+}
+
+/// Les opérations du service `maison` : le dossier personnel d'un habitant est un volume que le noyau tient en
+/// mémoire, et que le monde remplit et range par morceaux de [`maison::MORCEAU`] octets.
+pub mod maison {
+    /// La taille d'un morceau.
+    pub const MORCEAU: usize = 16384;
+    /// → ce qu'attend une maison ([`REMPLIR`] ou [`RANGER`]) `<< 32 | longueur` de son nom, copié dans `tampon` ; 0 : rien.
+    pub const SUIVANTE: u32 = 0;
+    /// Un programme attend qu'elle soit remplie : [`MORCEAU_POSER`] puis [`PRETE`], ou [`REFUSER`].
+    pub const REMPLIR: u64 = 1;
+    /// Elle a changé : [`FIGER`], [`MORCEAU_PRENDRE`], puis [`RANGEE`].
+    pub const RANGER: u64 = 2;
+    /// `k` : le numéro du morceau ; `tampon` : son contenu (la suite est à zéro).
+    pub const MORCEAU_POSER: u32 = 1;
+    /// `k` : 1 pour une maison neuve (aucun morceau), 0 sinon. Les programmes y entrent.
+    pub const PRETE: u32 = 2;
+    /// Elle est illisible : elle reste fermée.
+    pub const REFUSER: u32 = 3;
+    /// Prend une image de ce qui a changé ; → le nombre de morceaux.
+    pub const FIGER: u32 = 4;
+    /// `k` : le rang d'un morceau de l'image ; → son numéro `<< 32 | longueur` sans les zéros de la fin (0 : il
+    /// n'a plus rien), copié dans `tampon` ([`MORCEAU`] octets).
+    pub const MORCEAU_PRENDRE: u32 = 5;
+    /// `k` : 1, l'image est rangée pour de bon ; 0, elle n'a pas pu l'être (elle reste à ranger).
+    pub const RANGEE: u32 = 6;
 }
 
 /// Les opérations du service `systeme`.

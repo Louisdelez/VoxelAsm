@@ -710,11 +710,27 @@ impl Volume {
         Ok(v)
     }
 
+    /// Fait `f` pendant qu'aucune opération n'est en cours sur ce volume.
+    pub fn arrete<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _e = self.etat.prendre();
+        f()
+    }
+
+    /// Un disque en mémoire peut être plein avant ses clusters : on le voit avant de commencer (avec de la marge
+    /// pour les tables et les dossiers), jamais au milieu.
+    pub fn assez(&self, octets: usize) -> R<()> {
+        match self.disque.place() {
+            Some(p) if p < (octets as u64).div_ceil(self.g.ts) + 512 => Err(Erreur::Plein),
+            _ => Ok(()),
+        }
+    }
+
     /// Crée ou remplace un fichier entier.
     pub fn ecrire(&self, chemin: &str, donnees: &[u8]) -> R<()> {
         if donnees.len() > u32::MAX as usize {
             return Err(Erreur::Plein);
         }
+        self.assez(donnees.len())?;
         let mut e = self.etat.prendre();
         let (d, nom) = self.parent(&mut e, chemin)?;
         let ancien = self.chercher(&mut e, d, nom)?;
@@ -760,6 +776,7 @@ impl Volume {
     }
 
     pub fn creer_dossier(&self, chemin: &str) -> R<()> {
+        self.assez(0)?;
         let mut e = self.etat.prendre();
         let (d, nom) = self.parent(&mut e, chemin)?;
         if self.chercher(&mut e, d, nom)?.is_some() {

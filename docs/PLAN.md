@@ -670,8 +670,19 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   la machine (demandes `MEMOIRE_LIRE` et `MEMOIRE_ECRIRE` au monde, pour tout programme d'une machine) : retrouvé
   au démarrage suivant, effacé quand on casse l'écran. Le test complet : 479/479 (26 de plus).
 
-  Pas encore : un dossier personnel gardé dans le monde (`HOME` est l'emplacement du système), les autres paquets
-  d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Un fichier ouvert en écriture n'est
+  **Le dossier personnel (fait).** Chaque habitant a sa maison : `/maison` pour les programmes Linux (leur `HOME`,
+  où s'ouvre la coquille), `/MAISON/…` pour les autres. C'est un volume FAT32 que le noyau tient en mémoire
+  (`noyau/src/processus/maison.rs`, 64 Mio au plus), le même sur tous ses écrans ; le monde le remplit au premier
+  accès et le range, chiffré, dans l'instant qui suit chaque changement (`monde/src/maisons.rs`, service `maison`).
+  Les morceaux changés s'écrivent à côté des anciens et un index passe des uns aux autres d'un coup : après une
+  coupure, c'est le dossier d'avant ou celui d'après, jamais un mélange. `sync` et `fsync` attendent que ce soit
+  rangé. Casser l'écran n'efface rien. Seul le monde dit à qui est un programme, et un écran partagé ou public ne
+  mène pas au dossier de son propriétaire : son `HOME` est alors `/tmp`. Un dossier illisible reste fermé, jamais
+  remplacé par un neuf. Un volume en mémoire plein se voit dès l'écriture, et `close` rend l'erreur d'écriture.
+  Essai : fichiers écrits sans cesse, courant coupé, tout est entier. Le test complet : 491/491 (12 de plus).
+
+  Pas encore : les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Lancer
+  une commande prend environ 0,2 s (busybox relu du disque et l'espace recopié à chaque fois). Un fichier ouvert en écriture n'est
   visible des autres programmes qu'à sa fermeture (ou à `fsync`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).

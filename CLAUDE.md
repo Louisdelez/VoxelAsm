@@ -68,7 +68,7 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     réseau : prises TCP et UDP pour les visites ; effacer le passé du magasin, droits refusés aux programmes ;
     système : état, confirmer, essayer ; disques entiers (liste, lire, écrire sauf ceux du démarrage et du monde,
     relire la table), variables UEFI, copie du magasin, dossiers créés et supprimés), marque `MAGIE`
-    (`VOXMOND9`) à changer quand elle change ;
+    (`VOXMONDA`) à changer quand elle change ;
   - `installation/` — l'installation (bibliothèque `no_std`, utilisée par le moteur du monde, testée sur le Mac
     par `make installation-test`) : table GPT (lue, écrite, sauvegarde d'abord), formatage FAT32, entrée de
     démarrage UEFI (`Boot####`, chemin du disque, `BootOrder`), plans « disque entier » (EFI 128 Mio, monde sur
@@ -115,14 +115,17 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `wait4`, tubes, `dup2` ; signaux de Linux : gestionnaires, cadre sur la pile, `rt_sigreturn`, groupes ;
   entrée et sortie par un canal, flot d'octets, ou par un terminal, `noyau/src/processus/terminal.rs` :
   `termios`, modes canonique et brut, `/dev/tty`, contrôle des tâches ; `/proc` et `/dev` par `proc.rs` ; `/tmp`
-  en mémoire, propre à chaque lancement, par `tmp.rs` ; pas encore `socket`). Racine de Linux : `/SYSTEME/LINUX` (tout
+  en mémoire, propre à chaque lancement, par `tmp.rs` ; `/maison` (`HOME`, et
+  `/MAISON/…` pour les autres programmes) : le dossier personnel de l'habitant, par `maison.rs`, voir plus bas ;
+  pas encore `socket`). Racine de Linux : `/SYSTEME/LINUX` (tout
   chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox et musl d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).
   Essais lancés au démarrage : `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`,
   et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes) ; `terminal essai` (la coquille
   `sh -i` tapée par le programme `terminal` : édition de ligne, Ctrl-C, Ctrl-Z, `kill`, `trap`, `vi`, `less`).
   Dans le monde, option `test-terminal` (un écran posé, le terminal dessus, pris en main ; touches du clavier ; au
-  démarrage suivant, le même écran, ou cassé et reposé avec `terminal-casse`). L'historique de la coquille
+  démarrage suivant, le même écran, ou cassé et reposé avec `terminal-casse` ; `terminal-tape=CMD` : une commande
+  tapée à la première invite, `_` pour les espaces). L'historique de la coquille
   (`/dev/histoire`) est gardé par son terminal ; le programme `terminal` le range dans la machine
   (`voxel::documents::retenir`, clés `machine/X,Y,Z/PROGRAMME` du magasin, effacées avec la machine).
   Échap lâche un écran pris en main ; Ctrl + Échap envoie Échap à son programme.
@@ -155,6 +158,12 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
 
 ## Habitants et sécurité (phase M)
 
+- Maison d'un habitant : volume FAT32 en mémoire (`noyau/src/processus/vif.rs`, qui suit les morceaux de 16 Kio
+  changés), partagé par les programmes de ses machines **privées** (`comptes::maison` ; partagées ou publiques :
+  pas de maison). Le moteur (tâche de `monde/src/maisons.rs`, service `maison` du noyau) le remplit au premier accès
+  et le range dans le magasin : `maison/NOM/K.VERSION` puis `maison/NOM/index` (`monde/src/maison.rs`, testé sur le
+  Mac), l'index changé dans la dernière transaction. Un index ou un morceau illisible ferme la maison : ne jamais
+  la reformater.
 - `monde/src/comptes.rs` (bibliothèque, testée sur le Mac) : comptes (clé du monde chiffrée en AES-256-GCM sous
   PBKDF2-HMAC-SHA256, 150 000 tours), `Sceau` (toute valeur du magasin : `VXS1` + nonce + chiffré + étiquette,
   la clé du magasin en données associées), accès (propriétaire, privé/partagé/public, invités, droits des

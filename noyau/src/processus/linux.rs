@@ -28,7 +28,8 @@
 //! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
 //! de gestionnaire).
 //!
-//! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`). L'historique de la coquille
+//! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`), `/maison` est le dossier personnel
+//! de l'habitant (`maison.rs`). L'historique de la coquille
 //! (`/dev/histoire`) est gardé par son terminal, que le programme qui l'affiche range où il veut.
 
 use alloc::collections::{BTreeSet, VecDeque};
@@ -226,6 +227,11 @@ pub fn sous_tmp(c: &str) -> Option<&str> {
     c.strip_prefix(RACINE)?.strip_prefix("/tmp").filter(|r| r.is_empty() || r.starts_with('/'))
 }
 
+/// De même après `/maison` (le dossier personnel).
+pub fn sous_maison(c: &str) -> Option<&str> {
+    c.strip_prefix(RACINE)?.strip_prefix(MAISON).filter(|r| r.is_empty() || r.starts_with('/'))
+}
+
 /// Un chemin du système en chemin de Linux (dans sa racine).
 pub fn chemin_linux(c: &str) -> String {
     match c.strip_prefix(RACINE) {
@@ -291,6 +297,8 @@ const BASE_RELOGEABLE: u64 = 0x40_0000;
 const BASE_INTERPRETE: u64 = 0x7000_0000_0000;
 /// La racine des fichiers de Linux (voir le début du module).
 pub const RACINE: &str = "/SYSTEME/LINUX";
+/// Le dossier personnel (voir `maison.rs`).
+pub const MAISON: &str = "/maison";
 /// La pile du fil principal : 1 Mio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
 const PILE_PAGES: u64 = 256;
@@ -440,7 +448,7 @@ fn charger_elf(espace: &Espace, d: &[u8], base_relogeable: u64) -> Result<Charge
 }
 
 /// L'environnement de départ d'un programme Linux lancé par le système.
-const ENVIRONNEMENT: [&str; 3] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/SYSTEME", "LANG=C.UTF-8"];
+const ENVIRONNEMENT: [&str; 2] = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"];
 /// Sur un terminal : sa sorte, et l'historique de la coquille, qu'il garde. Sinon, pas d'historique.
 const SUR_TERMINAL: [&str; 2] = ["TERM=xterm", "HISTFILE=/dev/histoire"];
 const SANS_TERMINAL: [&str; 2] = ["TERM=dumb", "HISTFILE=/dev/null"];
@@ -486,12 +494,19 @@ pub fn charger(
     nom: &str,
     arguments: &str,
     sur_terminal: bool,
+    maison: bool,
 ) -> Result<(u64, u64, Linux), i64> {
     let mut argv = alloc::vec![String::from(nom)];
     argv.extend(decouper(arguments));
     let plus = if sur_terminal { &SUR_TERMINAL } else { &SANS_TERMINAL };
-    let envp: Vec<String> = ENVIRONNEMENT.iter().chain(plus).map(|e| String::from(*e)).collect();
+    let mut envp: Vec<String> = ENVIRONNEMENT.iter().chain(plus).map(|e| String::from(*e)).collect();
+    // Sans maison (pas d'habitant, machine partagée), ce qu'il écrit chez lui ne dure pas.
+    let chez_lui = if maison { MAISON } else { "/tmp" };
+    envp.push(format!("HOME={chez_lui}"));
     let (entree, pile, l) = charger_avec(p_droits, espace, d, &argv, &envp, nom)?;
+    if maison || sur_terminal {
+        *l.dossier.prendre() = format!("{RACINE}{chez_lui}");
+    }
     *l.ligne.prendre() = Ligne { nom: String::from(nom), exe: chemin_linux(chemin), arguments: argv };
     Ok((entree, pile, l))
 }
@@ -848,7 +863,7 @@ fn modifiable(c: &str) -> Result<(), i64> {
     let Some(r) = c.strip_prefix(RACINE) else { return Ok(()) };
     let mut parties = r.split('/').filter(|x| !x.is_empty());
     match (parties.next(), parties.next()) {
-        (None, _) | (Some("tmp"), None) => Err(-EBUSY),
+        (None, _) | (Some("tmp" | "maison"), None) => Err(-EBUSY),
         (Some("proc" | "dev"), _) => Err(-EROFS),
         _ => Ok(()),
     }
@@ -867,6 +882,10 @@ fn statfs(p: &Processus, c: &str) -> Result<[u8; 120], i64> {
     } else if sous_tmp(c).is_some() {
         let (taille, libre) = ici(p.linux.as_ref().unwrap().famille.place())?;
         (0x0102_1994, taille, libre)
+    } else if sous_maison(c).is_some() {
+        ici(resoudre_pour(p, c))?;
+        let (taille, libre) = p.maison.as_ref().map_or((0, 0), |m| m.place());
+        (0x4D44, taille, libre)
     } else {
         let (v, _) = ici(resoudre_pour(p, c))?;
         (0x4D44, v.taille(), v.libre().unwrap_or(0))
@@ -1116,7 +1135,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         3 => {
             let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());
             l.marquer(a[0] as i64, false);
-            if o.is_some() { Ok(0) } else { Err(-EBADF) }
+            ici(super::fermer_objet(o.ok_or(-EBADF)?)).map(|_| 0)
         }
         // lseek
         // sendfile(sortie, entrée, *position, n) : d'un fichier vers un objet, sans passer par le programme.
@@ -1335,11 +1354,23 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // fsync, fdatasync ; sync, syncfs
         74 | 75 => {
             if let Objet::Fichier(f) = objet(p, a[0])? {
-                ici(f.prendre().enregistrer())?;
+                let dans_maison = {
+                    let mut f = f.prendre();
+                    ici(f.enregistrer())?;
+                    matches!((&f.vers, &p.maison), (Vers::Volume(v), Some(m)) if m.est(v))
+                };
+                if dans_maison {
+                    ici(p.maison.as_ref().unwrap().attendre_rangee(p))?;
+                }
             }
             Ok(0)
         }
-        162 | 306 => Ok(0),
+        162 | 306 => {
+            if let Some(m) = &p.maison {
+                ici(m.attendre_rangee(p))?;
+            }
+            Ok(0)
+        }
         // statfs, fstatfs
         137 | 138 => {
             let c = if n == 137 {
@@ -1989,7 +2020,7 @@ fn ouvrir(p: &Processus, c: &str, drapeaux: u64) -> Result<i64, i64> {
                     entrees.push((x.nom.clone(), x.dossier));
                 }
                 if c == RACINE {
-                    for n in proc::RACINE_EN_PLUS {
+                    for n in proc::RACINE_EN_PLUS.into_iter().chain(p.maison.is_some().then_some(&MAISON[1..])) {
                         if !entrees.iter().any(|x| x.0 == n) {
                             entrees.push((String::from(n), true));
                         }
@@ -2278,7 +2309,7 @@ fn fork(p: &Arc<Processus>, e: &Espace, cadre: &Cadre) -> Result<i64, i64> {
     let l = p.linux.as_ref().unwrap();
     let espace = e.copier().ok_or(-ENOMEM)?;
     let table = p.objets.prendre().clone();
-    let enfant = super::creer(p.nom.clone(), p.pid, p.droits, &espace, table, Some(l.dupliquer(groupe(p), session(p))));
+    let enfant = super::creer(p.nom.clone(), p.pid, p.droits, &espace, table, Some(l.dupliquer(groupe(p), session(p))), p.maison.clone());
     let mut c = *cadre;
     c.rax = 0;
     let fs = taches::courante().fs.load(Ordering::Relaxed);

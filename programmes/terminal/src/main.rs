@@ -5,7 +5,7 @@
 //! ne fait qu'afficher ce qui arrive et envoyer les touches. Quand la coquille a fini, Entrée en relance une.
 //! L'historique de la coquille est gardé dans la machine, chiffré dans le monde (`voxel::documents::retenir`).
 //!
-//! Avec l'argument `journal`, il note au journal les lignes qui s'affichent ; avec `essai`, il tape en plus
+//! Avec l'argument `journal`, il note au journal les lignes qui s'affichent (et tape la commande qui le suit) ; avec `essai`, il tape en plus
 //! lui-même une suite de commandes.
 
 #![no_std]
@@ -14,7 +14,7 @@
 use voxel::contrat::{DROITS_TOUS, EDROIT, EVIDE, Entree};
 use voxel::ecran::{self, Ecran, touches};
 use voxel::terminal::{self, Maitre, Terminal};
-use voxel::{documents, format, println, processus, temps};
+use voxel::{documents, fichier, format, println, processus, temps};
 
 voxel::principal!(principal);
 
@@ -110,6 +110,8 @@ struct Machine {
     coquille: Option<(Maitre, u64)>,
     essai: bool,
     journal: bool,
+    /// À taper à la première invite.
+    a_taper: Option<&'static str>,
     /// La version de l'historique déjà rangée dans la machine.
     histoire: u32,
     etape: usize,
@@ -122,12 +124,14 @@ struct Machine {
 fn principal() -> i32 {
     let arguments = processus::arguments().trim();
     let essai = arguments == "essai";
+    let journal = arguments.strip_prefix("journal").map(str::trim);
     let mut m = Machine {
         ecran: ecran::ouvrir(L, H).ok(),
         t: Terminal::new(COLONNES, LIGNES),
         coquille: None,
         essai,
-        journal: essai || arguments == "journal",
+        journal: essai || journal.is_some(),
+        a_taper: journal.filter(|c| !c.is_empty()),
         histoire: 0,
         etape: 0,
         depuis: temps::ns(),
@@ -140,6 +144,14 @@ fn principal() -> i32 {
         m.lire(&mut tampon);
         while let Some(x) = ecran::entree(0) {
             m.touche(&x);
+        }
+        if let Some(x) = m.a_taper
+            && m.calme()
+            && m.invite()
+            && let Some((c, _)) = m.coquille
+        {
+            let _ = c.taper(format!("{x}\r").as_bytes());
+            m.a_taper = None;
         }
         if m.essai && !m.suivre_essai() {
             return i32::from(m.etape < ESSAI.len());
@@ -155,6 +167,14 @@ impl Machine {
     fn demarrer(&mut self) {
         // L'historique d'avant (l'essai du démarrage n'a pas de monde à qui le demander).
         let histoire = if self.essai { None } else { documents::memoire().ok().filter(|h| !h.is_empty()) };
+        // Le dossier personnel de son propriétaire, que la coquille trouvera en `/maison`.
+        let maison = if self.essai { None } else { Some(fichier::dossier("/MAISON")) };
+        if let Some(Ok(l)) = &maison {
+            println!("terminal : dossier personnel, {} entrees", l.len());
+        } else if maison.is_some() {
+            println!("terminal : pas de dossier personnel");
+            self.t.ecrire("Pas de dossier personnel (écran partagé, ou sans le droit « fichiers ») :\r\nce qui est écrit ici ne sera pas gardé.\r\n");
+        }
         let lance = terminal::ouvrir(COLONNES, LIGNES).and_then(|(maitre, la)| {
             if let Some(h) = &histoire {
                 let _ = maitre.poser_histoire(h);
@@ -257,6 +277,16 @@ impl Machine {
         }
     }
 
+    /// L'écran est calme : une coquille qui demande où est le curseur ne doit pas lire nos touches avant la réponse.
+    fn calme(&self) -> bool {
+        temps::ns() - self.recu >= 60_000_000
+    }
+
+    /// La coquille attend une commande : la ligne du curseur finit par l'invite.
+    fn invite(&self) -> bool {
+        self.t.x >= 2 && self.t.texte_ligne(self.t.y).ends_with(" #") && self.t.ligne.ends_with("# ")
+    }
+
     /// L'essai : tape la suite quand sa condition est remplie ; faux quand tout est fait (ou bloqué).
     fn suivre_essai(&mut self) -> bool {
         let Some((c, _)) = self.coquille else {
@@ -264,14 +294,13 @@ impl Machine {
             return false;
         };
         let attendu = (temps::ns() - self.depuis) / 1_000_000;
-        // Un écran calme : une coquille qui demande où est le curseur ne doit pas lire nos touches avant la réponse.
-        if temps::ns() - self.recu < 60_000_000 {
+        if !self.calme() {
             return true;
         }
         let Some(pas) = ESSAI.get(self.etape) else { return attendu < 60_000 };
         let (pret, octets) = match *pas {
             // L'invite : la ligne du curseur, vide après elle.
-            Pas::Taper(o) => (self.t.x >= 2 && self.t.texte_ligne(self.t.y).ends_with(" #") && self.t.ligne.ends_with("# "), o),
+            Pas::Taper(o) => (self.invite(), o),
             Pas::Apres(l, o) => ((0..LIGNES).any(|y| self.t.texte_ligne(y) == l), o),
             Pas::Dormir(ms, o) => (attendu >= ms, o),
             Pas::Ecran(nom) => {

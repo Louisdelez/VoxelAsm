@@ -19,6 +19,7 @@ mod interface;
 mod jeu;
 mod lecture;
 mod machines;
+mod maisons;
 mod systeme;
 mod travaux;
 

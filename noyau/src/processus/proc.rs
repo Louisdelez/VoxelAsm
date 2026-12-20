@@ -53,7 +53,7 @@ pub fn voir(p: &Processus, c: &str) -> Option<Result<Vu, i64>> {
             let reste: Vec<&str> = parties.collect();
             match x.parse::<u64>() {
                 Ok(pid) => super::chercher(pid).and_then(|q| processus(p, &q, &reste)),
-                Err(_) => general(x, &reste),
+                Err(_) => general(p, x, &reste),
             }
         }
         _ => return None,
@@ -84,7 +84,7 @@ pub fn centiemes(ns: u64) -> u64 {
     ns / 10_000_000
 }
 
-fn general(nom: &str, reste: &[&str]) -> Option<Vu> {
+fn general(p: &Processus, nom: &str, reste: &[&str]) -> Option<Vu> {
     if nom == "sys" {
         return match reste {
             [] => dossier(&["kernel"], true),
@@ -171,15 +171,18 @@ fn general(nom: &str, reste: &[&str]) -> Option<Vu> {
             }
         }
         "filesystems" => s = String::from("nodev\tproc\n\tvfat\n"),
-        "mounts" => s = montages(),
+        "mounts" => s = montages(p),
         _ => return None,
     }
     texte(s)
 }
 
 /// Les volumes, comme `/proc/mounts`.
-fn montages() -> String {
+fn montages(p: &Processus) -> String {
     let mut s = String::from("systeme / vfat rw 0 0\nproc /proc proc rw 0 0\ntmp /tmp vfat rw 0 0\n");
+    if p.maison.is_some() {
+        s.push_str("maison /maison vfat rw 0 0\n");
+    }
     for (v, _) in stockage::volumes() {
         let nom: String = v.nom.chars().map(|c| if c.is_whitespace() { String::from("\\040") } else { String::from(c) }).collect();
         let _ = writeln!(s, "disque{} {}:/ vfat rw 0 0", v.disque.numero, nom);

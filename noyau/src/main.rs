@@ -459,7 +459,7 @@ fn lancer_programmes(_: usize) {
     let mut lances = Vec::new();
     for (nom, arguments, droits) in liste {
         let chemin = if nom.contains('/') { alloc::string::String::from(nom) } else { alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom) };
-        match processus::lancer_programme(&chemin, arguments, droits) {
+        match processus::lancer_programme(&chemin, arguments, droits, "") {
             Ok(pid) => lances.push((pid, nom)),
             Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),
         }
@@ -487,7 +487,7 @@ fn essai_reseau(arg: usize) {
     let serveur = *unsafe { alloc::boxed::Box::from_raw(arg as *mut alloc::string::String) };
     for (nom, arguments) in [("SONDE", alloc::format!("{} 7000", serveur)), ("RESEAUC", serveur.clone())] {
         let chemin = alloc::format!("/SYSTEME/PROGRAMMES/{}.ELF", nom);
-        match processus::lancer_programme(&chemin, &arguments, appels::DROIT_RESEAU | appels::DROIT_LIRE) {
+        match processus::lancer_programme(&chemin, &arguments, appels::DROIT_RESEAU | appels::DROIT_LIRE, "") {
             Ok(pid) => {
                 let code = processus::attendre(pid).unwrap_or(-1);
                 journal!("Programme {} (processus {}) : code {}\n", nom, pid, code);

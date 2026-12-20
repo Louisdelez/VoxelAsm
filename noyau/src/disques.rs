@@ -20,6 +20,10 @@ pub trait Peripherique: Send + Sync {
     fn max_secteurs(&self) -> u32;
     /// Ces secteurs ne servent plus (un disque en mémoire rend leur place).
     fn oublier(&self, _lba: u64, _n: u64) {}
+    /// Un disque en mémoire : combien de secteurs il peut encore garder.
+    fn place(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub struct Disque {
@@ -106,6 +110,11 @@ impl Disque {
     /// Ces secteurs ne servent plus.
     pub fn oublier(&self, lba: u64, n: u64) {
         self.pilote.oublier(lba, n);
+    }
+
+    /// Combien de secteurs il peut encore garder, si c'est moins que sa taille (un disque en mémoire).
+    pub fn place(&self) -> Option<u64> {
+        self.pilote.place()
     }
 
     /// Le cache du disque est écrit sur le support.

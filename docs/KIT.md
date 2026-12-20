@@ -50,6 +50,7 @@ démarrage (`essayer()`, appel `SYSTEME`, 48, qui demande `DROIT_ECRIRE`). C'est
 | Un terminal texte (séquences ANSI, couleurs, dessin sur l'écran, touches) | `terminal::Terminal::new(colonnes, lignes)`, `recevoir`, `octets_touche`, `dessiner` | — |
 | Le terminal donné à un programme (écho, Ctrl-C, mode brut) | `terminal::ouvrir(colonnes, lignes)`, `Maitre::lire`, `taper`, `regler`, `histoire`, `poser_histoire` | — |
 | Ce que ce programme garde dans sa machine (64 Kio au plus, chiffré dans le monde, effacé avec elle) | `documents::memoire()`, `documents::retenir(octets)` | — |
+| Le dossier personnel de l'habitant (machine privée ; droit « fichiers » ; 64 Mio au plus, chiffré dans le monde) | les fichiers de `/MAISON/…` | les fichiers de `/MAISON/…` |
 
 ### Le réseau
 
@@ -227,8 +228,9 @@ marchent comme d'habitude, et aussi `fork`, `execve`, les tubes : la coquille de
 objets 0, 1 et 2 sont l'entrée, la sortie et les erreurs : un canal y est un flot d'octets, un terminal
 (`terminal::ouvrir`) un vrai terminal, que le programme règle (le programme `terminal` donne ainsi la coquille
 de busybox, `vi`, `less` sur un écran du monde). Il trouve `/proc` (processus, mémoire,
-processeurs) et `/tmp` (en mémoire, à lui et à ses descendants seulement). Pas encore : le réseau (`socket`),
-l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
+processeurs), `/tmp` (en mémoire, à lui et à ses descendants seulement) et `/maison`, son `HOME` (le dossier
+personnel de l'habitant, gardé dans le monde ; sur une machine partagée, `HOME` est `/tmp`). Pas encore : le
+réseau (`socket`), l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 
 ## Construire et essayer

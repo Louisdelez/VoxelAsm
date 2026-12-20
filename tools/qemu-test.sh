@@ -631,6 +631,47 @@ lancer terminal3 terminal q35 512
 attendre "$OUT/terminal3.log" "terminal : coquille lancee"
 arreter
 
+# Le dossier personnel (/maison, rangé dans le monde) : écrit, puis le courant est coupé pendant qu'un programme y
+# écrit sans cesse (chaque fichier porte le nom de sa somme) ; ensuite tout est entier, même l'écran cassé ; plein,
+# l'erreur se voit ; l'écran devenu « partagé » n'y mène plus.
+mkdir -p "$OUT/contenu/maison"
+cat > "$OUT/contenu/maison/M1.SH" <<'SH'
+cd; pwd; echo lettre-tres-secrete > lettre; mkdir -p notes/a; ln -s ../../lettre notes/a/l; cat notes/a/l
+dd if=/dev/urandom of=gros bs=64k count=48 2>/dev/null; md5sum gros > somme
+sync && echo tout""range
+SH
+cat > "$OUT/contenu/maison/M2.SH" <<'SH'
+cd; md5sum -c somme; cat notes/a/l; n=0; echo bou""cle
+while :; do
+  n=$((n+1)); dd if=gros of=t bs=64k skip=$((n%40)) count=8 2>/dev/null; m=$(md5sum < t | cut -c1-32); mv t f-$m
+  for f in f-*; do [ $f = f-$m ] || rm $f; done
+done
+SH
+cat > "$OUT/contenu/maison/M3.SH" <<'SH'
+cd; md5sum -c somme; cat notes/a/l; b=0; a=0
+for f in f-*; do [ "f-$(md5sum < $f | cut -c1-32)" = $f ] && b=$((b+1)) || a=$((a+1)); done; echo "fichiers $((b > 0)) abimes $a"
+dd if=/dev/zero of=z bs=64k count=1280 2>&1 | grep error; rm z; ls | grep -c z; sync && echo tout""range
+SH
+MAISON="cp '$ROOT/$OUT/contenu/maison/'*.SH VOXELASM/A/"
+PREP="$MAISON" image maison "test-terminal terminal-tape=sh_/SYSTEME/M1.SH sans-programmes"
+PERSISTANT=1 lancer maison1 maison q35 512
+attendre "$OUT/maison1.log" "terminal > toutrange"
+kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
+PREP="$MAISON" GARDER=1 image maison "test-terminal terminal-tape=sh_/SYSTEME/M2.SH sans-programmes"
+PERSISTANT=1 lancer maison2 maison q35 512
+attendre "$OUT/maison2.log" "terminal > boucle"
+sleep 4
+kill -9 "$QEMU_PID" 2>/dev/null; wait "$QEMU_PID" 2>/dev/null || true; QEMU_PID=
+clair "$OUT/maison.img" lettre-tres-secrete maison/essai/index > "$OUT/maison-clair.log"
+PREP="$MAISON" GARDER=1 image maison "test-terminal terminal-casse terminal-tape=sh_/SYSTEME/M3.SH sans-programmes"
+lancer maison3 maison q35 512
+attendre "$OUT/maison3.log" "terminal > toutrange"
+monitor "sendkey esc"
+attendre "$OUT/maison3.log" "Monde : ecran lache"
+monitor "sendkey g"; sleep 0.5; monitor "sendkey p"
+attendre "$OUT/maison3.log" "pas de dossier personnel"
+arreter
+
 essai extinction extinction "Extinction" seul
 essai redemarrage redemarrage "Redemarrage" seul
 essai panne panne "PANNE : Exception 6"
@@ -994,6 +1035,18 @@ verifier terminal2 "terminal : coquille lancee .*, historique de [2-9] lignes" "
 verifier terminal2 "\[terminal\] terminal > .*# cat t" "historique : la flèche en haut rappelle la dernière commande"
 verifier terminal3 "Monde : ecran casse" "historique : écran cassé puis reposé au même endroit"
 verifier terminal3 "terminal : coquille lancee .*, historique de 0 lignes" "historique : effacé avec l'écran"
+verifier maison1 "terminal > /maison" "dossier personnel : /maison, où s'ouvre la coquille"
+verifier maison1 "terminal > toutrange" "dossier personnel : sync attend que tout soit rangé dans le monde"
+verifier maison2 "Monde : maison de essai ouverte" "dossier personnel : retrouvé au démarrage suivant"
+verifier maison2 "terminal > gros: OK" "dossier personnel : fichier de 3 Mio retrouvé entier (somme)"
+verifier maison2 "terminal > lettre-tres-secrete" "dossier personnel : sous-dossier et lien retrouvés"
+verifier maison-clair "En clair dans le magasin : lettre-tres-secrete 0 fois" "dossier personnel : chiffré dans le magasin"
+verifier maison-clair "En clair dans le magasin : maison/essai/index [1-9]" "dossier personnel : rangé sous le nom de l'habitant (contrôle de la recherche)"
+verifier maison3 "Monde : ecran casse" "dossier personnel : écran cassé puis reposé"
+verifier maison3 "terminal > gros: OK" "dossier personnel : entier après une coupure en pleine écriture"
+verifier maison3 "terminal > fichiers 1 abimes 0" "dossier personnel : fichiers écrits pendant la coupure, tous entiers"
+verifier maison3 "terminal > dd: error writing 'z': No space left on device" "dossier personnel : plein, l'erreur se voit"
+verifier maison3 "terminal : pas de dossier personnel" "dossier personnel : un écran partagé n'y mène pas"
 verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
 verifier caisson-monde "Linux demarre \(256 Mio, reseau branche, disque de 1024 Mio\)" "caisson : Linux branché sur le réseau (droit au réseau), avec un disque"
 verifier caisson-monde "virtio_blk virtio[0-9]: \[vda\] 2097152 512-byte" "caisson : Linux voit son disque (virtio-blk émulé)"

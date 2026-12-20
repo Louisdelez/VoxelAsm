@@ -340,6 +340,12 @@ pub fn droits_par_defaut(b: u8) -> u8 {
     }
 }
 
+/// L'habitant dont le programme de cette machine voit la maison (son dossier personnel) : son propriétaire, s'il
+/// est seul à s'en servir. Un écran partagé ne montre pas les fichiers de son propriétaire.
+pub fn maison(a: Option<&Acces>) -> Option<&str> {
+    a.filter(|a| a.mode == Mode::Prive).map(|a| a.proprietaire.as_str())
+}
+
 /// Les noms des droits de `d`, à la suite (« coffre, son »), ou « aucun ».
 pub fn decrire_droits(d: u8) -> String {
     let v: Vec<&str> = NOMS_DROITS.iter().filter(|(b, _)| d & b != 0).map(|(_, n)| *n).collect();
@@ -582,6 +588,12 @@ mod tests {
         assert!(inclus(Some(&a), Some(&c2)));
 
         use services::appels::*;
+        let mut a = Acces::new("ada", Mode::Prive, D_TOUS);
+        assert_eq!((maison(Some(&a)), maison(None)), (Some("ada"), None));
+        for m in [Mode::Partage, Mode::Public] {
+            a.mode = m;
+            assert_eq!(maison(Some(&a)), None);
+        }
         assert_eq!(droits_programme(D_TOUS), DROIT_LIRE | DROIT_ECRIRE | DROIT_DOCUMENTS | DROIT_RESEAU | DROIT_SON | DROIT_LANCER);
         assert_eq!(droits_programme(D_COFFRE), DROIT_DOCUMENTS);
 

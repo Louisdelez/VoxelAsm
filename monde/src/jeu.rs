@@ -463,6 +463,9 @@ pub fn jouer() -> ! {
         audio::oreille(e.joueur.yeux(), e.joueur.lacet);
         audio::jouer(Bruit::Carillon, None, 0.8);
     }
+    if e.h.actif && enregistreur::present() {
+        crate::maisons::lancer();
+    }
     bureau::preparer(&mut e);
     crate::courant::charger(&mut e);
     bureau::bruler_vieux(&mut e);

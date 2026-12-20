@@ -140,7 +140,7 @@ pub fn ecrire(octets: &[u8]) -> i64 {
 
 /// Les clés que le monde écrit (les autres, comme celles des essais du noyau, ne sont pas à lui).
 fn du_monde(cle: &[u8]) -> bool {
-    [&b"monde/"[..], b"docs/", b"habitants/", b"securite/journal"].iter().any(|p| cle.starts_with(p))
+    [&b"monde/"[..], b"docs/", b"habitants/", b"securite/journal", b"caisson/", b"machine/", b"maison/"].iter().any(|p| cle.starts_with(p))
 }
 
 /// Un monde écrit avant les comptes : des valeurs du monde en clair.

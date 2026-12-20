@@ -31,7 +31,9 @@ use crate::{cpu, horloge, memoire, rtc, stockage};
 mod linux;
 mod proc;
 mod terminal;
+pub mod maison;
 mod tmp;
+mod vif;
 
 /// Pile du fil principal : 256 Kio sous cette adresse.
 const PILE_HAUT: u64 = 0x7FFF_FFF0_0000;
@@ -448,6 +450,8 @@ pub struct Processus {
     prochaine_demande: AtomicU64,
     /// Un programme Linux : ses appels système sont ceux de Linux ([`linux`]).
     linux: Option<linux::Linux>,
+    /// La maison de l'habitant pour qui il tourne (dossier personnel).
+    maison: Option<Arc<maison::Maison>>,
     /// Signalé quand un de ses enfants finit (`wait4` de Linux).
     signal_enfants: Signal,
     /// Son temps de calcul et celui de ses enfants attendus (ns) ; quand il a été lancé.
@@ -541,8 +545,20 @@ pub fn resoudre(chemin: &str) -> Result<(Arc<Volume>, String), i64> {
     Ok((stockage::demarrage().ok_or(-EINTROUVABLE)?, chemin))
 }
 
-/// De même pour un chemin demandé par ce programme : le `/tmp` d'un programme Linux est le sien.
+/// Ce qui suit `/MAISON` dans le chemin que donne un programme du système.
+fn sous_maison(chemin: &str) -> Option<&str> {
+    let c = chemin.strip_prefix('/')?;
+    let (premier, _) = c.split_once('/').unwrap_or((c, ""));
+    premier.eq_ignore_ascii_case("MAISON").then(|| &c[premier.len()..])
+}
+
+/// De même pour un chemin demandé par ce programme : `/tmp` pour un programme Linux, et la maison de son habitant.
 fn resoudre_pour(p: &Processus, chemin: &str) -> Result<(Arc<Volume>, String), i64> {
+    let dans_maison = if p.linux.is_some() { linux::sous_maison(chemin) } else { sous_maison(chemin) };
+    if let Some(reste) = dans_maison {
+        let v = p.maison.as_ref().ok_or(-EINTROUVABLE)?.volume(p)?;
+        return Ok((v, String::from(if reste.is_empty() { "/" } else { reste })));
+    }
     if let Some(l) = &p.linux
         && let Some(reste) = linux::sous_tmp(chemin)
     {
@@ -557,7 +573,8 @@ pub fn erreur_fat(e: fat::Erreur) -> i64 {
         fat::Erreur::Existe => EEXISTE,
         fat::Erreur::DossierNonVide => ENONVIDE,
         fat::Erreur::PasUnDossier | fat::Erreur::EstUnDossier | fat::Erreur::NomInvalide => EINVALIDE,
-        fat::Erreur::Plein | fat::Erreur::Abime | fat::Erreur::Disque(_) => EDISQUE,
+        fat::Erreur::Plein => EPLEIN,
+        fat::Erreur::Abime | fat::Erreur::Disque(_) => EDISQUE,
     }
 }
 
@@ -615,7 +632,7 @@ fn charger_elf(espace: &Espace, d: &[u8]) -> Result<u64, i64> {
 }
 
 /// Lance le programme `chemin` (ELF) avec ces arguments et ces droits ; `objets` sont transmis (numéros 3, 4…).
-fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<Objet>) -> R {
+fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<Objet>, maison: Option<Arc<maison::Maison>>) -> R {
     let (volume, fichier) = resoudre(chemin)?;
     let donnees = volume.lire(&fichier).map_err(erreur_fat)?;
     let espace = Espace::new().ok_or(-EMEMOIRE)?;
@@ -626,7 +643,7 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
     }
     let (entree, pile, depart, linux) = if linux::est_linux(&donnees) {
         let sur_terminal = matches!(objets.first(), Some(Objet::Terminal(_)));
-        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, chemin, &nom, arguments, sur_terminal)?;
+        let (entree, pile, l) = linux::charger(droits, &espace, &donnees, chemin, &nom, arguments, sur_terminal, maison.is_some())?;
         (entree, pile, [0; 2], Some(l))
     } else {
         let entree = charger_elf(&espace, &donnees)?;
@@ -649,7 +666,7 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
             table.push(Some(o));
         }
     }
-    let p = creer(nom, parent, droits, &espace, table, linux);
+    let p = creer(nom, parent, droits, &espace, table, linux, maison);
     // Lancé sur un terminal : il est le sien, et lui au premier plan.
     if p.linux.is_some()
         && let Ok(Objet::Terminal(b)) = p.objet(0)
@@ -674,7 +691,15 @@ fn lancer(chemin: &str, arguments: &str, droits: u32, parent: u64, objets: Vec<O
 }
 
 /// Un processus neuf (un fil compté, à lancer par l'appelant), inscrit dans la table des processus.
-fn creer(nom: String, parent: u64, droits: u32, espace: &Arc<Espace>, table: Vec<Option<Objet>>, linux: Option<linux::Linux>) -> Arc<Processus> {
+fn creer(
+    nom: String,
+    parent: u64,
+    droits: u32,
+    espace: &Arc<Espace>,
+    table: Vec<Option<Objet>>,
+    linux: Option<linux::Linux>,
+    maison: Option<Arc<maison::Maison>>,
+) -> Arc<Processus> {
     let pid = PROCHAIN_PID.fetch_add(1, Ordering::Relaxed);
     let p = Arc::new(Processus {
         pid,
@@ -704,6 +729,7 @@ fn creer(nom: String, parent: u64, droits: u32, espace: &Arc<Espace>, table: Vec
         signal_reponses: Signal::new(),
         prochaine_demande: AtomicU64::new(1),
         linux,
+        maison,
         signal_enfants: Signal::new(),
         temps: AtomicU64::new(0),
         temps_enfants: AtomicU64::new(0),
@@ -715,9 +741,9 @@ fn creer(nom: String, parent: u64, droits: u32, espace: &Arc<Espace>, table: Vec
     p
 }
 
-/// Lancé par le noyau (parent 0).
-pub fn lancer_programme(chemin: &str, arguments: &str, droits: u32) -> Result<u64, i64> {
-    lancer(chemin, arguments, droits, 0, Vec::new()).map(|p| p as u64)
+/// Lancé par le noyau ou le monde (parent 0) ; `habitant` : celui dont il voit la maison (vide : aucune).
+pub fn lancer_programme(chemin: &str, arguments: &str, droits: u32, habitant: &str) -> Result<u64, i64> {
+    lancer(chemin, arguments, droits, 0, Vec::new(), maison::de(habitant)).map(|p| p as u64)
 }
 
 /// État d'un processus lancé par le noyau (ou par le monde) : `None` s'il est inconnu, `Some(None)` en marche,
@@ -1206,6 +1232,10 @@ fn ecrire_objet(p: &Processus, o: Objet, b: Vec<u8>) -> R {
             }
             let pos = f.position;
             if f.donnees.len() < pos + n {
+                // Un volume en mémoire plein : dit tout de suite, pas seulement à la fermeture.
+                if let Vers::Volume(v) = &f.vers {
+                    v.assez(pos + n).map_err(erreur_fat)?;
+                }
                 f.donnees.resize(pos + n, 0);
             }
             f.donnees[pos..pos + n].copy_from_slice(&b);
@@ -1218,6 +1248,14 @@ fn ecrire_objet(p: &Processus, o: Objet, b: Vec<u8>) -> R {
         Objet::Terminal(t) => terminal::ecrire(p, &t, &b).map(|_| n as i64),
         Objet::Prise(x) if x.genre == GenrePrise::Tcp => ecrire_tcp(p, &x, &b),
         _ => Err(-EOBJET),
+    }
+}
+
+/// Ferme un objet sorti de la table ; un fichier est écrit (dernière copie), et l'erreur se voit.
+fn fermer_objet(o: Objet) -> Result<(), i64> {
+    match &o {
+        Objet::Fichier(f) if Arc::strong_count(f) == 1 => f.prendre().enregistrer(),
+        _ => Ok(()),
     }
 }
 
@@ -1291,10 +1329,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
         FERMER => {
             let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());
             match o {
-                Some(o) => {
-                    drop(o);
-                    Ok(0)
-                }
+                Some(o) => fermer_objet(o).map(|_| 0),
                 None => Err(-EOBJET),
             }
         }
@@ -1341,7 +1376,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
                     objets.push(p.objet(u64::from(o))?);
                 }
             }
-            lancer(&chemin, &arguments, a[4] as u32 & p.droits, p.pid, objets)
+            lancer(&chemin, &arguments, a[4] as u32 & p.droits, p.pid, objets, p.maison.clone())
         }
         ATTENDRE => {
             let c = chercher(a[0]).filter(|c| c.parent.load(Ordering::Relaxed) == p.pid).ok_or(-EPROCESSUS)?;
@@ -1513,7 +1548,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
         DOSSIER => {
             exiger(&p, DROIT_LIRE)?;
             let chemin = texte(&e, a[0], a[1])?;
-            let (volume, chemin) = resoudre(&chemin)?;
+            let (volume, chemin) = resoudre_pour(&p, &chemin)?;
             let mut s = String::new();
             for x in volume.lister(&chemin).map_err(erreur_fat)?.iter().filter(|x| !x.cache()) {
                 s.push_str(&x.nom);
@@ -1531,7 +1566,7 @@ fn executer(n: u64, a: [u64; 6]) -> R {
         SUPPRIMER | CREER_DOSSIER => {
             exiger(&p, DROIT_ECRIRE)?;
             let chemin = texte(&e, a[0], a[1])?;
-            let (volume, chemin) = resoudre(&chemin)?;
+            let (volume, chemin) = resoudre_pour(&p, &chemin)?;
             let r = if n == SUPPRIMER { volume.supprimer(&chemin) } else { volume.creer_dossier(&chemin) };
             r.map(|_| 0).map_err(erreur_fat)
         }

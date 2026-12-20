@@ -705,11 +705,12 @@ pub fn lancer_avec(e: &mut Etat, p: Position, nom: &str, arguments: &str) {
     let chemin = format!("{PROGRAMMES}/{nom}");
     // Les droits que son propriétaire a donnés à la machine.
     let droits = crate::habitants::droits_programme(e, p);
+    let maison = if e.h.actif && crate::enregistreur::present() { monde::comptes::maison(e.h.acces.get(&p)).unwrap_or("") } else { "" };
     let Some(m) = e.b.machines.get_mut(&p) else { return };
     if let Some(pid) = m.pid.take() {
         (s().programme_arreter)(pid);
     }
-    let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), arguments.as_ptr(), arguments.len(), droits);
+    let r = (s().programme_lancer)(chemin.as_ptr(), chemin.len(), arguments.as_ptr(), arguments.len(), droits, maison.as_ptr(), maison.len());
     m.chemin = chemin;
     m.numero = 0;
     m.tuiles.clear();
@@ -1100,14 +1101,17 @@ fn place_devant(e: &mut Etat) -> Position {
 /// Essai du terminal (option `test-terminal`) : un écran devant le joueur, le terminal dessus, pris en main dès sa
 /// première image ; les touches viennent du clavier. Au démarrage suivant, le même écran (son historique est
 /// gardé) ; avec l'option `terminal-casse`, il est d'abord cassé puis reposé au même endroit (historique effacé).
+/// L'option `terminal-tape=COMMANDE` (`_` pour les espaces) la lui fait taper à la première invite.
 pub fn essai_terminal(e: &mut Etat) {
+    let tape = s().options().split_ascii_whitespace().find_map(|o| o.strip_prefix("terminal-tape=")).unwrap_or("");
+    let arguments = format!("journal {}", tape.replace('_', " "));
     let ancien = e.b.machines.keys().copied().find(|p| e.carte.bloc(p.0, p.1, p.2) == ECRAN);
     if let Some(p) = ancien {
         if s().option("terminal-casse") {
             changer(e, p.0, p.1, p.2, monde::blocs::AIR);
             ecran_casse(e, p);
         } else {
-            lancer_avec(e, p, "TERMINAL.ELF", "journal");
+            lancer_avec(e, p, "TERMINAL.ELF", &arguments);
             e.b.essai_ecran = Some(p);
             return;
         }
@@ -1116,7 +1120,7 @@ pub fn essai_terminal(e: &mut Etat) {
     changer(e, p.0, p.1, p.2, ECRAN);
     e.b.machines.insert(p, Machine::new(face_vers(e.joueur.regard()), String::new()));
     e.b.machines_changees.insert(p);
-    lancer_avec(e, p, "TERMINAL.ELF", "journal");
+    lancer_avec(e, p, "TERMINAL.ELF", &arguments);
     e.b.essai_ecran = Some(p);
 }
 
