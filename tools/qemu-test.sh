@@ -809,6 +809,7 @@ verifier $P "\\[terminal\\] terminal > copie" "/tmp : cp distingue ses fichiers 
 verifier $P "\\[terminal\\] terminal > /: bin dev etc lib proc sbin tmp usr +/dev: fd full null" "/dev et la racine : dossiers listés"
 verifier $P "\\[terminal\\] terminal > plein" "/dev/full : écriture refusée"
 verifier $P "\\[terminal\\] terminal > tube" "/dev/stdin : relu par son nom"
+verifier $P "\\[terminal\\] terminal > cache un deux 1 85" "volume du système : ce qui est gardé en mémoire suit les écritures (fichier réécrit, effacé)"
 verifier $P "\\[terminal\\] terminal > tail -n 1 .HISTFILE" "historique de la coquille : /dev/histoire"
 verifier $P "\\[terminal\\] terminal > statut 130" "terminal : statut d'une commande arrêtée par SIGINT (wait4)"
 verifier $P "Linux : processus [0-9]+ \\(busybox\\) : signal 20, suspendu" "contrôle des tâches : Ctrl-Z suspend la commande (SIGTSTP)"
@@ -827,7 +828,7 @@ verifier $P "\\[terminal\\] terminal : coquille finie, code 7" "terminal : exit 
 verifier $P "Processus [0-9]+ : terminal fini, code 0" "terminal : essai suivi jusqu'au bout (less compris)"
 for j in demarrage demarrage-6g; do
     verifier $j "Programmes : espaces memoire tous rendus" "$j : espaces mémoire de tous les programmes finis rendus"
-    verifier $j "Programmes : 96 lances, 8 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
+    verifier $j "Programmes : 103 lances, 8 arretes par une faute ou un signal, le systeme continue" "$j : programmes finis, fautifs isolés, le système continue"
 done
 for v in VOXELASM DONNEES CLEUSB; do
     verifier fichiers1 "Fichiers : $v : nom long et 200000 octets : Ok\\(\\(\\)\\), relu identique" "fichiers : $v : écrit et relu (nom long, 200 000 octets)"

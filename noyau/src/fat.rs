@@ -6,6 +6,9 @@
 //! nouveau, au pire des clusters perdus. Le cache du disque est vidé entre ces étapes.
 //!
 //! Chemins : « /DOSSIER/fichier.txt » (ou avec des « \ »), sans tenir compte des majuscules.
+//!
+//! Un volume sur un vrai disque garde en mémoire les dossiers et les fichiers lus (les programmes et leurs
+//! bibliothèques, relus à chaque lancement) ; toute écriture sur le volume l'oublie.
 
 extern crate alloc;
 
@@ -91,6 +94,59 @@ pub struct Volume {
     pub nom: String,
     g: Geometrie,
     etat: Exclusif<Etat>,
+    /// Pris seulement sous `etat` (lectures et écritures du volume s'y suivent une à une).
+    cache: Exclusif<Cache>,
+}
+
+/// Ce qui a été lu sur le volume : dossiers (par leur premier cluster) et fichiers entiers (de même, avec leur
+/// taille), les moins récemment lus oubliés d'abord.
+struct Cache {
+    actif: bool,
+    dossiers: BTreeMap<u32, Arc<Vec<Entree>>>,
+    fichiers: BTreeMap<u32, Fichier>,
+    octets: usize,
+    max: usize,
+    horloge: u64,
+}
+
+struct Fichier {
+    donnees: Vec<u8>,
+    vu: u64,
+}
+
+/// Dossiers gardés au plus (au-delà, tout est oublié).
+const DOSSIERS_MAX: usize = 512;
+
+impl Cache {
+    fn oublier(&mut self) {
+        self.dossiers.clear();
+        self.fichiers.clear();
+        self.octets = 0;
+    }
+
+    fn fichier(&mut self, cluster: u32, taille: usize) -> Option<Vec<u8>> {
+        self.horloge += 1;
+        let h = self.horloge;
+        let f = self.fichiers.get_mut(&cluster).filter(|f| f.donnees.len() == taille)?;
+        f.vu = h;
+        Some(f.donnees.clone())
+    }
+
+    fn garder(&mut self, cluster: u32, donnees: &[u8]) {
+        if !self.actif || donnees.len() > self.max / 4 {
+            return;
+        }
+        if let Some(ancien) = self.fichiers.remove(&cluster) {
+            self.octets -= ancien.donnees.len();
+        }
+        while self.octets + donnees.len() > self.max {
+            let Some((&c, _)) = self.fichiers.iter().min_by_key(|(_, f)| f.vu) else { break };
+            self.octets -= self.fichiers.remove(&c).unwrap().donnees.len();
+        }
+        self.horloge += 1;
+        self.octets += donnees.len();
+        self.fichiers.insert(cluster, Fichier { donnees: donnees.to_vec(), vu: self.horloge });
+    }
 }
 
 static VOLUMES: Verrou<Vec<Arc<Volume>>> = Verrou::new(Vec::new());
@@ -169,7 +225,17 @@ pub fn monter_seul(disque: &Arc<Disque>) -> Option<Arc<Volume>> {
             }
         }
     }
-    let mut v = Volume { disque: disque.clone(), nom: String::new(), g, etat: Exclusif::new(etat) };
+    // Un disque en mémoire n'a pas besoin d'être gardé une deuxième fois.
+    let (_, total) = crate::memoire::bilan();
+    let cache = Cache {
+        actif: disque.genre != "mémoire",
+        dossiers: BTreeMap::new(),
+        fichiers: BTreeMap::new(),
+        octets: 0,
+        max: ((total * crate::memoire::PAGE / 32) as usize).min(32 << 20),
+        horloge: 0,
+    };
+    let mut v = Volume { disque: disque.clone(), nom: String::new(), g, etat: Exclusif::new(etat), cache: Exclusif::new(cache) };
     // Étiquette : celle de la racine (à jour), sinon celle du secteur de démarrage.
     let nom = v.etiquette_racine().unwrap_or(etiquette);
     v.nom = if nom.is_empty() || nom == "NO NAME" { String::from("SANS NOM") } else { nom };
@@ -252,7 +318,13 @@ impl Volume {
     }
 
     fn ecrire_cluster(&self, c: u32, b: &[u8]) -> R<()> {
-        self.disque.ecrire(self.lba(c), b)?;
+        self.ecrire_disque(self.lba(c), b)
+    }
+
+    /// Toute écriture sur le volume passe par ici : ce qui en était gardé est oublié.
+    fn ecrire_disque(&self, lba: u64, b: &[u8]) -> R<()> {
+        self.cache.prendre().oublier();
+        self.disque.ecrire(lba, b)?;
         Ok(())
     }
 
@@ -292,7 +364,7 @@ impl Volume {
         for n in core::mem::take(&mut e.sales) {
             let s = &e.fat[&n];
             for k in 0..self.g.nb_fats {
-                self.disque.ecrire(self.g.debut_fat + k * self.g.secteurs_fat + n, s)?;
+                self.ecrire_disque(self.g.debut_fat + k * self.g.secteurs_fat + n, s)?;
             }
         }
         if e.fsinfo_valide {
@@ -300,7 +372,7 @@ impl Volume {
             self.disque.lire(self.g.fsinfo, &mut f)?;
             f[488..492].copy_from_slice(&e.libres.to_le_bytes());
             f[492..496].copy_from_slice(&e.prochain.to_le_bytes());
-            self.disque.ecrire(self.g.fsinfo, &f)?;
+            self.ecrire_disque(self.g.fsinfo, &f)?;
         }
         self.disque.vider()?;
         Ok(())
@@ -342,6 +414,7 @@ impl Volume {
     fn liberer_chaine(&self, e: &mut Etat, premier: u32) -> R<()> {
         for c in self.chaine(e, premier)? {
             self.poser_fat(e, c, 0)?;
+            self.cache.prendre().oublier();
             self.disque.oublier(self.lba(c), self.g.spc);
             if e.libres != u32::MAX {
                 e.libres += 1;
@@ -384,7 +457,7 @@ impl Volume {
             tampon.clear();
             tampon.extend_from_slice(&donnees[debut..fin]);
             tampon.resize(k * cs, 0);
-            if let Err(err) = self.disque.ecrire(self.lba(chaine[i]), &tampon) {
+            if let Err(err) = self.ecrire_disque(self.lba(chaine[i]), &tampon) {
                 self.liberer_chaine(e, premier)?;
                 return Err(err.into());
             }
@@ -396,7 +469,24 @@ impl Volume {
     // --- Dossiers ---
 
     /// Toutes les entrées d'un dossier (y compris « . » et « .. », sans l'étiquette du volume).
-    fn entrees(&self, e: &mut Etat, cluster: u32) -> R<Vec<Entree>> {
+    fn entrees(&self, e: &mut Etat, cluster: u32) -> R<Arc<Vec<Entree>>> {
+        if !self.disque.retire()
+            && let Some(l) = self.cache.prendre().dossiers.get(&cluster)
+        {
+            return Ok(l.clone());
+        }
+        let l = Arc::new(self.entrees_du_disque(e, cluster)?);
+        let mut c = self.cache.prendre();
+        if c.actif {
+            if c.dossiers.len() >= DOSSIERS_MAX {
+                c.dossiers.clear();
+            }
+            c.dossiers.insert(cluster, l.clone());
+        }
+        Ok(l)
+    }
+
+    fn entrees_du_disque(&self, e: &mut Etat, cluster: u32) -> R<Vec<Entree>> {
         let cs = self.octets_cluster();
         let mut tampon = vec![0u8; cs];
         let mut liste = Vec::new();
@@ -490,7 +580,7 @@ impl Volume {
     fn dossier(&self, e: &mut Etat, chemin: &str) -> R<u32> {
         let mut c = self.g.racine;
         for nom in composants(chemin) {
-            let entree = self.entrees(e, c)?.into_iter().find(|x| egaux(&x.nom, nom)).ok_or(Erreur::Introuvable)?;
+            let entree = self.entrees(e, c)?.iter().find(|x| egaux(&x.nom, nom)).cloned().ok_or(Erreur::Introuvable)?;
             if !entree.dossier {
                 return Err(Erreur::PasUnDossier);
             }
@@ -507,15 +597,14 @@ impl Volume {
     }
 
     fn chercher(&self, e: &mut Etat, dossier: u32, nom: &str) -> R<Option<Entree>> {
-        Ok(self.entrees(e, dossier)?.into_iter().find(|x| x.nom != "." && x.nom != ".." && (egaux(&x.nom, nom) || egaux(&nom_court(&x.court), nom))))
+        Ok(self.entrees(e, dossier)?.iter().find(|x| x.nom != "." && x.nom != ".." && (egaux(&x.nom, nom) || egaux(&nom_court(&x.court), nom))).cloned())
     }
 
     fn ecrire_place(&self, place: (u64, usize), donnees: &[u8; 32]) -> R<()> {
         let mut s = vec![0u8; self.g.ts as usize];
         self.disque.lire(place.0, &mut s)?;
         s[place.1..place.1 + 32].copy_from_slice(donnees);
-        self.disque.ecrire(place.0, &s)?;
-        Ok(())
+        self.ecrire_disque(place.0, &s)
     }
 
     fn lire_place(&self, place: (u64, usize)) -> R<[u8; 32]> {
@@ -672,7 +761,7 @@ impl Volume {
     pub fn lister(&self, chemin: &str) -> R<Vec<Entree>> {
         let mut e = self.etat.prendre();
         let c = self.dossier(&mut e, chemin)?;
-        Ok(self.entrees(&mut e, c)?.into_iter().filter(|x| x.nom != "." && x.nom != "..").collect())
+        Ok(self.entrees(&mut e, c)?.iter().filter(|x| x.nom != "." && x.nom != "..").cloned().collect())
     }
 
     /// L'entrée d'un fichier ou d'un dossier (taille, dossier ?) sans le lire.
@@ -690,6 +779,12 @@ impl Volume {
             return Err(Erreur::EstUnDossier);
         }
         let taille = x.taille as usize;
+        if taille > 0
+            && !self.disque.retire()
+            && let Some(v) = self.cache.prendre().fichier(x.cluster, taille)
+        {
+            return Ok(v);
+        }
         let cs = self.octets_cluster();
         let mut v = vec![0u8; taille.div_ceil(cs) * cs];
         let chaine = if taille == 0 { Vec::new() } else { self.chaine(&mut e, x.cluster)? };
@@ -707,6 +802,9 @@ impl Volume {
             i += n;
         }
         v.truncate(taille);
+        if taille > 0 {
+            self.cache.prendre().garder(x.cluster, &v);
+        }
         Ok(v)
     }
 

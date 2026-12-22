@@ -68,6 +68,8 @@ const ESSAI: &[Pas] = &[
     Taper("ln -s d/e l; readlink l; cat l; touch -d '2020-02-29 12:34:56' d/e; ls -l d/e | awk '{print \"date \" $6 $7 $8}'\r"),
     Taper("mv d d/f || echo refuse; mv d g; cat g/../g/e; cp g/e h && cmp h g/e && echo copie; rm -r g h l; ls | wc -l\r"),
     Taper("ls / /dev | tr '\\n' ' '; echo; echo x > /dev/full || echo plein; echo tube | cat /dev/stdin; cd\r"),
+    // Le volume du système garde ce qu'il a lu : un fichier réécrit est relu neuf, un fichier effacé n'est plus là.
+    Taper("cd /SYSTEME; echo un > cache.txt; a=$(cat cache.txt); echo deux > cache.txt; b=$(cat cache.txt); rm cache.txt; cat cache.txt 2>/dev/null; echo \"cache $a $b $? $(ls /bin | wc -l)\"; cd\r"),
     Taper("tail -n 1 $HISTFILE\r"),
     // Ctrl-C, Ctrl-Z et le contrôle des tâches.
     Taper("sleep 30\r"),

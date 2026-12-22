@@ -681,8 +681,18 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   remplacé par un neuf. Un volume en mémoire plein se voit dès l'écriture, et `close` rend l'erreur d'écriture.
   Essai : fichiers écrits sans cesse, courant coupé, tout est entier. Le test complet : 491/491 (12 de plus).
 
-  Pas encore : les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Lancer
-  une commande prend environ 0,2 s (busybox relu du disque et l'espace recopié à chaque fois). Un fichier ouvert en écriture n'est
+  **Commandes plus rapides (fait).** Une commande prenait environ 0,2 s, presque tout à relire le disque : chaque
+  dossier du chemin, le lien de `/bin/true`, busybox et musl entiers (la copie de `fork` ne coûte que 4 ms). Un
+  volume FAT32 sur un vrai disque garde maintenant en mémoire les dossiers et les fichiers lus (32 Mio au plus, ou
+  1/32 de la mémoire ; les moins récemment lus oubliés d'abord), et toute écriture sur le volume l'oublie. Dans le
+  monde, `/bin/true` passe de 0,21 s à 0,04-0,08 s, `ls /bin` de 5,6 s à 0,15 s (chaque `lstat` relisait le
+  dossier), `gzip | wc` de 0,98 s à 0,18 s. Essai : un fichier du système réécrit est relu neuf, effacé il n'est
+  plus là. Le test complet : 492/492 (1 de plus).
+
+  Pas encore : les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Charger
+  un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;
+  `fork` recopie tout) : des pages données au premier accès et partagées jusqu'à la première écriture feraient
+  mieux. Un fichier ouvert en écriture n'est
   visible des autres programmes qu'à sa fermeture (ou à `fsync`).
 - Le système se compile lui-même : Rust, C, éditeur et outils dans le monde (programmer son OS depuis son OS).
 - Navigateur web natif (projet de longue haleine).
