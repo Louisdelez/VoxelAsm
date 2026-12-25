@@ -12,7 +12,8 @@
 //! Options (`\VOXELASM\OPTIONS.TXT`) : `clavier-qwertz`, `clavier-qwerty` (AZERTY sinon) ; pour les essais :
 //! `test-panne` (exception), `test-panique`, `test-ecriture` (écriture dans le code du noyau, interdite),
 //! `test-pile` (débordement de pile d'une tâche), `test-redemarrage`, `test-extinction` (au bout d'une seconde),
-//! `test-fichiers` (écritures et lectures sur chaque volume FAT32).
+//! `test-fichiers` (écritures et lectures sur chaque volume FAT32), `test-script=CHEMIN` (un script donné à la
+//! coquille d'Alpine, avec tous les droits).
 //!
 //! Réseau : `dns=a.b.c.d[:port]` (serveur de noms, sinon celui du DHCP), `ntp=nom[:port]` (heure, sinon
 //! pool.ntp.org), `ip=a.b.c.d/masque[/passerelle]` (adresse fixe, sinon DHCP) ; `test-reseau=a.b.c.d:port` lance
@@ -254,6 +255,9 @@ extern "sysv64" fn suite(infos: u64) -> ! {
     if demarrage.is_some() && !infos.option("sans-programmes") {
         taches::lancer("programmes", lancer_programmes, 0);
     }
+    if let Some(script) = infos.options().split_ascii_whitespace().find_map(|o| o.strip_prefix("test-script=")) {
+        taches::lancer("essai-script", essai_script, alloc::boxed::Box::into_raw(alloc::boxed::Box::new(alloc::string::String::from(script))) as usize);
+    }
     if let Some(serveur) = infos.options().split_ascii_whitespace().find_map(|o| o.strip_prefix("test-reseau=")) {
         let serveur = alloc::boxed::Box::new(alloc::string::String::from(serveur));
         taches::lancer("essai-reseau", essai_reseau, alloc::boxed::Box::into_raw(serveur) as usize);
@@ -482,6 +486,18 @@ fn lancer_programmes(_: usize) {
 
 }
 
+/// Un script donné à la coquille d'Alpine, avec tous les droits (option `test-script=CHEMIN`).
+fn essai_script(arg: usize) {
+    let script = *unsafe { alloc::boxed::Box::from_raw(arg as *mut alloc::string::String) };
+    match processus::lancer_programme("/SYSTEME/LINUX/bin/busybox", &alloc::format!("sh {script}"), appels::DROITS_TOUS, "") {
+        Ok(pid) => {
+            let code = processus::attendre(pid).unwrap_or(-1);
+            journal!("Programme Linux d'essai {} : code {}\n", script, code);
+        }
+        Err(e) => journal!("Programme Linux d'essai {} : code {}\n", script, appels::nom_erreur(e)),
+    }
+}
+
 /// Le réseau des programmes Linux, lancés sans machine virtuelle : les commandes d'Alpine contre le serveur
 /// d'essai (`tools/reseau-essai.py` ; `$B` est la base de ses ports), et entre elles par la boucle locale.
 const ESSAI_RESEAU_LINUX: &str = r#"
@@ -601,7 +617,12 @@ fn essais(infos: &InfosDemarrage) {
         unsafe { (essais as *const () as *mut u8).write_volatile(0xC3) };
     }
     if infos.option("test-pile") {
-        taches::lancer("débordement", |_| { deborder(0); }, 0);
+        // Un autre cœur écrit dans le journal au même moment : le message d'erreur doit rester entier.
+        taches::lancer("bavarde", |_| loop { journal!("Essai : une ligne pendant la panne\n") }, 0);
+        taches::lancer("débordement", |_| {
+            taches::dormir_ms(20);
+            deborder(0);
+        }, 0);
     }
     if infos.option("test-redemarrage") {
         taches::lancer("redémarrage", |_| {

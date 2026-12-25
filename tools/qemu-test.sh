@@ -470,6 +470,7 @@ essai pile pile "PANNE : Exception 8"
 
 # Deuxième série : habitants, mises à jour, installation, terminal et dossier personnel.
 serie_b() {
+BASE=48100
 # 11. Habitants. L'écran d'accueil au clavier : le premier habitant (le gardien), puis au démarrage suivant un
 # mauvais mot de passe (refusé et noté) et le bon. L'essai des comptes : un habitant accueilli, un coffre privé
 # sous une visionneuse rendue publique (son programme n'ouvre plus le coffre), le son retiré à un écran, bob qui
@@ -652,6 +653,46 @@ attendre "$OUT/maison3.log" "Monde : ecran lache"
 monitor "sendkey g"; sleep 0.5; monitor "sendkey p"
 attendre "$OUT/maison3.log" "pas de dossier personnel"
 arreter
+
+# Les logiciels d'Alpine : `apk` installe des paquets d'un dépôt d'essai signé (tools/depot-essai.py), servi par le
+# Mac ; clé inconnue, fausse signature et paquet abîmé refusés ; au démarrage suivant tout est là, puis retiré. Le
+# volume du système est ensuite vérifié par fsck_msdos.
+unset PREP GARDER PERSISTANT
+/usr/bin/python3 -I tools/depot-essai.py "$FICHIERS/depot"
+cat > "$TRAVAIL/PAQUETS.SH" <<SH
+D=http://10.0.2.2:$((BASE + 80))/fichier/depot
+SH
+cat >> "$TRAVAIL/PAQUETS.SH" <<'SH'
+C=/etc/apk/keys/essai-voxelasm.rsa.pub
+if [ ! -f $C ]; then
+  echo "cle inconnue : $(apk add --no-cache --repositories-file /dev/null -X $D voxel-essai 2>&1 | grep -c UNTRUSTED) $(ls /usr/bin | grep -c voxel)"
+  wget -qO $C $D/essai-voxelasm.rsa.pub; echo $D > /etc/apk/repositories
+  echo "faux depot : $(apk add --no-cache --repositories-file /dev/null -X $D/faux voxel-essai 2>&1 | grep -c 'BAD signature') $(ls /usr/bin | grep -c voxel)"
+  apk add voxel-abime 2>&1 | grep -o "voxel-abime.*invalid"; apk del voxel-abime > /dev/null 2>&1
+  apk add voxel-essai 2>&1 | grep "^OK"
+  voxel-lien; cat /usr/share/voxel/apres
+  (flock 9; echo premier; sleep 1; echo second) 9> /tmp/v & sleep 0.3
+  flock -n /tmp/v true; echo "verrou tenu : $?"; flock /tmp/v echo troisieme; wait
+  /SYSTEME/PROGRAMMES/LINUXESSAI.ELF verrous
+  echo premier passage fini
+else
+  echo "apres redemarrage : $(apk info 2> /dev/null | grep -c voxel) paquets, $(voxel-essai)"
+  apk del voxel-essai > /dev/null 2>&1
+  echo "retire : $? $(ls /usr/bin | grep -c voxel) $(ls /usr/share/voxel | grep -c gros)"
+  echo second passage fini
+fi
+SH
+servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/paquets-serveur.txt"
+PREP="cp '$ROOT/$TRAVAIL/PAQUETS.SH' VOXELASM/A/" image paquets "test-script=/SYSTEME/PAQUETS.SH sans-programmes sans-monde"
+for n in 1 2; do
+    PERSISTANT=1 lancer paquets$n paquets q35 512 -netdev user,id=n -device virtio-net-pci,netdev=n
+    attendre "$OUT/paquets$n.log" "Programme Linux d'essai .* : code"
+    arreter
+done
+fin_serveurs
+/usr/bin/python3 -I -c 'import struct, sys; d = open(sys.argv[1], "rb").read(); a, n = struct.unpack_from("<II", d, 454); open(sys.argv[2], "wb").write(d[a * 512:(a + n) * 512])' "$OUT/paquets.img" "$TRAVAIL/partition.img"
+if fsck_msdos -n "$TRAVAIL/partition.img" > "$OUT/fsck-paquets.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-paquets.log"; fi
+rm -f "$TRAVAIL/partition.img"
 }
 
 # Troisième série : le caisson.
@@ -852,7 +893,7 @@ verifier $P "\\[terminal\\] terminal > d/e" "liens symboliques créés (ln -s, r
 verifier $P "\\[terminal\\] terminal > date Feb292020" "dates des fichiers (touch -d, ls -l)"
 verifier $P "\\[terminal\\] terminal > refuse" "rename : un dossier ne va pas dans lui-même"
 verifier $P "\\[terminal\\] terminal > copie" "/tmp : cp distingue ses fichiers (st_ino), cmp les dit égaux"
-verifier $P "\\[terminal\\] terminal > /: bin dev etc lib proc sbin tmp usr +/dev: fd full null" "/dev et la racine : dossiers listés"
+verifier $P "\\[terminal\\] terminal > /: bin dev etc lib proc run sbin tmp usr var +/dev: fd full null" "/dev et la racine : dossiers listés"
 verifier $P "\\[terminal\\] terminal > plein" "/dev/full : écriture refusée"
 verifier $P "\\[terminal\\] terminal > tube" "/dev/stdin : relu par son nom"
 verifier $P "\\[terminal\\] terminal > cache un deux 1 85" "volume du système : ce qui est gardé en mémoire suit les écritures (fichier réécrit, effacé)"
@@ -992,6 +1033,8 @@ for c in reseau reseau-e1000 reseau-e1000e; do
     verifier $c "linuxessai : reseau : non bloquant, delais et refus justes" "$c : Linux : prises non bloquantes, délais"
     verifier $c "linuxessai : reseau : UDP juste" "$c : Linux : UDP (std de Rust)"
     verifier $c "linuxessai : reseau : fini" "$c : Linux : socketpair"
+    verifier $c "linuxessai : epoll : niveau, front, une fois, eventfd justes" "$c : Linux : epoll et eventfd"
+    verifier $c "linuxessai : epoll : 20 clients servis par un seul fil, tours raisonnables" "$c : Linux : serveur epoll à un fil"
     verifier $c "\[busybox\] wget: socket.*Permission denied" "$c : Linux : pas de prise sans le droit réseau"
     verifier $c "R.+seau : heure NTP 10\.0\.2\.2:$((BASE + 123))" "$c : heure prise par NTP"
 done
@@ -1111,6 +1154,17 @@ verifier maison3 "terminal > gros: OK" "dossier personnel : entier après une co
 verifier maison3 "terminal > fichiers 1 abimes 0" "dossier personnel : fichiers écrits pendant la coupure, tous entiers"
 verifier maison3 "terminal > dd: error writing 'z': No space left on device" "dossier personnel : plein, l'erreur se voit"
 verifier maison3 "terminal : pas de dossier personnel" "dossier personnel : un écran partagé n'y mène pas"
+verifier paquets1 "\[busybox\] cle inconnue : [1-9][0-9]* 0$(printf '\r')?\$" "paquets : dépôt d'une clé inconnue refusé"
+verifier paquets1 "\[busybox\] faux depot : [1-9][0-9]* 0$(printf '\r')?\$" "paquets : dépôt mal signé refusé"
+verifier paquets1 "\[busybox\] voxel-abime.*invalid" "paquets : paquet abîmé refusé"
+verifier paquets1 "\[busybox\] OK: .* in 18 packages" "paquets : apk installe un paquet et ce dont il dépend"
+verifier paquets1 "\[busybox\] paquet lance : 02e373f4e618801d1beebcac3443c93c" "paquets : commande installée lancée par son lien, 3 Mo intacts"
+verifier paquets1 "\[busybox\] script d'apres installation, version 1.0-r0" "paquets : script d'après installation lancé"
+verifier paquets1 "\[busybox\] verrou tenu : 1" "Linux : flock refuse un verrou tenu"
+verifier paquets1 "linuxessai : verrous de fcntl justes" "Linux : verrous de fcntl entre deux processus"
+verifier paquets2 "\[busybox\] apres redemarrage : 2 paquets, paquet lance : 02e373f4e618801d1beebcac3443c93c" "paquets : toujours là au démarrage suivant"
+verifier paquets2 "\[busybox\] retire : 0 0 0" "paquets : retirés"
+verifier fsck-paquets "fsck sans erreur" "paquets : fsck_msdos sur le volume du système"
 verifier caisson-monde "Processus [0-9]+ : caisson lanc.+, droits 0x33," "caisson : la machine lance son programme (fichiers, coffre, réseau)"
 verifier caisson-monde "Linux demarre \(256 Mio, reseau branche, disque de 1024 Mio\)" "caisson : Linux branché sur le réseau (droit au réseau), avec un disque"
 verifier caisson-monde "virtio_blk virtio[0-9]: \[vda\] 2097152 512-byte" "caisson : Linux voit son disque (virtio-blk émulé)"

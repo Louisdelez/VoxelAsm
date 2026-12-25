@@ -106,6 +106,7 @@ pub struct PriseLx {
     pub numero: u64,
     /// `O_NONBLOCK`.
     pub non_bloquante: AtomicBool,
+    pub(super) butees: super::epoll::Butees,
     etat: Verrou<Etat>,
 }
 
@@ -116,6 +117,7 @@ impl PriseLx {
             genre,
             numero: NUMERO.fetch_add(1, Ordering::Relaxed),
             non_bloquante: AtomicBool::new(non_bloquante),
+            butees: super::epoll::Butees::default(),
             etat: Verrou::new(Etat {
                 forme,
                 locale: (TOUTES, 0),
@@ -467,6 +469,9 @@ fn paire(p: &Processus, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
 }
 
 fn connecter(p: &Processus, x: &PriseLx, d: Option<Adresse>) -> Result<i64, i64> {
+    // Ce qui a été dit d'une prise encore neuve ne vaut plus.
+    x.butees.lecture();
+    x.butees.ecriture();
     // 0.0.0.0 : cette machine.
     let d = d.map(|d| if d.0 == TOUTES { (LOCALE, d.1) } else { d });
     match x.genre {
@@ -595,9 +600,10 @@ fn accepter(p: &Processus, e: &Espace, a: [u64; 6], drapeaux: u64) -> Result<i64
         (y.clone(), t.delais[0])
     };
     let id = loop {
-        attendre(p, x.sans_attendre(0), delai, |r| r.tcp_peut_accepter(ecouteur.id))?;
+        attendre(p, x.sans_attendre(0), delai, |r| r.tcp_peut_accepter(ecouteur.id)).inspect_err(|_| x.butees.lecture())?;
         // Un autre fil a pu la prendre.
         if let Some(id) = faire(|r| r.tcp_accepter(ecouteur.id))? {
+            x.butees.lecture();
             break id;
         }
     };
@@ -671,6 +677,14 @@ fn envoyer_signaler(p: &Processus, x: &PriseLx, d: &[u8], vers: Option<Adresse>,
 
 /// Envoie `d` (tout, sauf si l'on n'attend pas) ; à `destination` pour un datagramme, sinon au correspondant.
 pub fn envoyer(p: &Processus, x: &PriseLx, d: &[u8], destination: Option<Adresse>, drapeaux: u64) -> Result<i64, i64> {
+    let r = envoyer_ce_qui_tient(p, x, d, destination, drapeaux);
+    if r == Err(-EAGAIN) || r.is_ok_and(|k| (k as usize) < d.len()) {
+        x.butees.ecriture();
+    }
+    r
+}
+
+fn envoyer_ce_qui_tient(p: &Processus, x: &PriseLx, d: &[u8], destination: Option<Adresse>, drapeaux: u64) -> Result<i64, i64> {
     if drapeaux & MSG_FASTOPEN != 0 {
         return Err(-EOPNOTSUPP);
     }
@@ -736,6 +750,12 @@ pub struct Recu {
 }
 
 pub fn recevoir(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) -> Result<Recu, i64> {
+    let r = recevoir_ce_qui_vient(p, x, n, drapeaux);
+    x.butees.lecture();
+    r
+}
+
+fn recevoir_ce_qui_vient(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) -> Result<Recu, i64> {
     let flot = |octets: Vec<u8>| Recu { longueur: octets.len(), octets, de: None };
     let sans_attendre = x.sans_attendre(drapeaux);
     let garder = drapeaux & MSG_PEEK != 0;

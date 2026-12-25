@@ -231,7 +231,9 @@ de busybox, `vi`, `less` sur un écran du monde). Il trouve `/proc` (processus, 
 processeurs), `/tmp` (en mémoire, à lui et à ses descendants seulement) et `/maison`, son `HOME` (le dossier
 personnel de l'habitant, gardé dans le monde ; sur une machine partagée, `HOME` est `/tmp`). Avec `DROIT_RESEAU`, il a
 aussi le réseau : `socket` et la suite en IPv4 (TCP, UDP, `ping`), `127.0.0.1` compris, noms par
-`/etc/resolv.conf` ; `wget`, `nc`, `nslookup` et `ping` marchent sur un écran. Pas encore : IPv6, `epoll`,
+`/etc/resolv.conf` ; `wget`, `nc`, `nslookup` et `ping` marchent sur un écran. `epoll`, `eventfd` et les verrous de fichiers (`flock`,
+`fcntl`) y sont aussi. `apk add NOM` installe un logiciel d'Alpine dans `/SYSTEME/LINUX` (droits « fichiers » et
+« réseau » ; une vingtaine de Mo au plus, pour laisser la place d'une mise à jour). Pas encore : IPv6,
 l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 

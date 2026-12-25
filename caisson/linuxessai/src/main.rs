@@ -2,9 +2,12 @@
 //! sans machine virtuelle (compatibilité Linux du noyau, `noyau/src/processus/linux.rs`). Il essaie ce dont
 //! un programme a besoin : arguments et environnement, sortie, mémoire (petite et grosse), fils, verrou et
 //! canal, temps, fichiers et dossiers ; chaque étape écrit une ligne, la dernière « fini ». Avec l'argument
-//! `reseau`, il essaie seulement les prises (`reseau.rs`).
+//! `reseau`, il essaie seulement les prises (`reseau.rs`) et `epoll` (`epoll.rs`) ;
+//! avec `verrous`, seulement les verrous de `fcntl` (`verrous.rs`).
 
+mod epoll;
 mod reseau;
+mod verrous;
 
 use std::collections::HashMap;
 use std::fs;
@@ -16,7 +19,11 @@ fn main() {
     let debut = Instant::now();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "reseau") {
-        return reseau::essai().unwrap();
+        reseau::essai().unwrap();
+        return epoll::essai().unwrap();
+    }
+    if args.get(1).is_some_and(|a| a == "verrous") {
+        return verrous::essai().unwrap();
     }
     println!("linuxessai : bonjour, je suis un programme Linux ; arguments {:?}", &args[1..]);
     println!("linuxessai : HOME={}", std::env::var("HOME").unwrap_or_default());

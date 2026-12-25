@@ -328,6 +328,8 @@ fn nom_objet(o: &Objet) -> String {
         Objet::Special(x) => format!("/dev/{}", x.nom()),
         Objet::Prise(_) => String::from("socket:[0]"),
         Objet::PriseLx(x) => format!("socket:[{}]", x.numero),
+        Objet::Epoll(_) => String::from("anon_inode:[eventpoll]"),
+        Objet::Evenement(_) => String::from("anon_inode:[eventfd]"),
         Objet::Entree | Objet::Sortie => String::from("/dev/console"),
         _ => String::from("anon_inode:[voxelasm]"),
     }

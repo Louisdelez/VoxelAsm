@@ -28,14 +28,17 @@
 //! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
 //! de gestionnaire).
 //!
-//! Réseau : les prises (`socket`…) sont dans `linux/prises.rs`, les réveils (`alarm`) dans `linux/alarmes.rs`.
+//! Réseau : les prises (`socket`…) sont dans `linux/prises.rs`, les réveils (`alarm`) dans `linux/alarmes.rs`,
+//! les verrous de fichiers (`flock`, `fcntl`) dans `linux/verrous.rs`, `epoll` et `eventfd` dans `linux/epoll.rs`.
 //!
 //! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`), `/maison` est le dossier personnel
 //! de l'habitant (`maison.rs`). L'historique de la coquille
 //! (`/dev/histoire`) est gardé par son terminal, que le programme qui l'affiche range où il veut.
 
 mod alarmes;
+pub mod epoll;
 pub mod prises;
+pub mod verrous;
 
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
@@ -260,11 +263,12 @@ pub struct BoutTube {
     ecriture: bool,
     /// `O_NONBLOCK`.
     non_bloquant: AtomicBool,
+    butees: epoll::Butees,
 }
 
 impl BoutTube {
     fn new(tube: Arc<Tube>, ecriture: bool, non_bloquant: bool) -> BoutTube {
-        BoutTube { tube, ecriture, non_bloquant: AtomicBool::new(non_bloquant) }
+        BoutTube { tube, ecriture, non_bloquant: AtomicBool::new(non_bloquant), butees: epoll::Butees::default() }
     }
 }
 
@@ -273,6 +277,7 @@ fn non_bloquant(o: &Objet) -> Option<&AtomicBool> {
     match o {
         Objet::Tube(b) => Some(&b.non_bloquant),
         Objet::PriseLx(x) => Some(&x.non_bloquante),
+        Objet::Evenement(x) => Some(&x.non_bloquant),
         _ => None,
     }
 }
@@ -1131,6 +1136,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             }
             Ok(total)
         }
+        213 | 232 | 233 | 281 | 284 | 290 | 291 => epoll::appel(n, a, p, &e),
         41..=55 | 288 => prises::appel(n, a, p, &e),
         17 => match objet(p, a[0])? {
             Objet::Fichier(f) => {
@@ -1174,7 +1180,9 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         3 => {
             let o = p.objets.prendre().get_mut(a[0] as usize).and_then(|o| o.take());
             l.marquer(a[0] as i64, false);
-            ici(super::fermer_objet(o.ok_or(-EBADF)?)).map(|_| 0)
+            let o = o.ok_or(-EBADF)?;
+            verrous::ferme(p, &o);
+            ici(super::fermer_objet(o)).map(|_| 0)
         }
         // lseek
         // sendfile(sortie, entrée, *position, n) : d'un fichier vers un objet, sans passer par le programme.
@@ -1573,8 +1581,12 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                 }
                 Ok(0)
             }
+            5..=7 => verrous::fcntl(p, &e, &objet(p, a[0])?, a[1], a[2]),
             _ => Err(-EINVAL),
         },
+        // setxattr… fremovexattr : FAT32 n'a pas d'attributs étendus (`EOPNOTSUPP`).
+        188..=199 => Err(-95),
+        73 => verrous::flock(p, &objet(p, a[0])?, a[1]),
         32 => {
             let o = objet(p, a[0])?;
             let fd = ajouter_depuis(p, o, 0)?;
@@ -1597,6 +1609,9 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                 }
                 t[n2].replace(o)
             };
+            if let Some(o) = &ancien {
+                verrous::ferme(p, o);
+            }
             drop(ancien);
             l.marquer(n2 as i64, n == 292 && a[2] & O_CLOEXEC != 0);
             Ok(n2 as i64)
@@ -2034,6 +2049,11 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
 fn pret(o: &Objet, voulu: i16) -> i16 {
     let (lire, ecrire, ferme) = match o {
         Objet::PriseLx(x) => return x.pret(voulu),
+        Objet::Epoll(x) => (x.pret(), false, false),
+        Objet::Evenement(x) => {
+            let (lire, ecrire) = x.pret();
+            (lire, ecrire, false)
+        }
         Objet::Terminal(b) if !b.maitre => b.t.pret(),
         Objet::Tube(b) => {
             let n = b.tube.octets.prendre().len();
@@ -2070,7 +2090,7 @@ fn attendre_prets(p: &Processus, demandes: &[(i32, i16)], delai_ms: u64) -> Resu
     // Un seul objet à attendre : son signal réveille aussitôt. Plusieurs : regardés toutes les 5 ms (et à chaque
     // trame reçue s'il y a une prise du réseau).
     let rien = Signal::new();
-    let prise = objets.iter().flatten().flatten().any(|o| matches!(o, Objet::PriseLx(_)));
+    let prise = objets.iter().flatten().flatten().any(|o| matches!(o, Objet::PriseLx(_) | Objet::Epoll(_) | Objet::Evenement(_)));
     let mut ouverts = objets.iter().flatten().flatten();
     let (signal, pas) = match (ouverts.next(), ouverts.next()) {
         (Some(Objet::Terminal(b)), None) => (b.t.signal(), u64::MAX),
@@ -2246,6 +2266,12 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
             ecrire(e, adresse, &v)?;
             Ok(v.len() as i64)
         }
+        Objet::Evenement(x) => {
+            if n < 8 {
+                return Err(-EINVAL);
+            }
+            ecrire(e, adresse, &x.lire(p)?.to_le_bytes()).map(|_| 8)
+        }
         Objet::PriseLx(x) => {
             let v = prises::recevoir(p, &x, n, 0)?.octets;
             ecrire(e, adresse, &v)?;
@@ -2277,6 +2303,10 @@ fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
     let r = match o {
         Objet::Tube(b) => tube_ecrire(p, &b, &octets, b.non_bloquant.load(Ordering::Relaxed)),
         Objet::PriseLx(x) => prises::envoyer(p, &x, &octets, None, 0),
+        Objet::Evenement(x) => match octets.first_chunk::<8>() {
+            Some(v) => x.ecrire(p, u64::from_le_bytes(*v)).map(|_| 8),
+            None => Err(-EINVAL),
+        },
         Objet::Special(Special::Plein) => Err(-ENOSPC),
         Objet::Special(_) => Ok(octets.len() as i64),
         // Un terminal disparu : EIO, pas SIGPIPE (SIGHUP est déjà parti).
@@ -2354,6 +2384,7 @@ fn tube_prendre(p: &Processus, b: &BoutTube, n: usize, sans_attendre: bool, gard
             })
         };
         if let Some(v) = pris {
+            b.butees.lecture();
             t.signal.signaler();
             return Ok(v);
         }
@@ -2361,7 +2392,12 @@ fn tube_prendre(p: &Processus, b: &BoutTube, n: usize, sans_attendre: bool, gard
             return Ok(Vec::new());
         }
         if sans_attendre {
-            return Err(-EAGAIN);
+            b.butees.lecture();
+            // Arrivé entre-temps : la butée d'avant ne compterait pas.
+            if t.octets.prendre().is_empty() {
+                return Err(-EAGAIN);
+            }
+            continue;
         }
         attendre_sur(p, &t.signal, u64::MAX, || !t.octets.prendre().is_empty() || t.ecrivains.load(Ordering::Acquire) == 0).map_err(errno)?;
     }
@@ -2391,6 +2427,7 @@ fn tube_ecrire(p: &Processus, b: &BoutTube, octets: &[u8], sans_attendre: bool) 
             continue;
         }
         if sans_attendre {
+            b.butees.ecriture();
             return if fait > 0 { Ok(fait as i64) } else { Err(-EAGAIN) };
         }
         attendre_sur(p, &t.signal, u64::MAX, || t.octets.prendre().len() < TUBE_MAX || t.lecteurs.load(Ordering::Acquire) == 0)
@@ -2629,6 +2666,7 @@ pub fn poser_terminal(p: &Processus, t: Option<&Arc<Terminal>>) {
 /// personne ne reprendrait, reçoivent SIGHUP et repartent.
 pub fn fin(p: &Processus, enfants: &[Arc<Processus>]) {
     let Some(l) = &p.linux else { return };
+    verrous::fin(p.pid);
     for c in enfants {
         if c.linux.as_ref().is_some_and(|x| x.arrete.load(Ordering::Acquire) != 0) {
             envoyer(c, 1);

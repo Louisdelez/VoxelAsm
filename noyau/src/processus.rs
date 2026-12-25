@@ -64,6 +64,9 @@ enum Objet {
     Tube(Arc<linux::BoutTube>),
     /// Une prise réseau (`socket` des programmes Linux).
     PriseLx(Arc<linux::prises::PriseLx>),
+    /// `epoll` et `eventfd` des programmes Linux.
+    Epoll(Arc<linux::epoll::Epoll>),
+    Evenement(Arc<linux::epoll::Evenement>),
     /// `/dev/null`, `/dev/zero`, `/dev/urandom` des programmes Linux.
     Special(linux::Special),
     /// Un bout de terminal.
@@ -390,6 +393,7 @@ impl Drop for Fichier {
     fn drop(&mut self) {
         // Le contenu est écrit à la fermeture (dernière copie de l'objet).
         let _ = self.enregistrer();
+        linux::verrous::fin_ouverture(self);
     }
 }
 

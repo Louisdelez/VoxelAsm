@@ -2,7 +2,7 @@
 //! port série et à l'écran, puis arrête la machine. Rien n'est perdu de ce qui était enregistré.
 
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::cpu;
 use crate::ecran::{self, Console, Rvb};
@@ -10,11 +10,14 @@ use crate::interruptions::{Cadre, NOMS_EXCEPTIONS};
 use crate::{apic, coeurs, serie};
 
 static EN_PANNE: AtomicBool = AtomicBool::new(false);
+/// Cœurs arrêtés à la demande de celui qui affiche l'écran d'erreur.
+static FIGES: AtomicUsize = AtomicUsize::new(0);
 
 pub fn exception(c: &Cadre) -> ! {
     let v = c.vecteur as usize;
     if v == 2 && EN_PANNE.load(Ordering::Relaxed) {
         // NMI envoyée par le cœur qui affiche l'écran d'erreur : on s'arrête là.
+        FIGES.fetch_add(1, Ordering::AcqRel);
         cpu::arreter();
     }
     let nom = NOMS_EXCEPTIONS.get(v).copied().unwrap_or("?");
@@ -50,11 +53,20 @@ fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
     if EN_PANNE.swap(true, Ordering::Relaxed) {
         // Erreur pendant l'affichage de l'erreur : on s'en tient au port série.
         serie::ecrire_force(format_args!("\nPANNE (pendant l'ecran d'erreur) : {titre}\n"));
+        FIGES.fetch_add(1, Ordering::AcqRel);
         cpu::arreter();
     }
     // Les autres cœurs s'arrêtent (NMI) : plus rien ne bouge pendant l'affichage.
     if coeurs::nombre() > 1 && coeurs::pret() {
         apic::envoyer_aux_autres(apic::IPI_NMI);
+        // Un cœur au milieu d'une ligne du journal la mêlerait à la nôtre : on attend qu'ils soient arrêtés
+        // (100 ms au plus : l'un d'eux peut être bloqué, ou lui-même en panne).
+        for _ in 0..10_000 {
+            if FIGES.load(Ordering::Acquire) + 1 >= coeurs::nombre() {
+                break;
+            }
+            crate::horloge::attendre_us(10);
+        }
     }
     let coeur = if coeurs::pret() { coeurs::courant().index } else { 0 };
     serie::ecrire_force(format_args!("\nPANNE : {titre}\ncoeur {coeur}\n{details}\n"));

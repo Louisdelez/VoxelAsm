@@ -119,8 +119,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `/MAISON/…` pour les autres programmes) : le dossier personnel de l'habitant, par `maison.rs`, voir plus bas ;
   réseau : `linux/prises.rs`, `socket`… sur la pile du noyau avec `DROIT_RESEAU`, IPv4 (TCP, UDP, échos), boucle
   locale, `socketpair` ; `linux/alarmes.rs`, `alarm` et `setitimer` ; `/etc/resolv.conf` fait par `proc.rs` ; pas
-  encore IPv6, `AF_UNIX` nommées ni `epoll`). Racine de Linux : `/SYSTEME/LINUX` (tout
-  chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox, musl et OpenSSL (`ssl_client`, pour HTTPS) d'Alpine
+  encore IPv6 ni `AF_UNIX` nommées ; `linux/epoll.rs` : `epoll`, `eventfd` ; `linux/verrous.rs` : `flock`, verrous de
+  `fcntl`). Racine de Linux : `/SYSTEME/LINUX` (tout
+  chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox, musl, OpenSSL (`ssl_client`, pour HTTPS) et `apk` (installe d'autres paquets dans cette racine) d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).
   Essais lancés au démarrage : `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`,
   et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes) ; `terminal essai` (la coquille
@@ -237,7 +238,8 @@ l'interprète, machine allumée par un levier, option `test-circuits`), son
 (carte Intel HD Audio enregistrée par QEMU dans un WAV puis mesurée : ton de 440 Hz, sons du monde et d'un
 programme ; option `test-son`), réseau (cartes virtio-net, e1000 et e1000e contre `tools/reseau-essai.py` et
 `openssl s_server` sur le Mac : DHCP, DNS, NTP, TCP, UDP, écho, TLS 1.3 ; options `test-reseau=ip:port`,
-`dns=`, `ntp=`, `ip=a.b.c.d/masque[/passerelle]`), l'antenne (mise à jour signée et téléchargement, option
+`dns=`, `ntp=`, `ip=a.b.c.d/masque[/passerelle]`), paquets d'Alpine (`apk` contre un dépôt d'essai signé fait par `tools/depot-essai.py` ; option
+`test-script=CHEMIN` : un script donné à la coquille d'Alpine, avec tous les droits), l'antenne (mise à jour signée et téléchargement, option
 `test-antenne=…` ; deux machines reliées par un câble : lettres chiffrées, document envoyé, visite du monde de
 l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), mises à jour A/B (relève bonne, noyau illisible,
 moteur abîmé, panique pendant l'essai), installation (disque NVMe vide, et à côté d'un autre système ; puis le

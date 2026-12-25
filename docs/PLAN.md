@@ -701,8 +701,22 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   pendant l'essai d'une mise à jour, le redémarrage attendait le verrou du journal, qu'un cœur figé pouvait tenir ;
   la machine restait bloquée au lieu de revenir à la version d'avant. L'essai panique maintenant avec ce verrou pris.
 
-  Pas encore : IPv6, les prises `AF_UNIX` nommées, `epoll`, les cartes vues par `ifconfig` et `ip` ; les autres
-  paquets d'Alpine (leurs bibliothèques). Sans carte réseau, pas de boucle locale non plus. Charger
+  **Les logiciels d'Alpine (fait).** `apk`, l'installateur d'Alpine, marche tel quel dans le système, sans machine
+  virtuelle : `apk add NOM` sur un écran qui a les droits « fichiers » et « réseau » installe le paquet et ce dont il
+  dépend dans `/SYSTEME/LINUX` (signatures vérifiées avec les clés d'Alpine) ; une mise à jour les recopie dans
+  l'autre emplacement. Il a fallu les verrous de fichiers (`flock` et ceux de `fcntl`,
+  `noyau/src/processus/linux/verrous.rs`). Ajoutés aussi, pour les gros programmes : `epoll` (par niveau, par front,
+  une seule fois) et `eventfd` (`linux/epoll.rs`). Essai sans Internet, avec un petit dépôt signé par une clé d'essai
+  (`tools/depot-essai.py`) : installation, script du paquet, lien, redémarrage, retrait ; clé inconnue, fausse
+  signature et paquet abîmé refusés ; serveur `epoll` à un fil pour vingt clients. Le test complet : 560/560 (17 de plus).
+  Il a montré un autre vieux défaut, corrigé : l'écran d'erreur n'attendait pas l'arrêt des autres cœurs, dont une
+  ligne du journal pouvait couper son message.
+  Aucun vrai paquet des serveurs d'Alpine n'a encore été installé ainsi. Place : la partition du système
+  (128 Mio) a 87 Mo libres, mais une mise à jour y copie tout le système (41 Mo) avec les paquets ; au-delà d'une
+  vingtaine de Mo de paquets, elle n'aurait plus la place. Assez pour de petits outils, pas pour un compilateur.
+
+  Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
+  propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger
   un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;
   `fork` recopie tout) : des pages données au premier accès et partagées jusqu'à la première écriture feraient
   mieux. Un fichier ouvert en écriture n'est
