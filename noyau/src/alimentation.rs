@@ -149,11 +149,24 @@ pub fn redemarrer() -> ! {
     cpu::couper_interruptions();
     crate::journal!("Redemarrage\n");
     arreter_autres();
+    reinitialiser(false)
+}
+
+/// Redémarre depuis l'écran d'erreur, les autres cœurs déjà figés : sans prendre un seul verrou, l'un d'eux
+/// pouvait en tenir un (le journal, les tables des pages…) quand il a été arrêté.
+pub fn redemarrer_en_panne() -> ! {
+    cpu::couper_interruptions();
+    crate::serie::ecrire_force(format_args!("Redemarrage\n"));
+    reinitialiser(true)
+}
+
+/// Remet la machine à zéro, d'une façon ou d'une autre ; `en_panne` : sans celles qui prennent des verrous.
+fn reinitialiser(en_panne: bool) -> ! {
     unsafe {
         if let Some((r, valeur)) = acpi::acpi().and_then(|a| a.fadt.as_ref()).and_then(|f| f.reinit) {
             match r.espace {
                 1 => cpu::sortie8(r.adresse as u16, valeur),
-                0 => (memoire::projeter_es(r.adresse, 1, memoire::Cache::Aucun) as *mut u8).write_volatile(valeur),
+                0 if !en_panne => (memoire::projeter_es(r.adresse, 1, memoire::Cache::Aucun) as *mut u8).write_volatile(valeur),
                 _ => {}
             }
             horloge::attendre_us(50_000);
@@ -169,7 +182,9 @@ pub fn redemarrer() -> ! {
         cpu::sortie8(0x64, 0xFE);
         horloge::attendre_us(50_000);
     }
-    reinit_firmware(0);
+    if !en_panne {
+        reinit_firmware(0);
+    }
     // Dernier recours : triple faute (table des interruptions vide).
     unsafe {
         let d = interruptions::Descripteur { limite: 0, base: 0 };

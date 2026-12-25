@@ -6,6 +6,8 @@
 //!   (répond aux échos, en envoie) ;
 //! - UDP (prises liées à un port, diffusion) ; TCP ([`tcp`]) : connexions sortantes et entrantes, fenêtres,
 //!   retransmissions, segments hors d'ordre gardés, fermeture propre ou brutale ;
+//! - boucle locale (127.0.0.0/8, et sa propre adresse) : les paquets reviennent sans passer par la carte
+//!   ([`Pile::boucler`]) ; rien de 127.0.0.0/8 n'est accepté de la carte ;
 //! - DHCP ([`dhcp`]), adresse de lien local (169.254.x.y) si personne ne répond ; DNS ([`dns`]) ; NTP ([`ntp`]).
 //!
 //! Le temps est donné en millisecondes (n'importe quelle origine, qui ne recule pas).
@@ -33,6 +35,10 @@ pub type Mac = [u8; 6];
 pub type Id = u32;
 
 pub const DIFFUSION: Ip = [255; 4];
+/// Toutes les adresses de la machine (écouter).
+pub const TOUTES: Ip = [0; 4];
+/// La machine elle-même.
+pub const LOCALE: Ip = [127, 0, 0, 1];
 pub const MAC_DIFFUSION: Mac = [0xFF; 6];
 pub const MTU: usize = 1500;
 /// Taille d'une trame complète (sans la somme de contrôle Ethernet).
@@ -49,6 +55,8 @@ const ARP_ATTENTE: u64 = 3000;
 const ARP_DUREE: u64 = 300_000;
 /// Datagrammes gardés par prise UDP.
 const UDP_FILE: usize = 128;
+/// Paquets en route dans la boucle locale.
+const BOUCLE_MAX: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Erreur {
@@ -102,8 +110,18 @@ pub enum Origine {
 }
 
 pub struct Udp {
+    /// L'adresse à laquelle elle est liée ([`TOUTES`] : n'importe laquelle).
+    adresse: Ip,
     port: u16,
+    /// Le seul correspondant écouté, s'il y en a un.
+    distant: Option<(Ip, u16)>,
     file: VecDeque<(Ip, u16, Vec<u8>)>,
+}
+
+/// Une prise d'échos ICMP (`ping`) : son identifiant, les réponses reçues (expéditeur, message entier).
+struct Echos {
+    ident: u16,
+    file: VecDeque<(Ip, Vec<u8>)>,
 }
 
 pub struct Pile {
@@ -116,7 +134,9 @@ pub struct Pile {
     arp_demandes: BTreeMap<Ip, u64>,
     attente_arp: Vec<(Ip, Vec<u8>, u64)>,
     sortie: VecDeque<Vec<u8>>,
+    boucle: VecDeque<Vec<u8>>,
     udp: BTreeMap<Id, Udp>,
+    icmp: BTreeMap<Id, Echos>,
     pub(crate) tcp: tcp::Connexions,
     echos: BTreeMap<Id, (Ip, u16, u64, Option<u64>)>,
     id_suivant: Id,
@@ -200,7 +220,9 @@ impl Pile {
             arp_demandes: BTreeMap::new(),
             attente_arp: Vec::new(),
             sortie: VecDeque::new(),
+            boucle: VecDeque::new(),
             udp: BTreeMap::new(),
+            icmp: BTreeMap::new(),
             tcp: tcp::Connexions::default(),
             echos: BTreeMap::new(),
             id_suivant: 1,
@@ -322,7 +344,7 @@ impl Pile {
         }
         match u16_(t, 12) {
             ETHER_ARP => self.recevoir_arp(&t[14..]),
-            ETHER_IP => self.recevoir_ip(&t[14..]),
+            ETHER_IP => self.recevoir_ip(&t[14..], false),
             _ => self.compteurs[2] += 1,
         }
     }
@@ -378,7 +400,35 @@ impl Pile {
         self.emettre(cible_mac, ETHER_ARP, &d);
     }
 
-    fn recevoir_ip(&mut self, d: &[u8]) {
+    /// Donne à la pile les paquets qu'elle s'est envoyés (boucle locale), et ceux qu'ils provoquent ; vrai s'il y
+    /// en avait. À appeler après toute opération.
+    pub fn boucler(&mut self) -> bool {
+        let mut fait = 0;
+        while fait < BOUCLE_MAX
+            && let Some(p) = self.boucle.pop_front()
+        {
+            self.recevoir_ip(&p, true);
+            fait += 1;
+        }
+        fait > 0
+    }
+
+    /// `d` est-elle une adresse de cette machine ?
+    pub fn est_a_nous(&self, d: Ip) -> bool {
+        d[0] == 127 || self.adresses.is_some_and(|a| a.ip == d)
+    }
+
+    /// L'adresse d'où part ce qui va vers `dst`.
+    pub fn source(&self, dst: Ip) -> Ip {
+        if dst[0] == 127 { LOCALE } else { self.adresses.map_or(TOUTES, |a| a.ip) }
+    }
+
+    /// Peut-on envoyer vers `dst` ?
+    fn joignable(&self, dst: Ip) -> Result<(), Erreur> {
+        if dst[0] == 127 || self.adresses.is_some() { Ok(()) } else { Err(Erreur::PasDAdresse) }
+    }
+
+    fn recevoir_ip(&mut self, d: &[u8], boucle: bool) {
         if d.len() < 20 || d[0] >> 4 != 4 {
             return;
         }
@@ -395,6 +445,9 @@ impl Pile {
         }
         let (src, dst, proto) = (ip_(d, 12), ip_(d, 16), d[9]);
         let pour_nous = match self.adresses {
+            _ if boucle => true,
+            // Une adresse de la boucle locale ne vient jamais de la carte.
+            _ if src[0] == 127 || dst[0] == 127 => false,
             Some(a) => dst == a.ip || dst == DIFFUSION || dst == a.diffusion_locale(),
             // Sans adresse, on prend tout (une offre DHCP peut arriver à l'adresse proposée).
             None => true,
@@ -435,6 +488,11 @@ impl Pile {
                         e.3 = Some(t - e.2);
                     }
                 }
+                if let Some(e) = self.icmp.values_mut().find(|e| e.ident == ident)
+                    && e.file.len() < UDP_FILE
+                {
+                    e.file.push_back((src, d.to_vec()));
+                }
             }
             _ => {}
         }
@@ -464,6 +522,8 @@ impl Pile {
             return;
         }
         if let Some(u) = self.udp.values_mut().find(|u| u.port == dport)
+            && (u.adresse == TOUTES || u.adresse == dst)
+            && u.distant.is_none_or(|x| x == (src, sport))
             && u.file.len() < UDP_FILE
         {
             u.file.push_back((src, sport, corps.to_vec()));
@@ -477,7 +537,7 @@ impl Pile {
         if corps.len() + 20 > MTU {
             return Err(Erreur::Trop);
         }
-        let src = self.adresses.map_or([0; 4], |a| a.ip);
+        let src = self.source(dst);
         let mut p = Vec::with_capacity(20 + corps.len());
         p.extend_from_slice(&[0x45, 0]);
         p.extend_from_slice(&((20 + corps.len()) as u16).to_be_bytes());
@@ -490,6 +550,12 @@ impl Pile {
         let s = finir_somme(somme(0, &p));
         p[10..12].copy_from_slice(&s.to_be_bytes());
         p.extend_from_slice(corps);
+        if self.est_a_nous(dst) {
+            if self.boucle.len() < BOUCLE_MAX {
+                self.boucle.push_back(p);
+            }
+            return Ok(());
+        }
         // Le prochain saut.
         let saut = match self.adresses {
             _ if dst == DIFFUSION => None,
@@ -522,7 +588,7 @@ impl Pile {
         if corps.len() + 28 > MTU {
             return Err(Erreur::Trop);
         }
-        let src = self.adresses.map_or([0; 4], |a| a.ip);
+        let src = self.source(dst);
         let n = 8 + corps.len();
         let mut d = Vec::with_capacity(n);
         d.extend_from_slice(&sport.to_be_bytes());
@@ -566,13 +632,26 @@ impl Pile {
 
     /// Une prise UDP liée au port `port` (0 : un port libre) ; rend son numéro.
     pub fn udp_ouvrir(&mut self, port: u16) -> Result<Id, Erreur> {
+        self.udp_ouvrir_sur(TOUTES, port)
+    }
+
+    /// De même, pour les seuls datagrammes envoyés à `adresse`.
+    pub fn udp_ouvrir_sur(&mut self, adresse: Ip, port: u16) -> Result<Id, Erreur> {
         let port = if port == 0 { self.port_ephemere() } else { port };
         if port == 0 || port == dhcp::PORT_CLIENT || self.udp.values().any(|u| u.port == port) {
             return Err(Erreur::PortPris);
         }
         let id = self.nouvel_id();
-        self.udp.insert(id, Udp { port, file: VecDeque::new() });
+        self.udp.insert(id, Udp { adresse, port, distant: None, file: VecDeque::new() });
         Ok(id)
+    }
+
+    /// N'écoute plus que ce correspondant (`None` : tout le monde) ; ce qui attendait des autres est oublié.
+    pub fn udp_lier(&mut self, id: Id, distant: Option<(Ip, u16)>) {
+        if let Some(u) = self.udp.get_mut(&id) {
+            u.distant = distant;
+            u.file.retain(|x| distant.is_none_or(|d| d == (x.0, x.1)));
+        }
     }
 
     pub fn udp_port(&self, id: Id) -> Option<u16> {
@@ -581,9 +660,7 @@ impl Pile {
 
     pub fn udp_envoyer(&mut self, id: Id, dst: Ip, port: u16, d: &[u8]) -> Result<(), Erreur> {
         let sport = self.udp.get(&id).ok_or(Erreur::Inconnue)?.port;
-        if self.adresses.is_none() {
-            return Err(Erreur::PasDAdresse);
-        }
+        self.joignable(dst)?;
         self.envoyer_udp(sport, dst, port, d)
     }
 
@@ -592,12 +669,63 @@ impl Pile {
         Ok(self.udp.get_mut(&id).ok_or(Erreur::Inconnue)?.file.pop_front())
     }
 
+    /// Le même, laissé dans la file.
+    pub fn udp_regarder(&self, id: Id) -> Result<Option<(Ip, u16, Vec<u8>)>, Erreur> {
+        Ok(self.udp.get(&id).ok_or(Erreur::Inconnue)?.file.front().cloned())
+    }
+
     pub fn udp_attend(&self, id: Id) -> bool {
         self.udp.get(&id).is_some_and(|u| !u.file.is_empty())
     }
 
     pub fn udp_fermer(&mut self, id: Id) {
         self.udp.remove(&id);
+    }
+
+    // --- Prises d'échos ICMP -----------------------------------------------------------------------------
+
+    /// Une prise d'échos : elle envoie des demandes d'écho et reçoit leurs réponses, rien d'autre.
+    pub fn icmp_ouvrir(&mut self) -> Id {
+        let ident = loop {
+            let x = self.hasard() as u16;
+            if x != 0 && !self.icmp.values().any(|e| e.ident == x) && !self.echos.values().any(|e| e.1 == x) {
+                break x;
+            }
+        };
+        let id = self.nouvel_id();
+        self.icmp.insert(id, Echos { ident, file: VecDeque::new() });
+        id
+    }
+
+    pub fn icmp_ident(&self, id: Id) -> Option<u16> {
+        self.icmp.get(&id).map(|e| e.ident)
+    }
+
+    /// Envoie la demande d'écho `d` (message ICMP entier) ; son identifiant devient celui de la prise.
+    pub fn icmp_envoyer(&mut self, id: Id, dst: Ip, d: &[u8]) -> Result<(), Erreur> {
+        let ident = self.icmp.get(&id).ok_or(Erreur::Inconnue)?.ident;
+        if d.len() < 8 || d[0] != 8 || d[1] != 0 {
+            return Err(Erreur::Inconnue);
+        }
+        self.joignable(dst)?;
+        let mut d = d.to_vec();
+        d[2..4].copy_from_slice(&[0, 0]);
+        d[4..6].copy_from_slice(&ident.to_be_bytes());
+        let s = finir_somme(somme(0, &d));
+        d[2..4].copy_from_slice(&s.to_be_bytes());
+        self.envoyer_ip(dst, ICMP, &d)
+    }
+
+    pub fn icmp_recevoir(&mut self, id: Id) -> Result<Option<(Ip, Vec<u8>)>, Erreur> {
+        Ok(self.icmp.get_mut(&id).ok_or(Erreur::Inconnue)?.file.pop_front())
+    }
+
+    pub fn icmp_attend(&self, id: Id) -> bool {
+        self.icmp.get(&id).is_some_and(|e| !e.file.is_empty())
+    }
+
+    pub fn icmp_fermer(&mut self, id: Id) {
+        self.icmp.remove(&id);
     }
 
     // --- Écho (ping) -------------------------------------------------------------------------------------

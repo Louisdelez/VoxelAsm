@@ -14,7 +14,8 @@ import shutil
 import sys
 import tarfile
 
-# busybox (lié dynamiquement à musl) et son interprète ; quelques fichiers de /etc.
+# busybox (lié dynamiquement à musl) et son interprète ; quelques fichiers de /etc ; `ssl_client` et OpenSSL,
+# dont le `wget` de busybox se sert pour HTTPS, avec les racines de confiance d'Alpine.
 FICHIERS = [
     "bin/busybox",
     "lib/ld-musl-x86_64.so.1",
@@ -23,9 +24,17 @@ FICHIERS = [
     "etc/hostname",
     "etc/passwd",
     "etc/group",
+    "etc/hosts",
+    "etc/services",
+    "etc/protocols",
+    "usr/bin/ssl_client",
+    "usr/lib/libssl.so.3",
+    "usr/lib/libcrypto.so.3",
+    "etc/ssl/openssl.cnf",
+    "etc/ssl/certs/ca-certificates.crt",
 ]
 # Liens gardés comme liens (en plus des commandes de busybox).
-LIENS = ["lib/libc.musl-x86_64.so.1", "etc/os-release"]
+LIENS = ["lib/libc.musl-x86_64.so.1", "etc/os-release", "etc/ssl/cert.pem"]
 DOSSIERS_COMMANDES = ("bin/", "sbin/", "usr/bin/", "usr/sbin/")
 LIEN = b"!<voxlien>"
 

@@ -64,6 +64,8 @@ impl Connexions {
 }
 
 struct Ecouteur {
+    /// L'adresse écoutée ([`crate::TOUTES`] : n'importe laquelle).
+    adresse: Ip,
     port: u16,
     prets: VecDeque<Id>,
 }
@@ -198,7 +200,7 @@ impl Tcp {
             d.extend_from_slice(&(MSS as u16).to_be_bytes());
         }
         d.extend_from_slice(donnees);
-        let src = p.adresses.map_or([0; 4], |a| a.ip);
+        let src = p.source(self.distant);
         let s = finir_somme(somme(pseudo(src, self.distant, TCP, n), &d));
         d[16..18].copy_from_slice(&s.to_be_bytes());
         let _ = p.envoyer_ip(self.distant, TCP, &d);
@@ -361,7 +363,7 @@ pub(crate) fn recevoir(p: &mut Pile, src: Ip, dst: Ip, d: &[u8]) {
             p.tcp.liste.insert(id, c);
         }
         None => {
-            let ecouteur = p.tcp.ecouteurs.iter().find(|x| x.1.port == s.dport).map(|x| *x.0);
+            let ecouteur = p.tcp.ecouteurs.iter().find(|x| x.1.port == s.dport && (x.1.adresse == crate::TOUTES || x.1.adresse == dst)).map(|x| *x.0);
             match ecouteur {
                 Some(e) if s.drapeaux & (SYN | ACK | RST) == SYN => {
                     let en_cours = p.tcp.liste.values().filter(|c| c.parent == Some(e)).count();
@@ -634,10 +636,16 @@ pub(crate) fn minuter(p: &mut Pile) {
 impl Pile {
     /// Ouvre une connexion vers `dst:port` ; [`Pile::tcp_etat`] dit quand elle est établie.
     pub fn tcp_connecter(&mut self, dst: Ip, port: u16) -> Result<Id, Erreur> {
-        if self.adresses.is_none() {
-            return Err(Erreur::PasDAdresse);
+        self.tcp_connecter_depuis(0, dst, port)
+    }
+
+    /// De même, depuis le port `local` (0 : un port libre).
+    pub fn tcp_connecter_depuis(&mut self, local: u16, dst: Ip, port: u16) -> Result<Id, Erreur> {
+        self.joignable(dst)?;
+        let local = if local == 0 { self.port_ephemere() } else { local };
+        if local == 0 || self.tcp.liste.values().any(|c| c.port == local && c.distant == dst && c.dport == port) {
+            return Err(Erreur::PortPris);
         }
-        let local = self.port_ephemere();
         let iss = self.hasard() as u32;
         let mut c = Tcp::new(local, dst, port, iss, self.maintenant);
         c.etat = Etat::SynEnvoye;
@@ -649,12 +657,27 @@ impl Pile {
 
     /// Écoute le port `port` ; les connexions arrivent par [`Pile::tcp_accepter`].
     pub fn tcp_ecouter(&mut self, port: u16) -> Result<Id, Erreur> {
-        if port == 0 || self.tcp.ecouteurs.values().any(|e| e.port == port) {
+        self.tcp_ecouter_sur(crate::TOUTES, port)
+    }
+
+    /// De même, pour les seules connexions vers `adresse`.
+    pub fn tcp_ecouter_sur(&mut self, adresse: Ip, port: u16) -> Result<Id, Erreur> {
+        if !self.tcp_port_libre(port) {
             return Err(Erreur::PortPris);
         }
         let id = self.nouvel_id();
-        self.tcp.ecouteurs.insert(id, Ecouteur { port, prets: VecDeque::new() });
+        self.tcp.ecouteurs.insert(id, Ecouteur { adresse, port, prets: VecDeque::new() });
         Ok(id)
+    }
+
+    /// Personne n'écoute ce port.
+    pub fn tcp_port_libre(&self, port: u16) -> bool {
+        port != 0 && !self.tcp.ecouteurs.values().any(|e| e.port == port)
+    }
+
+    /// Un port libre, pour écouter.
+    pub fn port_libre(&mut self) -> u16 {
+        self.port_ephemere()
     }
 
     /// Une connexion établie sur un port écouté, s'il y en a une.
@@ -685,6 +708,21 @@ impl Pile {
     /// L'autre bout : adresse et port.
     pub fn tcp_distant(&self, id: Id) -> Option<(Ip, u16)> {
         self.tcp.liste.get(&id).map(|c| (c.distant, c.dport))
+    }
+
+    /// Ce bout-ci : adresse et port.
+    pub fn tcp_local(&self, id: Id) -> Option<(Ip, u16)> {
+        self.tcp.liste.get(&id).map(|c| (self.source(c.distant), c.port))
+    }
+
+    /// Combien d'octets attendent d'être lus.
+    pub fn tcp_recus(&self, id: Id) -> usize {
+        self.tcp.liste.get(&id).map_or(0, |c| c.recu.len())
+    }
+
+    /// Copie ce qui est arrivé sans le retirer.
+    pub fn tcp_regarder(&self, id: Id, tampon: &mut [u8]) -> usize {
+        self.tcp.liste.get(&id).map_or(0, |c| c.recu.iter().zip(tampon.iter_mut()).map(|(o, t)| *t = *o).count())
     }
 
     /// Confie des octets à envoyer ; rend combien ont été pris (le tampon d'émission peut être plein).

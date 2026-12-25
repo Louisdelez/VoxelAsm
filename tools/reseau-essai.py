@@ -4,7 +4,8 @@
     reseau-essai.py BASE [PORT_REDIRIGE]
 
 Ports à partir de BASE :
-  BASE+53 (UDP)  noms : monde.essai -> 10.0.2.2, ami.essai -> 10.0.2.15 ; les autres n'existent pas
+  BASE+53 (UDP)  noms : monde.essai -> 10.0.2.2, ami.essai -> 10.0.2.15 (adresses IPv4 seulement) ; les autres
+                 n'existent pas
   BASE+123 (UDP) heure (NTP), celle du Mac
   BASE+80 (TCP)  HTTP : /essai/N (N octets, l'octet i vaut (7i+3) mod 251), /bonjour, /fichier/NOM (dans
                  le dossier donné par la variable RESEAU_FICHIERS)
@@ -45,8 +46,10 @@ def dns():
         nom = ".".join(nom).lower()
         ip = NOMS.get(nom)
         drapeaux = 0x8180 if ip else 0x8183
-        r = q[:2] + struct.pack(">HHHHH", drapeaux, 1, 1 if ip else 0, 0, 0) + question
-        if ip:
+        # Un nom connu, mais une autre question (AAAA : IPv6) : pas de réponse, sans erreur.
+        voulu = ip if question[-4:-2] == b"\0\1" else None
+        r = q[:2] + struct.pack(">HHHHH", drapeaux, 1, 1 if voulu else 0, 0, 0) + question
+        if voulu:
             r += b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton(ip)
         s.sendto(r, de)
         noter("dns", nom, "->", ip)

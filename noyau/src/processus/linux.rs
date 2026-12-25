@@ -28,9 +28,14 @@
 //! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
 //! de gestionnaire).
 //!
+//! Réseau : les prises (`socket`…) sont dans `linux/prises.rs`, les réveils (`alarm`) dans `linux/alarmes.rs`.
+//!
 //! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`), `/maison` est le dossier personnel
 //! de l'habitant (`maison.rs`). L'historique de la coquille
 //! (`/dev/histoire`) est gardé par son terminal, que le programme qui l'affiche range où il veut.
+
+mod alarmes;
+pub mod prises;
 
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::format;
@@ -38,7 +43,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use appels::{DROIT_ECRIRE, DROIT_LIRE, FIN_UTILISATEUR, AJOUT, ECRITURE, LECTURE};
 
@@ -253,6 +258,23 @@ pub struct Tube {
 pub struct BoutTube {
     tube: Arc<Tube>,
     ecriture: bool,
+    /// `O_NONBLOCK`.
+    non_bloquant: AtomicBool,
+}
+
+impl BoutTube {
+    fn new(tube: Arc<Tube>, ecriture: bool, non_bloquant: bool) -> BoutTube {
+        BoutTube { tube, ecriture, non_bloquant: AtomicBool::new(non_bloquant) }
+    }
+}
+
+/// Le drapeau `O_NONBLOCK` d'un objet qui en a un.
+fn non_bloquant(o: &Objet) -> Option<&AtomicBool> {
+    match o {
+        Objet::Tube(b) => Some(&b.non_bloquant),
+        Objet::PriseLx(x) => Some(&x.non_bloquante),
+        _ => None,
+    }
 }
 
 impl Drop for BoutTube {
@@ -824,6 +846,7 @@ const S_IFDIR: u32 = 0o040_755;
 const S_IFREG: u32 = 0o100_755;
 const S_IFCHR: u32 = 0o020_666;
 const S_IFIFO: u32 = 0o010_600;
+const S_IFSOCK: u32 = 0o140_777;
 const S_IFLNK: u32 = 0o120_777;
 
 fn stat_objet(o: &Objet) -> [u8; 144] {
@@ -843,6 +866,7 @@ fn stat_objet(o: &Objet) -> [u8; 144] {
         Objet::Terminal(_) => fiche_dev("/dev/tty"),
         Objet::Special(x) => fiche_dev(&format!("/dev/{}", x.nom())),
         Objet::Entree | Objet::Sortie => fiche_dev("/dev/console"),
+        Objet::PriseLx(x) => Fiche { mode: S_IFSOCK, taille: 0, lieu: (SANS_DISQUE, x.numero), date: 0 },
         _ => Fiche { mode: S_IFIFO, taille: 0, lieu: (SANS_DISQUE, 1), date: 0 },
     })
 }
@@ -864,7 +888,7 @@ fn modifiable(c: &str) -> Result<(), i64> {
     let mut parties = r.split('/').filter(|x| !x.is_empty());
     match (parties.next(), parties.next()) {
         (None, _) | (Some("tmp" | "maison"), None) => Err(-EBUSY),
-        (Some("proc" | "dev"), _) => Err(-EROFS),
+        (Some("proc" | "dev"), _) | (Some("etc"), Some("resolv.conf")) => Err(-EROFS),
         _ => Ok(()),
     }
 }
@@ -1072,6 +1096,20 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         }
         19 | 20 => {
             let o = objet(p, a[0])?;
+            // Une prise envoie tout d'un coup : un datagramme n'est pas coupé.
+            if n == 20 && matches!(o, Objet::PriseLx(_)) {
+                let mut b = Vec::new();
+                for i in 0..a[2].min(1024) {
+                    let base = lire_u64(&e, a[1] + 16 * i)?;
+                    let longueur = lire_u64(&e, a[1] + 16 * i + 8)?.min((1 << 20) - b.len() as u64) as usize;
+                    let debut = b.len();
+                    b.resize(debut + longueur, 0);
+                    if !e.lire(base, &mut b[debut..]) {
+                        return Err(-EFAULT);
+                    }
+                }
+                return ecrire_lx(p, o, b);
+            }
             let mut total = 0i64;
             for i in 0..a[2].min(1024) {
                 let base = lire_u64(&e, a[1] + 16 * i)?;
@@ -1093,6 +1131,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             }
             Ok(total)
         }
+        41..=55 | 288 => prises::appel(n, a, p, &e),
         17 => match objet(p, a[0])? {
             Objet::Fichier(f) => {
                 let f = f.prendre();
@@ -1403,10 +1442,34 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             }
             Ok(0)
         }
-        // ioctl : les terminaux.
+        // ioctl : FIONCLEX, FIOCLEX, FIONBIO, FIONREAD ; les terminaux.
         16 => {
-            let Objet::Terminal(b) = objet(p, a[0])? else { return Err(-ENOTTY) };
+            let o = objet(p, a[0])?;
             let op = a[1] & 0xFFFF_FFFF;
+            match (op, &o) {
+                (0x5450 | 0x5451, _) => {
+                    l.marquer(a[0] as i64, op == 0x5451);
+                    return Ok(0);
+                }
+                (0x5421, _) if let Some(x) = non_bloquant(&o) => {
+                    let mut v = [0u8; 4];
+                    if !e.lire(a[2], &mut v) {
+                        return Err(-EFAULT);
+                    }
+                    x.store(v != [0; 4], Ordering::Relaxed);
+                    return Ok(0);
+                }
+                (0x541B, Objet::PriseLx(_) | Objet::Tube(_)) => {
+                    let v = match &o {
+                        Objet::PriseLx(x) => x.a_lire(),
+                        Objet::Tube(b) => b.tube.octets.prendre().len(),
+                        _ => 0,
+                    };
+                    return ecrire(&e, a[2], &(v as u32).to_le_bytes()).map(|_| 0);
+                }
+                _ => {}
+            }
+            let Objet::Terminal(b) = o else { return Err(-ENOTTY) };
             let mut d = vec![0u8; terminal::octets_lus(op)];
             if !d.is_empty() && !e.lire(a[2], &mut d) {
                 return Err(-EFAULT);
@@ -1499,12 +1562,15 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
                 l.marquer(a[0] as i64, a[2] & 1 != 0);
                 Ok(0)
             }
+            // F_GETFL, F_SETFL : O_NONBLOCK, pour les prises et les tubes.
             3 => {
-                objet(p, a[0])?;
-                Ok(2)
+                let o = objet(p, a[0])?;
+                Ok(2 | non_bloquant(&o).map_or(0, |x| i64::from(x.load(Ordering::Relaxed)) * prises::O_NONBLOCK as i64))
             }
             4 => {
-                objet(p, a[0])?;
+                if let Some(x) = non_bloquant(&objet(p, a[0])?) {
+                    x.store(a[2] & prises::O_NONBLOCK != 0, Ordering::Relaxed);
+                }
                 Ok(0)
             }
             _ => Err(-EINVAL),
@@ -1538,8 +1604,9 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         // pipe, pipe2
         22 | 293 => {
             let tube = Arc::new(Tube { octets: Verrou::new(VecDeque::new()), lecteurs: AtomicU32::new(1), ecrivains: AtomicU32::new(1), signal: Signal::new() });
-            let lecture = ici(p.ajouter(Objet::Tube(Arc::new(BoutTube { tube: tube.clone(), ecriture: false }))))?;
-            let ecriture = match p.ajouter(Objet::Tube(Arc::new(BoutTube { tube, ecriture: true }))) {
+            let sans_attendre = n == 293 && a[1] & prises::O_NONBLOCK != 0;
+            let lecture = ici(p.ajouter(Objet::Tube(Arc::new(BoutTube::new(tube.clone(), false, sans_attendre)))))?;
+            let ecriture = match p.ajouter(Objet::Tube(Arc::new(BoutTube::new(tube, true, sans_attendre)))) {
                 Ok(x) => x,
                 Err(x) => {
                     p.objets.prendre()[lecture as usize] = None;
@@ -1688,6 +1755,34 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
             let rien = Signal::new();
             ici(attendre_sur(p, &rien, u64::MAX, || false))?;
             Err(-EINTR)
+        }
+        // getitimer, alarm, setitimer (temps réel seulement)
+        36 | 38 if a[0] != 0 => Err(-EINVAL),
+        36 | 37 | 38 => {
+            let (reste, pas) = match n {
+                36 => alarmes::lire(p),
+                37 => alarmes::poser(p, (a[0] & 0xFFFF_FFFF) * 1_000_000_000, 0),
+                _ => {
+                    // `struct itimerval` : l'intervalle puis l'échéance, en secondes et microsecondes.
+                    let duree = |i: u64| Ok::<_, i64>(lire_u64(&e, a[1] + i)?.saturating_mul(1_000_000).saturating_add(lire_u64(&e, a[1] + i + 8)?).saturating_mul(1000));
+                    let (pas, dans) = if a[1] != 0 { (duree(0)?, duree(16)?) } else { (0, 0) };
+                    alarmes::poser(p, dans, pas)
+                }
+            };
+            if n == 37 {
+                return Ok(reste.div_ceil(1_000_000_000) as i64);
+            }
+            let sortie = if n == 36 { a[1] } else { a[2] };
+            if sortie != 0 {
+                let mut b = [0u8; 32];
+                for (i, v) in [pas, reste].into_iter().enumerate() {
+                    let us = v.div_ceil(1000);
+                    b[16 * i..16 * i + 8].copy_from_slice(&(us / 1_000_000).to_le_bytes());
+                    b[16 * i + 8..16 * i + 16].copy_from_slice(&(us % 1_000_000).to_le_bytes());
+                }
+                ecrire(&e, sortie, &b)?;
+            }
+            Ok(0)
         }
         131 => {
             if a[1] != 0 {
@@ -1938,6 +2033,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
 /// 0x10 (bout fermé).
 fn pret(o: &Objet, voulu: i16) -> i16 {
     let (lire, ecrire, ferme) = match o {
+        Objet::PriseLx(x) => return x.pret(voulu),
         Objet::Terminal(b) if !b.maitre => b.t.pret(),
         Objet::Tube(b) => {
             let n = b.tube.octets.prendre().len();
@@ -1971,14 +2067,17 @@ fn attendre_prets(p: &Processus, demandes: &[(i32, i16)], delai_ms: u64) -> Resu
             .collect()
     };
     let quelque = || etat().iter().any(|r| *r != 0);
-    // Un seul objet à attendre : son signal réveille aussitôt. Plusieurs : regardés toutes les 5 ms.
+    // Un seul objet à attendre : son signal réveille aussitôt. Plusieurs : regardés toutes les 5 ms (et à chaque
+    // trame reçue s'il y a une prise du réseau).
     let rien = Signal::new();
+    let prise = objets.iter().flatten().flatten().any(|o| matches!(o, Objet::PriseLx(_)));
     let mut ouverts = objets.iter().flatten().flatten();
     let (signal, pas) = match (ouverts.next(), ouverts.next()) {
         (Some(Objet::Terminal(b)), None) => (b.t.signal(), u64::MAX),
         (Some(Objet::Tube(b)), None) => (&b.tube.signal, u64::MAX),
         (Some(Objet::Canal(b)), None) => (&b.canal.signal, u64::MAX),
         (None, _) => (&rien, u64::MAX),
+        _ if prise => (&crate::reseau::CHANGE, 5),
         _ => (&rien, 5),
     };
     let fin = horloge::ns().saturating_add(delai_ms.saturating_mul(1_000_000));
@@ -2018,6 +2117,9 @@ fn ouvrir(p: &Processus, c: &str, drapeaux: u64) -> Result<i64, i64> {
                 let (volume, c2) = resoudre_pour(p, c).map_err(errno)?;
                 for x in volume.lister(&c2).map_err(|x| errno(erreur_fat(x)))?.iter().filter(|x| !x.cache()) {
                     entrees.push((x.nom.clone(), x.dossier));
+                }
+                if c.strip_prefix(RACINE) == Some("/etc") {
+                    entrees.push((String::from("resolv.conf"), false));
                 }
                 if c == RACINE {
                     for n in proc::RACINE_EN_PLUS.into_iter().chain(p.maison.is_some().then_some(&MAISON[1..])) {
@@ -2139,7 +2241,16 @@ fn clone(p: &Arc<Processus>, e: &Arc<Espace>, a: [u64; 6], cadre: &Cadre) -> Res
 /// `read` d'un objet (tubes et canaux ici : des flots d'octets ; le reste par le système).
 fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Result<i64, i64> {
     match o {
-        Objet::Tube(b) => tube_lire(p, e, &b, adresse, n),
+        Objet::Tube(b) => {
+            let v = tube_prendre(p, &b, n, b.non_bloquant.load(Ordering::Relaxed), false)?;
+            ecrire(e, adresse, &v)?;
+            Ok(v.len() as i64)
+        }
+        Objet::PriseLx(x) => {
+            let v = prises::recevoir(p, &x, n, 0)?.octets;
+            ecrire(e, adresse, &v)?;
+            Ok(v.len() as i64)
+        }
         Objet::Canal(b) => canal_lire(p, e, &b, adresse, n),
         Objet::Terminal(b) if !b.maitre => {
             let v = terminal::lire(p, &b, n).map_err(|x| if x == -appels::EFERME { -EIO } else { errno(x) })?;
@@ -2164,7 +2275,8 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
 /// `write` vers un objet (tubes et canaux ici ; le reste par le système). Plus personne pour lire : SIGPIPE.
 fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
     let r = match o {
-        Objet::Tube(b) => tube_ecrire(p, &b, &octets),
+        Objet::Tube(b) => tube_ecrire(p, &b, &octets, b.non_bloquant.load(Ordering::Relaxed)),
+        Objet::PriseLx(x) => prises::envoyer(p, &x, &octets, None, 0),
         Objet::Special(Special::Plein) => Err(-ENOSPC),
         Objet::Special(_) => Ok(octets.len() as i64),
         // Un terminal disparu : EIO, pas SIGPIPE (SIGHUP est déjà parti).
@@ -2226,9 +2338,9 @@ fn canal_lire(p: &Processus, e: &Espace, b: &super::Bout, adresse: u64, n: usize
     }
 }
 
-/// Lit ce qui attend dans le tube (au moins un octet : on attend qu'il en vienne) ; 0 quand plus personne
-/// n'écrit.
-fn tube_lire(p: &Processus, e: &Espace, b: &BoutTube, adresse: u64, n: usize) -> Result<i64, i64> {
+/// Prend ce qui attend dans le tube (au moins un octet : on attend qu'il en vienne, sauf `sans_attendre`) ; rien
+/// quand plus personne n'écrit. `garder` : le laisse dans le tube.
+fn tube_prendre(p: &Processus, b: &BoutTube, n: usize, sans_attendre: bool, garder: bool) -> Result<Vec<u8>, i64> {
     if b.ecriture {
         return Err(-EBADF);
     }
@@ -2238,23 +2350,26 @@ fn tube_lire(p: &Processus, e: &Espace, b: &BoutTube, adresse: u64, n: usize) ->
             let mut o = t.octets.prendre();
             (!o.is_empty() || n == 0).then(|| {
                 let k = n.min(o.len());
-                o.drain(..k).collect()
+                if garder { o.iter().take(k).copied().collect() } else { o.drain(..k).collect() }
             })
         };
         if let Some(v) = pris {
             t.signal.signaler();
-            ecrire(e, adresse, &v)?;
-            return Ok(v.len() as i64);
+            return Ok(v);
         }
         if t.ecrivains.load(Ordering::Acquire) == 0 {
-            return Ok(0);
+            return Ok(Vec::new());
+        }
+        if sans_attendre {
+            return Err(-EAGAIN);
         }
         attendre_sur(p, &t.signal, u64::MAX, || !t.octets.prendre().is_empty() || t.ecrivains.load(Ordering::Acquire) == 0).map_err(errno)?;
     }
 }
 
-/// Écrit tout dans le tube (en attendant de la place) ; `EPIPE` si plus personne ne lit.
-fn tube_ecrire(p: &Processus, b: &BoutTube, octets: &[u8]) -> Result<i64, i64> {
+/// Écrit tout dans le tube (en attendant de la place ; `sans_attendre` : ce qui tient) ; `EPIPE` si plus
+/// personne ne lit.
+fn tube_ecrire(p: &Processus, b: &BoutTube, octets: &[u8], sans_attendre: bool) -> Result<i64, i64> {
     if !b.ecriture {
         return Err(-EBADF);
     }
@@ -2274,6 +2389,9 @@ fn tube_ecrire(p: &Processus, b: &BoutTube, octets: &[u8]) -> Result<i64, i64> {
             fait += k;
             t.signal.signaler();
             continue;
+        }
+        if sans_attendre {
+            return if fait > 0 { Ok(fait as i64) } else { Err(-EAGAIN) };
         }
         attendre_sur(p, &t.signal, u64::MAX, || t.octets.prendre().len() < TUBE_MAX || t.lecteurs.load(Ordering::Acquire) == 0)
             .map_err(errno)?;

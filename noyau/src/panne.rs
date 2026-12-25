@@ -86,7 +86,7 @@ fn arreter(titre: fmt::Arguments, details: fmt::Arguments) -> ! {
         // Une mise à jour à l'essai : le chargeur comptera cet essai manqué, et reviendra à la version d'avant.
         serie::ecrire_force(format_args!("Systeme : panne pendant l'essai d'une mise a jour, redemarrage\n"));
         crate::horloge::attendre_us(10_000_000);
-        crate::alimentation::redemarrer();
+        crate::alimentation::redemarrer_en_panne();
     }
     cpu::arreter()
 }

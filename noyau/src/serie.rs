@@ -52,6 +52,12 @@ pub fn ecrire(args: fmt::Arguments) {
     let _ = SERIE.prendre().write_fmt(args);
 }
 
+/// Fait `f` avec le verrou du journal pris (essai de l'écran d'erreur : une panne peut figer un cœur qui écrit).
+pub fn en_ecrivant(f: impl FnOnce()) {
+    let _s = SERIE.prendre();
+    f();
+}
+
 /// Pour l'écran d'erreur : écrit même si le verrou est pris (le noyau est arrêté, plus rien ne tourne).
 pub fn ecrire_force(args: fmt::Arguments) {
     let _ = Serie.write_fmt(args);

@@ -482,6 +482,28 @@ fn lancer_programmes(_: usize) {
 
 }
 
+/// Le réseau des programmes Linux, lancés sans machine virtuelle : les commandes d'Alpine contre le serveur
+/// d'essai (`tools/reseau-essai.py` ; `$B` est la base de ses ports), et entre elles par la boucle locale.
+const ESSAI_RESEAU_LINUX: &str = r#"
+echo "noms : $(cat /etc/resolv.conf)"
+echo "page : $(wget -qO- http://monde.essai:$((B + 80))/bonjour)"
+echo "gros : $(wget -qO- http://$S:$((B + 80))/essai/3000000 | md5sum)"
+nslookup monde.essai | grep -A1 ^Name | tr "\n" " "; echo
+nslookup rien.essai 2>&1 | grep -o NXDOMAIN | head -n 1
+echo "refus : $(wget -qO- http://$S:$((B + 81))/ 2>&1)"
+echo "inconnu : $(wget -qO- http://rien.essai/ 2>&1)"
+echo "udp : $(echo salut | nc -u -w 1 $S $((B + 7)))"
+nc -l -p 7100 > /tmp/recu & sleep 0.3
+head -c 500000 /dev/zero | tr "\0" x | nc 127.0.0.1 7100; wait
+echo "boucle : $(wc -c < /tmp/recu) $(md5sum < /tmp/recu)"
+ping -c 2 -W 2 $S | grep -o "2 packets.*loss"
+ping -c 1 -W 2 localhost | grep -o "1 packets.*loss"
+wget -qO /tmp/racine.pem http://$S:$((B + 80))/fichier/racine.pem
+echo "https : $(SSL_CERT_FILE=/tmp/racine.pem wget -qO- https://$S:$((B + 443))/gros.bin | md5sum)"
+echo "https refuse : $(wget -qO- https://$S:$((B + 443))/gros.bin 2>&1 | grep -o "certificate verify failed" | head -n 1)"
+echo reseau de Linux fini
+"#;
+
 /// Les programmes d'essai du réseau, l'un après l'autre (le second ne s'en sert que pour son écoute).
 fn essai_reseau(arg: usize) {
     let serveur = *unsafe { alloc::boxed::Box::from_raw(arg as *mut alloc::string::String) };
@@ -495,6 +517,25 @@ fn essai_reseau(arg: usize) {
             Err(e) => journal!("Programme {} : {}\n", nom, appels::nom_erreur(e)),
         }
     }
+    let (ip, base) = serveur.split_once(':').unwrap_or((&serveur, "0"));
+    let essai = alloc::format!("sh -c 'S={ip}; B={base}; {ESSAI_RESEAU_LINUX}'");
+    let sans_droit = alloc::string::String::from("wget -qO- http://127.0.0.1/");
+    let std = alloc::string::String::from("reseau");
+    const BUSYBOX: &str = "/SYSTEME/LINUX/bin/busybox";
+    for (chemin, arguments, droits) in [
+        (BUSYBOX, essai, appels::DROITS_TOUS),
+        ("/SYSTEME/PROGRAMMES/LINUXESSAI.ELF", std, appels::DROIT_LIRE | appels::DROIT_RESEAU),
+        (BUSYBOX, sans_droit, appels::DROIT_LIRE),
+    ] {
+        match processus::lancer_programme(chemin, &arguments, droits, "") {
+            Ok(pid) => {
+                let code = processus::attendre(pid).unwrap_or(-1);
+                journal!("Reseau de Linux (processus {}) : code {}\n", pid, code);
+            }
+            Err(e) => journal!("Reseau de Linux : {}\n", appels::nom_erreur(e)),
+        }
+    }
+    journal!("Reseau de Linux : essai fini\n");
 }
 
 /// Essai des fichiers sur le volume de démarrage : compteur de démarrages, dossier et nom long, suppression.
@@ -552,7 +593,8 @@ fn essais(infos: &InfosDemarrage) {
         unsafe { core::arch::asm!("ud2") };
     }
     if infos.option("test-panique") {
-        panic!("essai de l'écran d'erreur");
+        // Le verrou du journal pris : ni l'écran d'erreur ni le redémarrage ne doivent l'attendre.
+        serie::en_ecrivant(|| panic!("essai de l'écran d'erreur"));
     }
     if infos.option("test-ecriture") {
         afficher!("Essai : écriture dans le code du noyau\n");

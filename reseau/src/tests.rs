@@ -358,3 +358,89 @@ fn trames_abimees() {
     }
     while r.client(1).trame_a_envoyer().is_some() {}
 }
+
+/// La boucle locale : TCP, UDP et échos vers soi-même, sans carte ni adresse ; rien n'en sort.
+#[test]
+fn boucle_locale() {
+    let mut p = Pile::new([2, 0, 0, 0, 9, 9], 77);
+    p.minuter(1000);
+    // TCP : personne n'écoute, puis un port écouté.
+    let refus = p.tcp_connecter(LOCALE, 80).unwrap();
+    p.boucler();
+    assert_eq!(p.tcp_erreur(refus), Some(Erreur::Refusee));
+    let e = p.tcp_ecouter_sur(LOCALE, 80).unwrap();
+    assert!(p.tcp_ecouter(80).is_err());
+    let c = p.tcp_connecter_depuis(4321, LOCALE, 80).unwrap();
+    assert!(p.boucler());
+    let s = p.tcp_accepter(e).unwrap().unwrap();
+    assert_eq!(p.tcp_local(c), Some((LOCALE, 4321)));
+    assert_eq!(p.tcp_local(s), Some((LOCALE, 80)));
+    // Beaucoup d'octets, dans les deux sens.
+    let donnees: Vec<u8> = (0..300_000u32).map(|i| (i * 13 + i / 251) as u8).collect();
+    let (mut envoye, mut recu, mut t) = (0, Vec::new(), 1000);
+    let mut b = [0u8; 5000];
+    while recu.len() < donnees.len() {
+        if envoye < donnees.len() {
+            envoye += p.tcp_envoyer(c, &donnees[envoye..]).unwrap();
+        }
+        p.boucler();
+        let vus = p.tcp_regarder(s, &mut b);
+        let vu = b[..vus].to_vec();
+        let n = p.tcp_lire(s, &mut b).unwrap();
+        assert_eq!(vu, b[..n]);
+        recu.extend_from_slice(&b[..n]);
+        t += 1;
+        p.minuter(t);
+        assert!(t < 60_000, "bloqué à {}", recu.len());
+    }
+    assert!(recu == donnees);
+    p.tcp_fermer(c);
+    p.boucler();
+    assert!(p.tcp_fin(s));
+    // UDP, avec un correspondant choisi.
+    let a = p.udp_ouvrir_sur(LOCALE, 500).unwrap();
+    let b1 = p.udp_ouvrir(0).unwrap();
+    let b2 = p.udp_ouvrir(0).unwrap();
+    p.udp_envoyer(b1, LOCALE, 500, b"un").unwrap();
+    p.udp_envoyer(b2, [127, 1, 2, 3], 500, b"ailleurs").unwrap();
+    p.udp_envoyer(b2, LOCALE, 500, b"deux").unwrap();
+    p.boucler();
+    p.udp_lier(a, Some((LOCALE, p.udp_port(b2).unwrap())));
+    assert_eq!(p.udp_regarder(a).unwrap().unwrap().2, b"deux");
+    assert_eq!(p.udp_recevoir(a).unwrap().unwrap().2, b"deux");
+    assert!(p.udp_recevoir(a).unwrap().is_none());
+    // Échos.
+    let i = p.icmp_ouvrir();
+    p.icmp_envoyer(i, LOCALE, &[8, 0, 0, 0, 0, 0, 0, 7, 1, 2, 3, 4]).unwrap();
+    assert!(p.icmp_envoyer(i, LOCALE, &[5, 0, 0, 0, 0, 0, 0, 7]).is_err());
+    p.boucler();
+    let (de, m) = p.icmp_recevoir(i).unwrap().unwrap();
+    assert_eq!((de, m[0], &m[6..]), (LOCALE, 0, &[0u8, 7, 1, 2, 3, 4][..]));
+    // Vers l'extérieur : pas d'adresse.
+    assert_eq!(p.udp_envoyer(b1, [10, 0, 0, 1], 1, b"x"), Err(Erreur::PasDAdresse));
+}
+
+/// Un paquet qui se dit de la boucle locale, mais vient de la carte, est jeté.
+#[test]
+fn boucle_locale_fermee() {
+    let mut r = Reseau::new(2, false, 5);
+    for (k, ip) in [[10, 0, 0, 1], [10, 0, 0, 2]].into_iter().enumerate() {
+        r.client(k).configurer(Adresses { ip, masque: [255, 255, 255, 0], passerelle: [0; 4], dns: [0; 4] });
+    }
+    let u = r.client(1).udp_ouvrir(9).unwrap();
+    let v = r.client(0).udp_ouvrir(0).unwrap();
+    r.client(0).udp_envoyer(v, [10, 0, 0, 2], 9, b"bon").unwrap();
+    r.avancer(50);
+    assert!(r.client(1).udp_recevoir(u).unwrap().is_some());
+    // Le même, l'adresse d'arrivée changée en 127.0.0.1 (sommes refaites).
+    r.client(0).udp_envoyer(v, [10, 0, 0, 2], 9, b"faux").unwrap();
+    let mut trame = r.client(0).trame_a_envoyer().unwrap();
+    trame[30..34].copy_from_slice(&LOCALE);
+    trame[24..26].copy_from_slice(&[0, 0]);
+    let s = finir_somme(somme(0, &trame[14..34]));
+    trame[24..26].copy_from_slice(&s.to_be_bytes());
+    trame[40..42].copy_from_slice(&[0, 0]);
+    let t = r.t;
+    r.client(1).recevoir(&trame, t);
+    assert!(!r.client(1).udp_attend(u));
+}

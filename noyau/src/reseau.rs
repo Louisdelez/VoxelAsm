@@ -149,7 +149,9 @@ static TRAMES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 const ANNEAU: usize = 32;
 const TAMPON: usize = 2048;
 
-fn vider(i: &mut Interface) {
+/// Envoie ce que la pile a préparé ; vrai si la boucle locale a servi (quelqu'un attend peut-être ici même).
+fn vider(i: &mut Interface) -> bool {
+    let boucle = i.pile.boucler();
     while let Some(t) = i.pile.trame_a_envoyer() {
         if !i.carte.envoyer(&t) {
             // File pleine : la trame est perdue (TCP la renverra).
@@ -157,6 +159,7 @@ fn vider(i: &mut Interface) {
         }
         TRAMES[1].fetch_add(1, Ordering::Relaxed);
     }
+    boucle
 }
 
 /// Fait `f` sur la pile (si une carte est là), puis envoie ce qu'elle a préparé.
@@ -165,12 +168,21 @@ pub fn avec<R>(f: impl FnOnce(&mut Pile) -> R) -> Option<R> {
     let i = g.as_mut()?;
     i.pile.minuter(horloge::ms());
     let r = f(&mut i.pile);
-    vider(i);
+    let boucle = vider(i);
+    drop(g);
+    if boucle {
+        CHANGE.signaler();
+    }
     Some(r)
 }
 
 pub fn present() -> bool {
     INTERFACE.prendre().is_some()
+}
+
+/// Le serveur de noms : celui des options, sinon celui que le réseau a donné.
+pub fn serveur_dns() -> Option<Ip> {
+    avec(|p| p.serveur_dns.map(|x| x.0).or(p.adresses.map(|a| a.dns).filter(|d| *d != [0; 4]))).flatten()
 }
 
 /// Attend que `condition` soit vraie (vérifiée à chaque changement), au plus `delai_ms`.
@@ -369,6 +381,8 @@ pub enum GenrePrise {
     Tcp,
     Ecouteur,
     Udp,
+    /// Échos ICMP (`ping`).
+    Echos,
 }
 
 /// Une prise de la pile réseau ; rendue à la pile (fermée proprement) quand plus personne ne la tient.
@@ -382,6 +396,7 @@ impl Drop for Prise {
         let (id, genre) = (self.id, self.genre);
         avec(|p| match genre {
             GenrePrise::Udp => p.udp_fermer(id),
+            GenrePrise::Echos => p.icmp_fermer(id),
             _ => p.tcp_liberer(id),
         });
     }

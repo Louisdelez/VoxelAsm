@@ -1,7 +1,10 @@
 //! Un programme Linux ordinaire (bibliothèque standard de Rust, musl, statique), que VoxelAsm lance tel quel,
 //! sans machine virtuelle (compatibilité Linux du noyau, `noyau/src/processus/linux.rs`). Il essaie ce dont
 //! un programme a besoin : arguments et environnement, sortie, mémoire (petite et grosse), fils, verrou et
-//! canal, temps, fichiers et dossiers ; chaque étape écrit une ligne, la dernière « fini ».
+//! canal, temps, fichiers et dossiers ; chaque étape écrit une ligne, la dernière « fini ». Avec l'argument
+//! `reseau`, il essaie seulement les prises (`reseau.rs`).
+
+mod reseau;
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,6 +15,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 fn main() {
     let debut = Instant::now();
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "reseau") {
+        return reseau::essai().unwrap();
+    }
     println!("linuxessai : bonjour, je suis un programme Linux ; arguments {:?}", &args[1..]);
     println!("linuxessai : HOME={}", std::env::var("HOME").unwrap_or_default());
 

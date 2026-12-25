@@ -30,6 +30,8 @@
 #     qui prend un carnet du coffre voisin et y dépose un fichier ; branché sur le réseau par le pont du noyau
 #     (carte virtio-net émulée, adresse par DHCP), il lit une page web et en télécharge un fichier dans le coffre.
 #     Sans virtualisation, le caisson le dit.
+# Les démarrages se font en trois séries menées en même temps (4 cœurs chacune ; SERIES=1 : l'une après l'autre),
+# les vérifications une fois toutes finies, sur leurs journaux.
 # Résultats dans build/qemu/ : captures *.png et journaux *.log (console du firmware puis port série du noyau).
 set -eu
 
@@ -39,10 +41,12 @@ QEMU=tools/qemu/bin/qemu-system-x86_64
 FIRMWARE=tools/qemu/share/qemu/edk2-x86_64-code.fd
 OUT=build/qemu
 SOCK=$OUT/monitor.sock
+# Le dossier de travail de la série en cours.
+TRAVAIL=$OUT/travail
 
 [ -x "$QEMU" ] || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
 rm -rf "$OUT"
-mkdir -p "$OUT"
+mkdir -p "$TRAVAIL"
 
 # volume NOM ÉTIQUETTE DISPOSITION TAILLE DOSSIER : image FAT32 (MBRSPUD ou GPTSPUD) du contenu de DOSSIER
 volume() {
@@ -54,17 +58,23 @@ volume() {
 # GARDER=1, le magasin d'une image déjà là est gardé (seules les options et le système changent). PREP : des
 # commandes lancées dans l'arborescence de la partition avant de la créer (emplacement B, ETAT.TXT…).
 image() {
-    rm -rf "$OUT/esp"
-    cp -R build/esp "$OUT/esp"
-    find "$OUT/esp" -name .DS_Store -delete
-    rm -f "$OUT/esp/VOXELASM/OPTIONS.TXT"
+    rm -rf "$TRAVAIL/esp"
+    cp -R build/esp "$TRAVAIL/esp"
+    find "$TRAVAIL/esp" -name .DS_Store -delete
+    rm -f "$TRAVAIL/esp/VOXELASM/OPTIONS.TXT"
     opt=${2:-}
     [ "${3:-}" != manuel ] && [ "${opt#*test-compte=}" = "$opt" ] && opt="$opt test-compte=essai:mot-de-passe-essai"
-    [ -n "$opt" ] && printf '%s\n' "$opt" > "$OUT/esp/VOXELASM/OPTIONS.TXT"
-    [ -n "${PREP:-}" ] && (cd "$OUT/esp" && eval "$PREP")
-    hdiutil create -quiet -srcfolder "$OUT/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 128m -format UDTO "$OUT/fat"
-    /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$OUT/fat.cdr" 32 ${GARDER:+garder}
-    rm -rf "$OUT/esp" "$OUT/fat.cdr"
+    [ -n "$opt" ] && printf '%s\n' "$opt" > "$TRAVAIL/esp/VOXELASM/OPTIONS.TXT"
+    [ -n "${PREP:-}" ] && (cd "$TRAVAIL/esp" && eval "$PREP")
+    # La première partition est faite par macOS, comme celle de « make image » ; les autres, bien plus vite, par
+    # tools/fat32.py.
+    if [ "$1" = normal ]; then
+        hdiutil create -quiet -srcfolder "$TRAVAIL/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 128m -format UDTO "$TRAVAIL/fat"
+    else
+        /usr/bin/python3 -I tools/fat32.py "$TRAVAIL/esp" "$TRAVAIL/fat.cdr" 128 VOXELASM
+    fi
+    /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$TRAVAIL/fat.cdr" 32 ${GARDER:+garder}
+    rm -rf "$TRAVAIL/esp" "$TRAVAIL/fat.cdr"
 }
 # clair IMAGE MOT… : combien de fois chaque mot est en clair dans la partition du magasin de l'image
 clair() {
@@ -210,6 +220,18 @@ USB="-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=1 -device usb-mou
  -device usb-hub,bus=xhci.0,port=4 -device usb-kbd,bus=xhci.0,port=4.1
  -drive if=none,id=cle2,file=$OUT/cle2.img,format=raw,snapshot=on"
 
+# Les serveurs d'essai sur le Mac : ports à partir de BASE, fichiers servis.
+BASE=47100
+PKI=$ROOT/build/essais/chiffre/pki
+FICHIERS=$ROOT/$OUT/reseau-fichiers
+SERVEURS=
+servir() { "$@" & SERVEURS="$SERVEURS $!"; }
+fin_serveurs() { for p in $SERVEURS; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done; SERVEURS=; }
+export RESEAU_FICHIERS="$FICHIERS"
+mkdir -p "$FICHIERS"
+
+# Première série : démarrages, disques, coupures, bureau, son, réseau, extinction et pannes.
+serie_a() {
 # 1. q35 : NVMe, USB, touches, souris, clé branchée puis retirée, bouton d'alimentation.
 lancer demarrage normal q35 256 $NVME $USB
 attendre "$OUT/demarrage.log" "Bilan : calcul"
@@ -384,16 +406,8 @@ done
 # 9. Réseau : la pile (DHCP, noms, heure, TCP, UDP, écho, TLS 1.3) avec la carte virtio-net puis Intel e1000
 # et e1000e, contre le serveur d'essai (tools/reseau-essai.py) et openssl s_server sur le Mac (réseau user de
 # QEMU : le Mac est 10.0.2.2) ; la machine antenne : mises à jour signées (une bonne, une fausse) et téléchargement.
-BASE=47100
-PKI=$ROOT/build/essais/chiffre/pki
-FICHIERS=$ROOT/$OUT/reseau-fichiers
-SERVEURS=
-servir() { "$@" & SERVEURS="$SERVEURS $!"; }
-fin_serveurs() { for p in $SERVEURS; do kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; done; SERVEURS=; }
-trap 'arreter; fin_serveurs' EXIT
-export RESEAU_FICHIERS="$FICHIERS"
 mkdir -p "$FICHIERS" "$OUT/maj-source/PROGRAMMES"
-cp "$PKI/racine.der" "$FICHIERS/"
+cp "$PKI/racine.der" "$PKI/racine.pem" "$FICHIERS/"
 printf 'Mise a jour d essai\n' > "$OUT/maj-source/NOTE.TXT"
 cp build/esp/VOXELASM/A/PROGRAMMES/BONJOUR.ELF "$OUT/maj-source/PROGRAMMES/BONJOUR.ELF"
 /usr/bin/python3 -I tools/maj.py signer cles/maj.cle "$OUT/maj-source" "$FICHIERS/maj" essai-1 NOTE.TXT PROGRAMMES/BONJOUR.ELF > /dev/null
@@ -412,7 +426,7 @@ for carte in virtio-net-pci e1000 e1000e; do
     servir /usr/bin/python3 -I tools/reseau-essai.py $BASE $((BASE + 70)) > "$OUT/$nom-serveur.txt"
     sleep 0.5
     lancer $nom $img q35 512 -netdev user,id=n,hostfwd=tcp:127.0.0.1:$((BASE + 70))-:7000 -device $carte,netdev=n
-    attendre "$OUT/$nom.log" "reseauc fini"
+    attendre "$OUT/$nom.log" "Reseau de Linux : essai fini"
     if [ $nom = reseau ]; then
         attendre "$OUT/$nom.log" "\[antenne\] antenne : telecharge"
         sleep 6
@@ -446,6 +460,16 @@ monitor "quit"; SOCK=$SOCK_HOTE
 monitor "quit"; sleep 1; arreter
 fin_serveurs
 
+essai extinction extinction "Extinction" seul
+essai redemarrage redemarrage "Redemarrage" seul
+essai panne panne "PANNE : Exception 6"
+essai panique panique "PANNE : Panique du noyau"
+essai ecriture ecriture "PANNE : Exception 14"
+essai pile pile "PANNE : Exception 8"
+}
+
+# Deuxième série : habitants, mises à jour, installation, terminal et dossier personnel.
+serie_b() {
 # 11. Habitants. L'écran d'accueil au clavier : le premier habitant (le gardien), puis au démarrage suivant un
 # mauvais mot de passe (refusé et noté) et le bon. L'essai des comptes : un habitant accueilli, un coffre privé
 # sous une visionneuse rendue publique (son programme n'ouvre plus le coffre), le son retiré à un écran, bob qui
@@ -560,51 +584,8 @@ done
 /usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-a-cote.img" /AUTRE.TXT | sed 's/^/AUTRE.TXT : /' >> "$OUT/installe-a-cote2.log" || true
 gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || true
 
-# 14. Le caisson : un processeur AMD émulé (TCG), avec SVM et tables imbriquées. L'essai de l'hyperviseur (un
-# petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
-# des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
-# du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
-# HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance ; Alpine
-# Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai ; le disque, rangé dans le
-# magasin du monde : formaté, Alpine copié dessus, un fichier écrit, Linux redémarré, le fichier relu ; l'écran
-# graphique : une commande tapée au clavier PS/2 sur la console tty1, son fichier relu). Puis, sans virtualisation (processeur de l'hôte), le
-# caisson dit qu'il ne peut pas démarrer.
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
-ACCEL_HOTE=$ACCEL
-ACCEL=tcg
-ATTENTE=1200
-image caisson-essai "test-caisson sans-monde sans-programmes"
-lancer caisson-essai caisson-essai q35 256 -cpu qemu64,+svm,+npt
-attendre "$OUT/caisson-essai.log" "Caisson : 4 Mio"
-arreter
-image caisson-linux "test-linux sans-monde sans-programmes"
-lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
-attendre "$OUT/caisson-linux.log" "Caisson : Linux s'est arrete"
-arreter
-servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/caisson-serveur.log"
-(cd "$PKI" && exec /usr/bin/openssl s_server -quiet -tls1_3 -WWW -accept $((BASE + 443)) -cert feuille.pem -key feuille.key \
-    -CAfile inter.pem > "$ROOT/$OUT/caisson-s_server.txt" 2>&1) &
-SERVEURS="$SERVEURS $!"
-image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)),https://10.0.2.2:$((BASE + 443)) sans-programmes"
-lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
-# Deux démarrages de Linux (le disque est relu après un redémarrage) avant l'écran graphique : 20 min au plus.
-ATTENTE=2400
-attendre "$OUT/caisson-monde.log" "caisson : essai : @attendre 5"
-ATTENTE=1200
-capture caisson-graphique
-attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
-capture caisson
-attendre "$OUT/caisson-monde.log" "caisson : essai fini"
-arreter
-fin_serveurs
-ACCEL=$ACCEL_HOTE
-unset ATTENTE
-image caisson-sans "test-caisson-monde sans-programmes"
-lancer caisson-sans caisson-sans q35 512
-attendre "$OUT/caisson-sans.log" "caisson : linux ne demarre pas"
-arreter
-
 # Le terminal posé dans le monde, de vraies touches : ls, vi (Ctrl + Échap : Échap pour lui), cat, puis Échap.
 image terminal "test-terminal sans-programmes"
 PERSISTANT=1 lancer terminal terminal q35 512
@@ -671,15 +652,80 @@ attendre "$OUT/maison3.log" "Monde : ecran lache"
 monitor "sendkey g"; sleep 0.5; monitor "sendkey p"
 attendre "$OUT/maison3.log" "pas de dossier personnel"
 arreter
+}
 
-essai extinction extinction "Extinction" seul
-essai redemarrage redemarrage "Redemarrage" seul
-essai panne panne "PANNE : Exception 6"
-essai panique panique "PANNE : Panique du noyau"
-essai ecriture ecriture "PANNE : Exception 14"
-essai pile pile "PANNE : Exception 8"
+# Troisième série : le caisson.
+serie_c() {
+BASE=47600
+# 14. Le caisson : un processeur AMD émulé (TCG), avec SVM et tables imbriquées. L'essai de l'hyperviseur (un
+# petit invité), Linux seul (son init fait un essai et éteint), puis la machine du monde : son programme tape
+# des commandes dans Linux (coffre, prendre, deposer, puis reseau, web et telecharger contre le serveur d'essai
+# du Mac : la carte réseau émulée, branchée sur le pont du noyau, passe par la carte virtio-net de QEMU ; et
+# HTTPS contre openssl s_server : refusé, puis accepté une fois la racine d'essai ajoutée par confiance ; Alpine
+# Linux du disque mémoire : sa version, apk, et wget contre le serveur d'essai ; le disque, rangé dans le
+# magasin du monde : formaté, Alpine copié dessus, un fichier écrit, Linux redémarré, le fichier relu ; l'écran
+# graphique : une commande tapée au clavier PS/2 sur la console tty1, son fichier relu). Puis, sans virtualisation (processeur de l'hôte), le
+# caisson dit qu'il ne peut pas démarrer.
+ACCEL_HOTE=$ACCEL
+ACCEL=tcg
+ATTENTE=1200
+image caisson-essai "test-caisson sans-monde sans-programmes"
+lancer caisson-essai caisson-essai q35 256 -cpu qemu64,+svm,+npt
+attendre "$OUT/caisson-essai.log" "Caisson : 4 Mio"
+arreter
+image caisson-linux "test-linux sans-monde sans-programmes"
+lancer caisson-linux caisson-linux q35 1024 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
+attendre "$OUT/caisson-linux.log" "Caisson : Linux s'est arrete"
+arreter
+servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/caisson-serveur.log"
+(cd "$PKI" && exec /usr/bin/openssl s_server -quiet -tls1_3 -WWW -accept $((BASE + 443)) -cert feuille.pem -key feuille.key \
+    -CAfile inter.pem > "$ROOT/$OUT/caisson-s_server.txt" 2>&1) &
+SERVEURS="$SERVEURS $!"
+image caisson-monde "test-caisson-monde caisson-web=http://10.0.2.2:$((BASE + 80)),https://10.0.2.2:$((BASE + 443)) sans-programmes"
+lancer caisson-monde caisson-monde q35 2048 -cpu qemu64,+svm,+npt -netdev user,id=n -device virtio-net-pci,netdev=n
+# Deux démarrages de Linux (le disque est relu après un redémarrage) avant l'écran graphique : 20 min au plus.
+ATTENTE=2400
+attendre "$OUT/caisson-monde.log" "caisson : essai : @attendre 5"
+ATTENTE=1200
+capture caisson-graphique
+attendre "$OUT/caisson-monde.log" "caisson : essai : eteindre"
+capture caisson
+attendre "$OUT/caisson-monde.log" "caisson : essai fini"
+arreter
+fin_serveurs
+ACCEL=$ACCEL_HOTE
+unset ATTENTE
+image caisson-sans "test-caisson-monde sans-programmes"
+lancer caisson-sans caisson-sans q35 512
+attendre "$OUT/caisson-sans.log" "caisson : linux ne demarre pas"
+arreter
+}
+
+# serie LETTRE : la mène à part, avec son moniteur et son dossier de travail ; ce qu'elle a lancé s'arrête avec elle.
+serie() {
+    (
+        SOCK=$OUT/monitor-$1.sock
+        TRAVAIL=$OUT/travail-$1
+        mkdir -p "$TRAVAIL"
+        trap 'arreter; fin_serveurs' EXIT
+        trap 'exit 1' INT TERM
+        "serie_$1"
+    ) &
+    EN_COURS="$EN_COURS $!"
+}
+EN_COURS=
+INTERROMPUES=0
+finir_series() { for p in $EN_COURS; do wait "$p" || INTERROMPUES=$((INTERROMPUES + 1)); done; EN_COURS=; }
+trap 'for p in $EN_COURS; do kill $p 2>/dev/null; done' EXIT
+trap 'exit 1' INT TERM
+for x in ${SERIES_VOULUES:-a b c}; do
+    serie $x
+    [ "${SERIES:-3}" != 1 ] || finir_series
+done
+finir_series
 
 ok=0; echecs=0
+[ $INTERROMPUES = 0 ] || { echo "ÉCHEC  $INTERROMPUES série(s) de démarrages interrompue(s)"; echecs=$INTERROMPUES; }
 verifier() {  # verifier FICHIER TEXTE DESCRIPTION
     if LC_ALL=C grep -qE "$2" "$OUT/$1.log"; then
         echo "OK     $3"; ok=$((ok + 1))
@@ -930,6 +976,23 @@ for c in reseau reseau-e1000 reseau-e1000e; do
     verifier $c "\[sonde\] TLS 1\.3 : suite 130[123], garanti par .+Racine d'essai.+, 1500000 octets en [0-9]+ ms, contenu juste" "$c : TLS 1.3, chaîne vérifiée, 1,5 Mo intact"
     verifier $c "\[sonde\] essai du r.+seau r.+ussi" "$c : essai du réseau réussi (Rust)"
     verifier $c "\[reseauc\] page : Bonjour du serveur d'essai" "$c : programme C, page HTTP"
+    verifier $c "\[busybox\] noms : nameserver 10\.0\.2\.2" "$c : Linux : /etc/resolv.conf donne le serveur de noms"
+    verifier $c "\[busybox\] page : Bonjour du serveur d'essai" "$c : Linux : wget, par un nom"
+    verifier $c "\[busybox\] gros : 8ec909b37ede20a342b0e6a724735425 " "$c : Linux : 3 Mo téléchargés, intacts"
+    verifier $c "\[busybox\] Name:.+monde\.essai Address: 10\.0\.2\.2" "$c : Linux : nslookup"
+    verifier $c "\[busybox\] NXDOMAIN" "$c : Linux : nom inconnu"
+    verifier $c "\[busybox\] refus : .*Connection refused" "$c : Linux : connexion refusée"
+    verifier $c "\[busybox\] udp : salut" "$c : Linux : nc en UDP"
+    verifier $c "\[busybox\] boucle : 500000 20e8b0e1a8b71b908ed4fd2ec6ee57af " "$c : Linux : deux nc par la boucle locale"
+    verifier $c "\[busybox\] 2 packets transmitted, 2 packets received, 0% packet loss" "$c : Linux : ping"
+    verifier $c "\[busybox\] 1 packets transmitted, 1 packets received, 0% packet loss" "$c : Linux : ping de soi-même"
+    verifier $c "\[busybox\] https : $(/sbin/md5 -q "$PKI/gros.bin") " "$c : Linux : wget en HTTPS, certificat vérifié"
+    verifier $c "\[busybox\] https refuse : certificate verify failed" "$c : Linux : certificat inconnu refusé"
+    verifier $c "linuxessai : reseau : echo TCP, 4 clients, 800006 octets justes" "$c : Linux : serveur et clients TCP (std de Rust)"
+    verifier $c "linuxessai : reseau : non bloquant, delais et refus justes" "$c : Linux : prises non bloquantes, délais"
+    verifier $c "linuxessai : reseau : UDP juste" "$c : Linux : UDP (std de Rust)"
+    verifier $c "linuxessai : reseau : fini" "$c : Linux : socketpair"
+    verifier $c "\[busybox\] wget: socket.*Permission denied" "$c : Linux : pas de prise sans le droit réseau"
     verifier $c "R.+seau : heure NTP 10\.0\.2\.2:$((BASE + 123))" "$c : heure prise par NTP"
 done
 verifier reseau "R.+seau : virtio-net 52:54:00" "réseau : carte virtio-net"

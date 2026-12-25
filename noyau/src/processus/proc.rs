@@ -56,9 +56,18 @@ pub fn voir(p: &Processus, c: &str) -> Option<Result<Vu, i64>> {
                 Err(_) => general(p, x, &reste),
             }
         }
+        ("etc", Some("resolv.conf")) if parties.next().is_none() => texte(noms()),
         _ => return None,
     };
     Some(r.ok_or(-appels::EINTROUVABLE))
+}
+
+/// `/etc/resolv.conf` : le serveur de noms du système (réglé, ou donné par le réseau).
+fn noms() -> String {
+    match crate::reseau::serveur_dns() {
+        Some(ip) => format!("nameserver {}.{}.{}.{}\n", ip[0], ip[1], ip[2], ip[3]),
+        None => String::from("# pas de reseau\n"),
+    }
 }
 
 /// Les dossiers de la racine de Linux qui ne sont pas sur le disque.
@@ -317,7 +326,8 @@ fn nom_objet(o: &Objet) -> String {
         Objet::Dossier(d) => linux::chemin_linux(&d.prendre().chemin),
         Objet::Tube(_) => String::from("pipe:[1]"),
         Objet::Special(x) => format!("/dev/{}", x.nom()),
-        Objet::Prise(_) => String::from("socket:[1]"),
+        Objet::Prise(_) => String::from("socket:[0]"),
+        Objet::PriseLx(x) => format!("socket:[{}]", x.numero),
         Objet::Entree | Objet::Sortie => String::from("/dev/console"),
         _ => String::from("anon_inode:[voxelasm]"),
     }

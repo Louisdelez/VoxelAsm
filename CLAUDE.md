@@ -117,8 +117,10 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   `termios`, modes canonique et brut, `/dev/tty`, contrôle des tâches ; `/proc` et `/dev` par `proc.rs` ; `/tmp`
   en mémoire, propre à chaque lancement, par `tmp.rs` ; `/maison` (`HOME`, et
   `/MAISON/…` pour les autres programmes) : le dossier personnel de l'habitant, par `maison.rs`, voir plus bas ;
-  pas encore `socket`). Racine de Linux : `/SYSTEME/LINUX` (tout
-  chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox et musl d'Alpine
+  réseau : `linux/prises.rs`, `socket`… sur la pile du noyau avec `DROIT_RESEAU`, IPv4 (TCP, UDP, échos), boucle
+  locale, `socketpair` ; `linux/alarmes.rs`, `alarm` et `setitimer` ; `/etc/resolv.conf` fait par `proc.rs` ; pas
+  encore IPv6, `AF_UNIX` nommées ni `epoll`). Racine de Linux : `/SYSTEME/LINUX` (tout
+  chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox, musl et OpenSSL (`ssl_client`, pour HTTPS) d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).
   Essais lancés au démarrage : `caisson/linuxessai` (Rust `std`, musl, statique) → `PROGRAMMES/LINUXESSAI.ELF`,
   et le busybox d'Alpine (commandes, et sa coquille `sh -c` avec tubes) ; `terminal essai` (la coquille
@@ -244,6 +246,9 @@ mot de passe, essai des comptes, rien de lisible dans le magasin, ancien monde c
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
 la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
+Ses démarrages se font en trois séries à la fois (`serie_a`, `serie_b`, `serie_c` ; `SERIES=1` : l'une après
+l'autre), chacune avec son moniteur, ses ports et son dossier de travail ; les vérifications viennent après, sur les
+journaux. Ses images FAT32 sont faites par `tools/fat32.py` (la première par macOS, comme `make image`).
 Il coupe aussi le courant (QEMU tué net) pendant que le magasin écrit, et vérifie au démarrage suivant que rien
 de validé n'est perdu et que la partie est reprise (option `test-coupure`).
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal ; son disque (`build/qemu.img`)

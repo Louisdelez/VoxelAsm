@@ -229,8 +229,10 @@ objets 0, 1 et 2 sont l'entrée, la sortie et les erreurs : un canal y est un fl
 (`terminal::ouvrir`) un vrai terminal, que le programme règle (le programme `terminal` donne ainsi la coquille
 de busybox, `vi`, `less` sur un écran du monde). Il trouve `/proc` (processus, mémoire,
 processeurs), `/tmp` (en mémoire, à lui et à ses descendants seulement) et `/maison`, son `HOME` (le dossier
-personnel de l'habitant, gardé dans le monde ; sur une machine partagée, `HOME` est `/tmp`). Pas encore : le
-réseau (`socket`), l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
+personnel de l'habitant, gardé dans le monde ; sur une machine partagée, `HOME` est `/tmp`). Avec `DROIT_RESEAU`, il a
+aussi le réseau : `socket` et la suite en IPv4 (TCP, UDP, `ping`), `127.0.0.1` compris, noms par
+`/etc/resolv.conf` ; `wget`, `nc`, `nslookup` et `ping` marchent sur un écran. Pas encore : IPv6, `epoll`,
+l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 
 ## Construire et essayer

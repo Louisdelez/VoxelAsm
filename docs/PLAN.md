@@ -689,7 +689,20 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   dossier), `gzip | wc` de 0,98 s à 0,18 s. Essai : un fichier du système réécrit est relu neuf, effacé il n'est
   plus là. Le test complet : 492/492 (1 de plus).
 
-  Pas encore : les autres paquets d'Alpine (leurs bibliothèques, et souvent le réseau de Linux : `socket`). Charger
+  **Le réseau des programmes Linux (fait).** `socket`, `connect`, `bind`, `listen`, `accept`, `sendmsg`, `poll`…
+  (`noyau/src/processus/linux/prises.rs`) sur la pile du système, pour les écrans qui ont le droit « réseau » : TCP,
+  UDP et `ping` en IPv4, bloquants ou non, avec leurs délais ; `socketpair` ; `alarm` et `setitimer`. La pile a
+  maintenant une boucle locale (`127.0.0.1`), et jette ce qui prétend en venir par la carte. `/etc/resolv.conf` est
+  fait par le noyau. Les commandes d'Alpine marchent telles quelles : `wget` (HTTPS aussi : `ssl_client`, OpenSSL et
+  les racines de confiance d'Alpine sont copiés avec busybox), `nc`, `nslookup`, `ping`. Essai sur trois cartes :
+  page, 3 Mo intacts, HTTPS vérifié et refusé, deux `nc` entre eux, `std::net` de Rust (quatre clients à la fois),
+  rien sans le droit. Le test complet : 543/543 (51 de plus) ; il mène ses démarrages en trois
+  séries à la fois, 8 à 12 minutes au lieu de 25. Il a aussi montré un vieux défaut, corrigé : après une panique
+  pendant l'essai d'une mise à jour, le redémarrage attendait le verrou du journal, qu'un cœur figé pouvait tenir ;
+  la machine restait bloquée au lieu de revenir à la version d'avant. L'essai panique maintenant avec ce verrou pris.
+
+  Pas encore : IPv6, les prises `AF_UNIX` nommées, `epoll`, les cartes vues par `ifconfig` et `ip` ; les autres
+  paquets d'Alpine (leurs bibliothèques). Sans carte réseau, pas de boucle locale non plus. Charger
   un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;
   `fork` recopie tout) : des pages données au premier accès et partagées jusqu'à la première écriture feraient
   mieux. Un fichier ouvert en écriture n'est

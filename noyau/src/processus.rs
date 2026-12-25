@@ -62,6 +62,8 @@ enum Objet {
     Dossier(Arc<Exclusif<linux::Dossier>>),
     /// Un bout de tube (`pipe` des programmes Linux).
     Tube(Arc<linux::BoutTube>),
+    /// Une prise réseau (`socket` des programmes Linux).
+    PriseLx(Arc<linux::prises::PriseLx>),
     /// `/dev/null`, `/dev/zero`, `/dev/urandom` des programmes Linux.
     Special(linux::Special),
     /// Un bout de terminal.
