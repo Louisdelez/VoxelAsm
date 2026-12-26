@@ -449,7 +449,7 @@ fn installer(e: &mut Etat, k: usize, m: Mode) -> Result<String, String> {
     }
     journal!("Installation : systeme copie ({} fichiers, {} octets) et chargeur\n", fichiers + 1, octets + chargeur.len() as u64);
 
-    // 4. Le monde : le magasin copié tel quel (chiffré).
+    // 4. Le monde : le magasin copié (chiffré), qui prend toute sa partition.
     let copie = (s().magasin_copier)(numero, p.magasin.1.premier, p.magasin.1.secteurs());
     let monde = if copie > 0 {
         journal!("Installation : monde copie ({} secteurs)\n", copie);

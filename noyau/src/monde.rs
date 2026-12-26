@@ -477,8 +477,14 @@ extern "sysv64" fn s_magasin_copier(disque: u32, lba: u64, secteurs: u64) -> i64
     }
     let debut = crate::horloge::ns();
     match crate::magasin::copier(&d, lba, secteurs) {
-        Ok(n) => {
-            journal!("Magasin : copie sur le disque {} ({} secteurs, {} ms)\n", disque, n, (crate::horloge::ns() - debut) / 1_000_000);
+        Ok((n, octets)) => {
+            journal!(
+                "Magasin : copie sur le disque {}, {} ({} ecrits et relus, {} ms)\n",
+                disque,
+                crate::disques::taille_lisible(n * u64::from(d.taille_secteur)),
+                crate::disques::taille_lisible(octets),
+                (crate::horloge::ns() - debut) / 1_000_000
+            );
             n as i64
         }
         Err(e) => {

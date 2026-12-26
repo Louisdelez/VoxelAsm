@@ -50,7 +50,8 @@ Les Mac Intel plus anciens (sans T2) n'ont rien à régler. Les Mac Apple Silico
      jour y est plus petite.
 4. Confirmer (**O**). L'installation écrit la table des partitions, prépare le volume EFI (disque entier),
    copie le chargeur dans `\EFI\VOXELASM\BOOTX64.EFI` (et `\EFI\BOOT\BOOTX64.EFI` pour un disque entier), le
-   système dans `\VOXELASM\A\`, les options de la clé (sans celles des essais), puis le monde, et ajoute une
+   système dans `\VOXELASM\A\`, les options de la clé (sans celles des essais), puis le monde (qui
+   s'agrandit à toute la place prévue pour lui ; celui de la clé reste tel quel), et ajoute une
    entrée « VoxelAsm » **en tête** de l'ordre de démarrage du firmware.
 5. Retirer la clé et redémarrer.
 

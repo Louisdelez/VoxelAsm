@@ -507,8 +507,8 @@ Fait :
   la table GPT, formate la partition EFI et compose l'entrée de démarrage UEFI. **Disque entier** : EFI de
   128 Mio et le monde sur le reste. **À côté** : la partition EFI de l'autre système est partagée
   (`\EFI\VOXELASM\`), le monde va dans la plus grande place libre. Le noyau relit la table et monte le volume
-  (chemins `#N:/…`), le système y est copié et relu, le monde copié tel quel (chiffré ; un magasin copié sur une
-  partition plus grande garde sa taille), puis `Boot####` et `BootOrder` sont écrits par les services
+  (chemins `#N:/…`), le système y est copié et relu, le monde copié (toujours chiffré ; il prend toute
+  sa partition, voir la phase P), puis `Boot####` et `BootOrder` sont écrits par les services
   d'exécution du firmware. Le disque de démarrage et celui du monde ouvert sont protégés.
 - Le magasin du disque de démarrage passe avant un autre déjà ouvert mais pas encore utilisé.
 - `make qemu-test` : 355/355 (42 vérifications nouvelles) : relève bonne, noyau illisible, moteur abîmé,
@@ -723,6 +723,18 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   échouait après avoir réécrit sa table (128 Mio y sont trop peu pour du FAT32). Le test
   complet : 560/560, avec une mise à jour, des paquets, un monde gardé et une installation sur la nouvelle taille. Corrigé
   aussi : l'antenne donnait parfois le mauvais motif en refusant une lettre au mauvais code.
+
+  **Le monde installé prend tout son disque (fait).** Il gardait la taille de celui de la clé (256 Mio) ; et sur un
+  disque à secteurs de 4096 octets, il n'était pas copié du tout. Le journal est maintenant recopié transaction par
+  transaction dans un magasin de la taille de la partition (`Magasin::copier` : clés, versions et instantanés ;
+  identifiant neuf, pour que rien d'une copie d'avant ne revienne ; entêtes en dernier : une copie coupée n'est pas
+  un magasin), puis rouvert et comparé. Le nettoyage du journal suit : il attendait les trois quarts du disque, donc
+  des centaines de Go à relire à chaque démarrage ; il garde maintenant le journal vers deux fois ce qui est vivant
+  (192 Mio au moins), par pas de 4 Mio à chaque écriture. Essais sur le Mac : 600 suites d'opérations et de coupures
+  au hasard (`MAGASIN_LONG=1`), copies vers plus grand, pareil et plus petit, copies coupées à chaque bloc. Dans QEMU :
+  un monde de 34 Mo devient un monde de 9,7 Go sur des disques à secteurs de 512 et de 4096 octets, et l'habitant y
+  entre. Le test complet : 572/572 (12 de plus). Le monde copié y est tout petit : un gros monde n'a été recopié que
+  sur le disque simulé du Mac.
 
   Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger

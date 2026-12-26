@@ -16,21 +16,36 @@ use crate::partitions::Partition;
 use crate::taches::Exclusif;
 use crate::{horloge, rtc};
 
-/// La partition vue en blocs de 4096 octets.
+/// Une partition (ou une partie d'un disque entier) vue en blocs de 4096 octets.
 pub struct SupportDisque {
     disque: Arc<Disque>,
+    /// Son premier secteur sur `disque`.
+    debut: u64,
+    blocs: u64,
     par_bloc: u64,
+}
+
+impl SupportDisque {
+    /// `None` : des secteurs dont la taille ne convient pas.
+    fn new(disque: &Arc<Disque>, debut: u64, secteurs: u64) -> Option<SupportDisque> {
+        let ts = u64::from(disque.taille_secteur);
+        if ts == 0 || BLOC as u64 % ts != 0 {
+            return None;
+        }
+        let par_bloc = BLOC as u64 / ts;
+        Some(SupportDisque { disque: disque.clone(), debut, blocs: secteurs / par_bloc, par_bloc })
+    }
 }
 
 impl Support for SupportDisque {
     fn blocs(&self) -> u64 {
-        self.disque.secteurs / self.par_bloc
+        self.blocs
     }
     fn lire(&mut self, bloc: u64, tampon: &mut [u8]) -> bool {
-        self.disque.lire(bloc * self.par_bloc, tampon).is_ok()
+        self.disque.lire(self.debut + bloc * self.par_bloc, tampon).is_ok()
     }
     fn ecrire(&mut self, bloc: u64, donnees: &[u8]) -> bool {
-        self.disque.ecrire(bloc * self.par_bloc, donnees).is_ok()
+        self.disque.ecrire(self.debut + bloc * self.par_bloc, donnees).is_ok()
     }
     fn vider(&mut self) -> bool {
         self.disque.vider().is_ok()
@@ -61,31 +76,27 @@ pub fn disque() -> Option<u32> {
     MAGASIN.prendre().as_ref().map(|o| o.disque)
 }
 
-/// Copie le magasin ouvert, bloc à bloc, au secteur `lba` du disque `cible` (rien ne l'écrit pendant ce temps).
-/// Rend le nombre de secteurs copiés.
-pub fn copier(cible: &Disque, lba: u64, secteurs: u64) -> Result<u64, &'static str> {
-    let g = MAGASIN.prendre();
-    let o = g.as_ref().ok_or("pas de magasin")?;
-    let source = &o.m.support().disque;
-    if source.taille_secteur != cible.taille_secteur {
-        return Err("tailles de secteur differentes");
-    }
-    let total = source.secteurs;
-    if total > secteurs || lba + total > cible.secteurs {
+/// Copie le magasin ouvert dans la place donnée du disque `cible` (rien ne l'écrit pendant ce temps) : il en prend
+/// toute la taille. La copie est rouverte et comparée. Rend (secteurs de la copie, octets écrits).
+pub fn copier(cible: &Arc<Disque>, lba: u64, secteurs: u64) -> Result<(u64, u64), &'static str> {
+    let mut g = MAGASIN.prendre();
+    let o = g.as_mut().ok_or("pas de magasin")?;
+    if lba.checked_add(secteurs).is_none_or(|fin| fin > cible.secteurs) {
         return Err("place insuffisante");
     }
-    let morceau = 256 * 4096 / u64::from(source.taille_secteur);
-    let mut t = alloc::vec![0u8; (morceau * u64::from(source.taille_secteur)) as usize];
-    let mut fait = 0;
-    while fait < total {
-        let k = (total - fait).min(morceau);
-        let octets = (k * u64::from(source.taille_secteur)) as usize;
-        source.lire(fait, &mut t[..octets]).map_err(|_| "lecture impossible")?;
-        cible.ecrire(lba + fait, &t[..octets]).map_err(|_| "ecriture impossible")?;
-        fait += k;
+    let mut support = SupportDisque::new(cible, lba, secteurs).ok_or("secteurs non pris en charge")?;
+    let ecrits = o.m.copier(&mut support, identifiant()).map_err(|e| match e {
+        Erreur::TropPetit => "place insuffisante",
+        Erreur::Corrompu => "magasin abime",
+        _ => "lecture ou ecriture impossible",
+    })?;
+    let (blocs, par_bloc) = (support.blocs, support.par_bloc);
+    let copie = Magasin::ouvrir(support).map_err(|_| "copie illisible")?.etat();
+    let source = o.m.etat();
+    if (copie.cles, copie.numero, copie.utilises) != (source.cles, source.numero, source.utilises) {
+        return Err("copie differente");
     }
-    cible.vider().map_err(|_| "ecriture impossible")?;
-    Ok(total)
+    Ok((blocs * par_bloc, ecrits * BLOC as u64))
 }
 
 pub fn present() -> bool {
@@ -110,11 +121,11 @@ fn identifiant() -> [u8; 16] {
 pub fn brancher(p: &Partition, demarrage: bool) {
     let d = &p.disque;
     let parent = d.partition.map_or(d.numero, |x| x.0);
-    let ts = u64::from(d.taille_secteur);
-    if ts == 0 || BLOC as u64 % ts != 0 {
-        journal!("Magasin : secteurs de {} octets, non pris en charge\n", ts);
+    let support = || SupportDisque::new(d, 0, d.secteurs);
+    let Some(premier) = support() else {
+        journal!("Magasin : secteurs de {} octets, non pris en charge\n", d.taille_secteur);
         return;
-    }
+    };
     let mut g = MAGASIN.prendre();
     if let Some(o) = g.as_ref() {
         if demarrage && !o.demarrage && !UTILISE.load(Ordering::Relaxed) {
@@ -125,9 +136,8 @@ pub fn brancher(p: &Partition, demarrage: bool) {
             return;
         }
     }
-    let support = SupportDisque { disque: d.clone(), par_bloc: BLOC as u64 / ts };
     let debut = horloge::ns();
-    let m = match Magasin::ouvrir(support) {
+    let m = match Magasin::ouvrir(premier) {
         Ok(m) => {
             let e = m.etat();
             journal!(
@@ -150,8 +160,7 @@ pub fn brancher(p: &Partition, demarrage: bool) {
                 journal!("Magasin : partition {} du disque {} pas vide, laissée telle quelle\n", p.numero, parent);
                 return;
             }
-            let support = SupportDisque { disque: d.clone(), par_bloc: BLOC as u64 / ts };
-            match Magasin::formater(support, identifiant(), date()) {
+            match Magasin::formater(support().unwrap(), identifiant(), date()) {
                 Ok(m) => {
                     journal!(
                         "Magasin : prepare (neuf), disque {} partition {}, {}\n",

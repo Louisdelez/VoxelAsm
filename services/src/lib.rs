@@ -250,8 +250,8 @@ pub struct Services {
     pub variable_lire: extern "sysv64" fn(nom: *const u16, n: usize, guid: *const u8, tampon: *mut u8, capacite: usize) -> i64,
     pub variable_ecrire:
         extern "sysv64" fn(nom: *const u16, n: usize, guid: *const u8, attributs: u32, donnees: *const u8, taille: usize) -> i64,
-    /// Copie le magasin ouvert, tel qu'il est sur son disque, au secteur `lba` du disque entier `disque` (dans
-    /// `secteurs` secteurs au plus), sans que rien ne l'écrive pendant ce temps. Rend le nombre de secteurs copiés.
+    /// Copie le magasin ouvert (toujours chiffré) au secteur `lba` du disque entier `disque`, sans que rien ne
+    /// l'écrive pendant ce temps : la copie occupe les `secteurs` secteurs donnés. Rend sa taille en secteurs.
     pub magasin_copier: extern "sysv64" fn(disque: u32, lba: u64, secteurs: u64) -> i64,
     /// Crée un dossier (comme `fichier_ecrire`, pour les chemins) ; rend 0.
     pub dossier_creer: extern "sysv64" fn(chemin: *const u8, longueur: usize) -> i64,

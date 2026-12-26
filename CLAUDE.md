@@ -83,7 +83,8 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   - `magasin/` — le magasin du monde (bibliothèque `no_std`, utilisée par le noyau, testée sur le Mac par
     `make magasin-test`) : clés → valeurs en transactions (tout ou rien) dans un journal circulaire de blocs de
     4096 octets avec sommes de contrôle (CRC-32C), deux entêtes alternés, instantanés, nettoyage qui recopie le
-    vivant. Sur sa propre partition : type MBR `0x7F`, ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970` ; le noyau
+    vivant (par petits pas ; journal tenu vers deux fois le vivant, 192 Mio au moins). `copier` : le magasin recopié sur
+    un support d'une autre taille (l'installation), dont il prend toute la place. Sur sa propre partition : type MBR `0x7F`, ou GPT `87febcf9-4b6e-4ad0-acbe-800c2a7d7970` ; le noyau
     ne prépare qu'une partition dont les deux premiers blocs sont vides. C'est le seul stockage du monde (FAT32 :
     clés et disques d'échange). `effacer_passe` oublie les instantanés, recopie le vivant et met la place libre
     à zéro (après le chiffrement d'un ancien monde) ;
@@ -242,7 +243,7 @@ programme ; option `test-son`), réseau (cartes virtio-net, e1000 et e1000e cont
 `test-script=CHEMIN` : un script donné à la coquille d'Alpine, avec tous les droits), l'antenne (mise à jour signée et téléchargement, option
 `test-antenne=…` ; deux machines reliées par un câble : lettres chiffrées, document envoyé, visite du monde de
 l'autre, options `antenne-hote=CODE`, `test-visite`, `nom=`), mises à jour A/B (relève bonne, noyau illisible,
-moteur abîmé, panique pendant l'essai), installation (disque NVMe vide, et à côté d'un autre système ; puis le
+moteur abîmé, panique pendant l'essai), installation (disque NVMe vide, à secteurs de 512 et de 4096 octets, et à côté d'un autre système ; puis le
 disque démarre seul par son entrée UEFI, variables du firmware dans une mémoire flash qu'on écrit), habitants (écran d'accueil au clavier, mauvais
 mot de passe, essai des comptes, rien de lisible dans le magasin, ancien monde chiffré), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
@@ -290,7 +291,7 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
   télécharge les racines de confiance de Mozilla dans `tools/racines/` (fait par `make` s'il le faut) ;
   `make linux-deps` — télécharge le noyau Linux du caisson dans `tools/linux/` (fait par `make qemu-test`)
 - `make monde-test` — tests du moteur du monde sur le Mac ; `make magasin-test` — tests du magasin (coupures de
-  courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares) ; `make medias-test` — tests des
+  courant simulées ; `MAGASIN_LONG=1` pour la longue chasse aux cas rares, 2 min) ; `make medias-test` — tests des
   médias (fichiers d'essai, et des milliers de copies abîmées) ; `make reseau-test` — tests de la pile TCP/IP ;
   `make installation-test` — tests de l'installation (GPT, FAT32, entrée UEFI) et des emplacements A/B ;
   `make chiffre-test` — tests de la cryptographie (et de TLS contre `openssl s_server`)

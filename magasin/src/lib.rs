@@ -22,10 +22,17 @@
 //!
 //! # Nettoyage
 //!
-//! Quand le journal se remplit, les plus anciennes transactions sont relues : ce qui y est encore vivant (dernière
+//! Quand le journal grossit (deux fois ce qui est vivant, avec un minimum ; au plus les trois quarts de sa place : sur
+//! un grand disque, l'ouverture ne relit pas des centaines de Go), les plus anciennes transactions sont relues : ce qui y est encore vivant (dernière
 //! version d'une clé, ou version gardée par un instantané) est recopié au bout du journal, avec son numéro de
 //! version d'origine ; puis l'entête avance le début du journal. L'ordre (recopies écrites et vidées, puis
-//! l'entête) rend le nettoyage sûr à toute coupure.
+//! l'entête) rend le nettoyage sûr à toute coupure. Il se fait par petits pas, à chaque écriture, sans charger en
+//! mémoire plus qu'un pas.
+//!
+//! # Copie
+//!
+//! [`Magasin::copier`] recopie le journal dans un autre support, de n'importe quelle taille où il tient : c'est
+//! ainsi qu'un monde installé prend toute la place de son disque.
 
 #![no_std]
 
@@ -56,6 +63,15 @@ const TETE: usize = 64;
 const TETE_OP: usize = 15;
 /// Clé réservée : la liste des instantanés (les clés qui commencent par 0 sont au magasin).
 const CLE_INSTANTANES: &[u8] = b"\0instantanes";
+
+/// Journal toujours permis avant de nettoyer (192 Mio : les trois quarts du magasin d'une clé).
+const PLANCHER: u64 = 49_152;
+/// Un pas de nettoyage, au moins (4 Mio).
+const PAS: u64 = 1024;
+/// Plus grande transaction faite de recopies réunies (1 Mio).
+const RECOPIE_MAX: u64 = 256;
+/// Au-delà du journal, ce qu'une écriture coupée a pu laisser (256 Mio) : effacé avec le passé.
+const TRAINE: u64 = 65_536;
 
 const TR_ECRITURE: u32 = 1;
 const TR_RECOPIE: u32 = 2;
@@ -235,8 +251,38 @@ pub struct Magasin<S: Support> {
     instantanes: Vec<Instantane>,
     nettoyages: u64,
     recopies: u64,
+    /// Taille du journal au-delà de laquelle on regarde s'il faut nettoyer (0 : pas encore calculée).
+    haut: u64,
+    /// Nettoyage en cours, un pas à chaque écriture : taille visée, position où s'arrêter.
+    menage: Option<(u64, u64)>,
+    plancher: u64,
+    pas: u64,
     /// Lecture anticipée pendant la relecture du journal (à l'ouverture) : position virtuelle, blocs lus.
     avance: Option<(u64, Vec<u8>)>,
+}
+
+/// Un entête : `l` blocs de journal, qui commence à la position `debut` par la transaction `numero`.
+fn coder_entete(l: u64, id: &[u8; 16], generation: u64, debut: u64, numero: u64, date_creation: u64) -> [u8; BLOC] {
+    let mut b = [0u8; BLOC];
+    b[0..8].copy_from_slice(MAGIE_ENTETE);
+    e32(&mut b, 8, VERSION);
+    e32(&mut b, 12, BLOC as u32);
+    e64(&mut b, 16, l + ENTETES);
+    b[24..40].copy_from_slice(id);
+    e64(&mut b, 40, generation);
+    e64(&mut b, 48, debut);
+    e64(&mut b, 56, numero);
+    e64(&mut b, 64, date_creation);
+    let somme = crc32c(0, &b[..BLOC - 4]);
+    e32(&mut b, BLOC - 4, somme);
+    b
+}
+
+/// Pose la somme de contrôle d'une transaction codée.
+fn sceller(t: &mut [u8]) {
+    let charge = lu32(t, 44) as usize;
+    let somme = crc32c(crc32c(0, &t[..56]), &t[TETE..TETE + charge]);
+    e32(t, 56, somme);
 }
 
 /// Blocs lus d'un coup pendant la relecture du journal.
@@ -263,6 +309,10 @@ impl<S: Support> Magasin<S> {
             instantanes: Vec::new(),
             nettoyages: 0,
             recopies: 0,
+            haut: 0,
+            menage: None,
+            plancher: PLANCHER,
+            pas: PAS,
             avance: None,
         };
         // Le premier bloc du journal ne doit pas ressembler à une transaction de ce magasin : effacé.
@@ -274,8 +324,8 @@ impl<S: Support> Magasin<S> {
         Ok(m)
     }
 
-    /// Ouvre le magasin du support : relit le journal. Un magasin copié sur un support plus grand (une
-    /// installation) garde sa taille : le reste du support n'est pas utilisé.
+    /// Ouvre le magasin du support : relit le journal. Un magasin copié octet pour octet sur un support plus grand
+    /// garde sa taille : le reste du support n'est pas utilisé (voir [`Magasin::copier`] pour l'agrandir).
     pub fn ouvrir(mut s: S) -> Resultat<Magasin<S>> {
         let blocs = s.blocs();
         if blocs < MIN_BLOCS {
@@ -320,6 +370,10 @@ impl<S: Support> Magasin<S> {
             instantanes: Vec::new(),
             nettoyages: 0,
             recopies: 0,
+            haut: 0,
+            menage: None,
+            plancher: PLANCHER,
+            pas: PAS,
             avance: None,
         };
         // Relecture du journal, en lisant d'avance.
@@ -355,9 +409,63 @@ impl<S: Support> Magasin<S> {
         self.date_creation
     }
 
-    /// Le support (pour le copier tel quel).
-    pub fn support(&self) -> &S {
-        &self.s
+    /// Copie le magasin (clés, versions, instantanés) sur un autre support, plus grand ou plus petit pourvu que le
+    /// journal y tienne : il en prend toute la place. `id` : l'identifiant de la copie, au hasard ; il doit être
+    /// neuf, pour que rien de ce qui traîne sur ce support (une copie d'avant du même monde) ne puisse passer
+    /// pour la suite du journal. Les entêtes viennent en dernier : une copie coupée n'est pas un magasin. Rend le
+    /// nombre de blocs écrits.
+    pub fn copier<T: Support>(&mut self, cible: &mut T, id: [u8; 16]) -> Resultat<u64> {
+        let blocs = cible.blocs();
+        if blocs < MIN_BLOCS {
+            return Err(Erreur::TropPetit);
+        }
+        let l = blocs - ENTETES;
+        if l < self.l && self.fin - self.debut > l * 3 / 4 {
+            return Err(Erreur::TropPetit);
+        }
+        if !cible.ecrire(0, &vec![0u8; ENTETES as usize * BLOC]) || !cible.vider() {
+            return Err(Erreur::Support);
+        }
+        self.avance = Some((0, Vec::new()));
+        let r = self.copier_journal(cible, l, id);
+        self.avance = None;
+        let ecrits = r?;
+        if !cible.vider() {
+            return Err(Erreur::Support);
+        }
+        let numero = self.journal.front().map_or(self.numero, |t| t.numero);
+        for g in 1..=ENTETES {
+            if !cible.ecrire(g % ENTETES, &coder_entete(l, &id, g, 0, numero, self.date_creation)) || !cible.vider() {
+                return Err(Erreur::Support);
+            }
+        }
+        Ok(ecrits + ENTETES)
+    }
+
+    fn copier_journal<T: Support>(&mut self, cible: &mut T, l: u64, id: [u8; 16]) -> Resultat<u64> {
+        let mut v = 0;
+        // Les petites transactions sont écrites ensemble.
+        let mut tampon: Vec<u8> = Vec::new();
+        for k in 0..self.journal.len() {
+            let tr = self.journal[k];
+            let Some((_, mut t)) = self.lire_tr(tr.v, tr.numero)? else { return Err(Erreur::Corrompu) };
+            let n = (t.len() / BLOC) as u64;
+            if n > (l / 8).max(1) {
+                return Err(Erreur::TropPetit);
+            }
+            t[8..24].copy_from_slice(&id);
+            e64(&mut t, 24, v + (tampon.len() / BLOC) as u64);
+            sceller(&mut t);
+            tampon.extend_from_slice(&t);
+            if tampon.len() >= AVANCE as usize * BLOC || k + 1 == self.journal.len() {
+                if !cible.ecrire(ENTETES + v, &tampon) {
+                    return Err(Erreur::Support);
+                }
+                v += (tampon.len() / BLOC) as u64;
+                tampon.clear();
+            }
+        }
+        Ok(v)
     }
 
     pub fn etat(&self) -> Etat {
@@ -720,8 +828,7 @@ impl<S: Support> Magasin<S> {
             t[o..o + val.len()].copy_from_slice(val);
             o += val.len();
         }
-        let somme = crc32c(crc32c(0, &t[..56]), &t[TETE..TETE + charge]);
-        e32(&mut t, 56, somme);
+        sceller(&mut t);
         t
     }
 
@@ -737,11 +844,15 @@ impl<S: Support> Magasin<S> {
         if n > self.max_blocs() {
             return Err(Erreur::TropGros);
         }
-        if genre == TR_ECRITURE && self.fin + n - self.debut > self.l * 3 / 4 {
-            self.nettoyer(n, date, None)?;
+        // Un huitième du journal reste libre pour les nettoyages : de quoi déplacer n'importe quelle transaction.
+        // Les écritures ordinaires laissent en plus une marge pour retirer des instantanés ; ces retraits
+        // nettoient pour rendre le huitième, et n'y touchent que s'il le faut vraiment.
+        let libre = self.l - self.max_blocs();
+        let ordinaire = libre - (self.l / 64).max(2);
+        let limite = if genre == TR_ECRITURE && !reserve { ordinaire } else { self.l };
+        if genre == TR_ECRITURE {
+            self.entretenir(n, date, if reserve { libre } else { ordinaire }, reserve)?;
         }
-        // Les écritures ordinaires laissent un huitième du journal : les nettoyages et la liste des instantanés.
-        let limite = if genre == TR_ECRITURE && !reserve { self.l - self.l / 8 } else { self.l };
         if self.fin + n - self.debut > limite {
             return Err(Erreur::Plein);
         }
@@ -758,23 +869,68 @@ impl<S: Support> Magasin<S> {
         Ok(numero)
     }
 
-    /// Libère le début du journal pour qu'une transaction de `n` blocs tienne, au mieux jusqu'à la moitié (ou,
-    /// avec `jusqua`, toutes les transactions placées avant cette position, autant que la place le permet).
+    /// Blocs qu'occuperait ce qui est vivant, bien rangé.
+    fn vivant(&self) -> u64 {
+        let octets: u64 =
+            self.index.iter().map(|(c, e)| e.versions.iter().map(|v| (TETE_OP + c.len()) as u64 + u64::from(v.lieu.longueur)).sum::<u64>()).sum();
+        octets.div_ceil(BLOC as u64)
+    }
+
+    /// Taille de journal permise avant de nettoyer.
+    fn seuil(&self) -> u64 {
+        (2 * self.vivant()).max(self.plancher).min(self.l * 3 / 4)
+    }
+
+    /// Avant une écriture de `n` blocs : un pas de nettoyage si le journal est devenu trop long, et ce qu'il faut
+    /// pour qu'elle tienne dans `limite` (sans rien tenter si ce qui est vivant n'y tiendrait pas, sauf `insister` :
+    /// un magasin plein ne relit pas tout son journal à chaque refus).
+    fn entretenir(&mut self, n: u64, date: u64, limite: u64, insister: bool) -> Resultat<()> {
+        if self.menage.is_none() && self.fin + n - self.debut > self.haut {
+            self.haut = self.seuil();
+            if self.fin + n - self.debut > self.haut {
+                self.menage = Some((self.haut * 2 / 3, self.fin));
+            }
+        }
+        if let Some((vise, jusqua)) = self.menage {
+            // Quatre fois ce qui s'écrit : le nettoyage finit toujours par rattraper les écritures.
+            let avant = self.debut;
+            self.nettoyer(n, date, Some(vise), jusqua, self.pas.max(4 * n))?;
+            let taille = self.fin + n - self.debut;
+            if taille <= vise || self.debut == avant || self.journal.front().is_none_or(|t| t.v >= jusqua) {
+                self.menage = None;
+                // Mal rangé (beaucoup de petites valeurs) : on attend qu'il grossisse un peu avant de recommencer.
+                self.haut = self.seuil().max(taille + taille / 8).min(self.l * 3 / 4);
+            }
+        }
+        // Pas assez de place : un tour complet du journal, au plus.
+        if self.fin + n - self.debut > limite && (insister || self.vivant() + n <= limite) {
+            let jusqua = self.fin;
+            while self.fin + n - self.debut > limite && self.journal.front().is_some_and(|t| t.v < jusqua) {
+                let avant = self.debut;
+                self.nettoyer(n, date, Some(limite), jusqua, self.pas)?;
+                if self.debut == avant {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Libère le début du journal : les transactions placées avant `jusqua`, jusqu'à ce que le journal et une
+    /// transaction de `n` blocs tiennent dans `vise` blocs (s'il est donné) ou que `pas` blocs aient été relus.
     ///
-    /// Ce qui est vivant dans chaque transaction nettoyée est recopié en une transaction, jamais plus grande que
-    /// l'originale : un nettoyage n'occupe jamais plus de place qu'il n'en libère.
-    fn nettoyer(&mut self, n: u64, date: u64, jusqua: Option<u64>) -> Resultat<()> {
-        let objectif = self.l / 2;
+    /// Ce qui est vivant est recopié, jamais en plus de place que dans l'original : un nettoyage n'occupe jamais
+    /// plus de place qu'il n'en libère. Les restes de plusieurs transactions sont réunis.
+    fn nettoyer(&mut self, n: u64, date: u64, vise: Option<u64>, jusqua: u64, pas: u64) -> Resultat<()> {
         // Les recopies vont au bout du journal, dans la place que l'entête donne déjà pour libre.
         let place = self.l - (self.fin - self.debut);
         let mut recopies: Vec<Vec<Recopie>> = Vec::new();
+        // Octets de charge du dernier groupe.
+        let mut charge_groupe = 0usize;
         let mut taille_recopies = 0u64;
+        let mut lus = 0;
         while let Some(&tr) = self.journal.front() {
-            let assez = match jusqua {
-                Some(j) => tr.v >= j,
-                None => self.fin - tr.v + taille_recopies + n <= objectif,
-            };
-            if assez {
+            if tr.v >= jusqua || lus >= pas || vise.is_some_and(|x| self.fin - tr.v + taille_recopies + n <= x) {
                 break;
             }
             let Some((genre, t)) = self.lire_tr(tr.v, tr.numero)? else { return Err(Erreur::Corrompu) };
@@ -785,7 +941,7 @@ impl<S: Support> Magasin<S> {
             for op in &ops {
                 *ici.entry(&t[op.cle.0..op.cle.1]).or_default() += 1;
             }
-            let mut a_recopier = Vec::new();
+            let mut a_recopier: Vec<Recopie> = Vec::new();
             let mut a_oublier = Vec::new();
             for op in &ops {
                 let cle = &t[op.cle.0..op.cle.1];
@@ -807,12 +963,8 @@ impl<S: Support> Magasin<S> {
                     valeur: t[op.valeur.0..op.valeur.1].to_vec(),
                 });
             }
-            let taille = if a_recopier.is_empty() {
-                0
-            } else {
-                let charge: usize = a_recopier.iter().map(|r| TETE_OP + r.cle.len() + r.valeur.len()).sum();
-                (TETE + charge).div_ceil(BLOC) as u64
-            };
+            let charge: usize = a_recopier.iter().map(|r| TETE_OP + r.cle.len() + r.valeur.len()).sum();
+            let taille = if a_recopier.is_empty() { 0 } else { (TETE + charge).div_ceil(BLOC) as u64 };
             if taille_recopies + taille > place {
                 break;
             }
@@ -825,14 +977,25 @@ impl<S: Support> Magasin<S> {
                 self.index.remove(cle);
             }
             taille_recopies += taille;
+            lus += (t.len() / BLOC) as u64;
             if !a_recopier.is_empty() {
-                recopies.push(a_recopier);
+                let max = RECOPIE_MAX.min(self.pas).min(self.max_blocs()) as usize * BLOC;
+                match recopies.last_mut() {
+                    Some(g) if TETE + charge_groupe + charge <= max => {
+                        g.append(&mut a_recopier);
+                        charge_groupe += charge;
+                    }
+                    _ => {
+                        recopies.push(a_recopier);
+                        charge_groupe = charge;
+                    }
+                }
             }
             self.journal.pop_front();
         }
         let debut = self.journal.front().map_or(self.fin, |t| t.v);
         if debut == self.debut {
-            return if self.fin + n - self.debut <= self.l { Ok(()) } else { Err(Erreur::Plein) };
+            return Ok(());
         }
         for groupe in &recopies {
             let ops: Vec<(u8, u64, &[u8], &[u8])> = groupe
@@ -854,8 +1017,8 @@ impl<S: Support> Magasin<S> {
         Ok(())
     }
 
-    /// Efface le passé : les instantanés sont retirés, ce qui est vivant est recopié au bout du journal et tout le
-    /// reste de la partition est mis à zéro. Ensuite, une valeur remplacée ou supprimée ne reste nulle part sur le
+    /// Efface le passé : les instantanés sont retirés, ce qui est vivant est recopié au bout du journal et tout ce
+    /// que le magasin a écrit d'autre est mis à zéro (pas la fin d'un grand disque où il n'est jamais allé). Ensuite, une valeur remplacée ou supprimée ne reste nulle part sur le
     /// support (le chiffrement d'un monde qui ne l'était pas ne laisse pas de copie en clair). Rend le nombre de
     /// blocs effacés. Sûr à toute coupure : ce n'est qu'une suite de nettoyages, puis l'effacement de la place
     /// libre (que l'entête ne désigne pas).
@@ -866,22 +1029,29 @@ impl<S: Support> Magasin<S> {
         let jusqua = self.fin;
         while self.journal.front().is_some_and(|t| t.v < jusqua) {
             let avant = self.debut;
-            self.nettoyer(0, date, Some(jusqua))?;
+            self.nettoyer(0, date, None, jusqua, self.pas)?;
             if self.debut == avant {
                 return Err(Erreur::Plein);
             }
         }
         let zero = vec![0u8; BLOC * 64];
         let (mut v, fin) = (self.fin, self.debut + self.l);
+        let mut effaces = 0;
         while v < fin {
+            if v < self.l && v >= self.fin + TRAINE {
+                // Premier tour : le journal n'est jamais venu ici.
+                v = self.l;
+                continue;
+            }
             let n = (fin - v).min(64);
             self.ecrire_v(v, &zero[..n as usize * BLOC])?;
             v += n;
+            effaces += n;
         }
         if !self.s.vider() {
             return Err(Erreur::Support);
         }
-        Ok(fin - self.fin)
+        Ok(effaces)
     }
 
     fn ecrire_entete(&mut self) -> Resultat<()> {
@@ -892,18 +1062,7 @@ impl<S: Support> Magasin<S> {
     /// Écrit l'entête suivant (à la place du plus ancien des deux) et le vide sur le support.
     fn ecrire_entete_numero(&mut self, numero: u64) -> Resultat<()> {
         let g = self.generation + 1;
-        let mut b = [0u8; BLOC];
-        b[0..8].copy_from_slice(MAGIE_ENTETE);
-        e32(&mut b, 8, VERSION);
-        e32(&mut b, 12, BLOC as u32);
-        e64(&mut b, 16, self.l + ENTETES);
-        b[24..40].copy_from_slice(&self.id);
-        e64(&mut b, 40, g);
-        e64(&mut b, 48, self.debut);
-        e64(&mut b, 56, numero);
-        e64(&mut b, 64, self.date_creation);
-        let somme = crc32c(0, &b[..BLOC - 4]);
-        e32(&mut b, BLOC - 4, somme);
+        let b = coder_entete(self.l, &self.id, g, self.debut, numero, self.date_creation);
         if !self.s.ecrire(g % ENTETES, &b) || !self.s.vider() {
             return Err(Erreur::Support);
         }

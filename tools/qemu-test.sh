@@ -553,9 +553,13 @@ printf 'un autre systeme\n' > "$OUT/autre/AUTRE.TXT"
 volume autre-fat AUTRE NONE 100m "$OUT/autre"
 /usr/bin/python3 -I tools/autre-systeme.py creer "$OUT/installe-a-cote.img" "$OUT/autre-fat.img"
 rm -f "$OUT/autre-fat.img"
+# (« entier4k » : le même disque vide, à secteurs de 4096 octets ; la clé en a de 512.)
 mkfile -n 10g "$OUT/installe-entier.img"
-for mode in entier a-cote; do
-    image installeur-$mode "test-compte=ada:soleillune test-installer=$mode"
+mkfile -n 10g "$OUT/installe-entier4k.img"
+for mode in entier entier4k a-cote; do
+    secteur=512
+    [ $mode = entier4k ] && secteur=4096
+    image installeur-$mode "test-compte=ada:soleillune test-installer=${mode%4k}"
     cp "$VARS" "$OUT/vars-$mode.fd"
     for etape in 1 2; do
         cle="-drive format=raw,file=$OUT/installeur-$mode.img,snapshot=on"
@@ -563,7 +567,8 @@ for mode in entier a-cote; do
         rm -f "$SOCK"
         "$QEMU" -machine q35 -accel "$ACCEL" -smp "$SMP" -m 512 -net none -display none \
             -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" -drive if=pflash,format=raw,file="$OUT/vars-$mode.fd" \
-            $cle -drive file="$OUT/installe-$mode.img",if=none,id=nv,format=raw -device nvme,serial=cible,drive=nv \
+            $cle -drive file="$OUT/installe-$mode.img",if=none,id=nv,format=raw \
+            -device nvme,serial=cible,drive=nv,logical_block_size=$secteur,physical_block_size=$secteur \
             -serial file:"$OUT/installe-${mode}${etape}.log" -monitor unix:"$SOCK",server,nowait &
         QEMU_PID=$!
         if [ $etape = 1 ]; then
@@ -577,6 +582,8 @@ for mode in entier a-cote; do
         fi
         arreter
     done
+    # (Les outils du Mac lisent ces images par secteurs de 512 octets.)
+    [ $secteur = 4096 ] && continue
     /usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-$mode.img" /VOXELASM/ETAT.TXT | sed 's/^/ETAT.TXT : /' >> "$OUT/installe-${mode}2.log" || true
     /usr/bin/python3 -I tools/partition.py "$OUT/installe-$mode.img" 1 "$OUT/efi-$mode.img"
     fsck_msdos -n "$OUT/efi-$mode.img" >> "$OUT/installe-${mode}2.log" 2>&1 && echo "Volume EFI : fsck_msdos sans erreur" >> "$OUT/installe-${mode}2.log"
@@ -1106,7 +1113,7 @@ verifier ab-monde "Systeme : emplacement A" "A/B : redémarrage sur A"
 verifier ab-monde "Monde : la mise a jour en B n'a pas demarre" "A/B : A tourne et le dit"
 verifier ab-panique "Systeme : panne pendant l'essai d'une mise a jour, redemarrage" "A/B : panique pendant l'essai, redémarrage"
 verifier ab-panique "la mise a jour en B .*retour a A" "A/B : après deux essais manqués, retour à A"
-for mode in entier a-cote; do
+for mode in entier entier4k a-cote; do
     verifier installe-${mode}1 "Installation : essai fini" "installation $mode : finie"
     verifier installe-${mode}1 "Installation : systeme copie \([0-9]+ fichiers" "installation $mode : système copié (emplacement A, chargeur)"
     verifier installe-${mode}1 "Installation : monde copie \([0-9]+ secteurs\)" "installation $mode : monde copié (magasin chiffré)"
@@ -1115,8 +1122,13 @@ for mode in entier a-cote; do
     verifier installe-${mode}2 "Magasin : ouvert, disque 0 partition [23]" "installation $mode : magasin du disque installé ouvert"
     verifier installe-${mode}2 "Securite : ada : entree" "installation $mode : l'habitant copié entre au clavier"
     verifier installe-${mode}2 "Monde : partie reprise" "installation $mode : le monde copié est repris"
+    [ $mode = entier4k ] && continue
     verifier installe-${mode}2 "ETAT.TXT : actif A" "installation $mode : emplacement A actif"
     verifier installe-${mode}2 "Volume EFI : fsck_msdos sans erreur" "installation $mode : volume EFI vérifié par fsck_msdos"
+done
+for mode in entier entier4k; do
+    verifier installe-${mode}1 "Magasin : prepare \(neuf\), disque 1 partition 2, [0-9,]+ Mo" "installation $mode : le monde de la clé est petit"
+    verifier installe-${mode}2 "Magasin : ouvert, disque 0 partition 2, 9,7 Go" "installation $mode : le monde copié prend tout le disque"
 done
 verifier installe-entier1 "Installation : table GPT ecrite \(2 partitions\)" "installation entier : table GPT (EFI et monde)"
 verifier installe-entier1 "Installation : volume EFI prepare \(FAT32, 26[0-9]{4} clusters" "installation entier : volume EFI de 1 Gio formaté"

@@ -346,9 +346,18 @@ fn nettoyage_longue_duree() {
 
 /// Le grand essai : opérations au hasard, coupures au hasard (au milieu des écritures, des nettoyages, des
 /// entêtes), le magasin rouvert doit toujours être le modèle d'avant ou d'après l'opération coupée.
-fn coupures(graine: u64, blocs: usize, tours: usize) {
+///
+/// `reglage` : plancher et pas du nettoyage (petits : il se fait par morceaux, bien avant que la place manque).
+fn coupures(graine: u64, blocs: usize, tours: usize, reglage: Option<(u64, u64)>) {
+    let regler = |mut m: Magasin<Disque>| {
+        if let Some((plancher, pas)) = reglage {
+            (m.plancher, m.pas) = (plancher, pas);
+        }
+        m
+    };
     let mut h = Hasard(graine);
-    let mut m = Magasin::formater(Disque::new(blocs), [5; 16], 0).unwrap();
+    let mut m = regler(Magasin::formater(Disque::new(blocs), [5; 16], 0).unwrap());
+    let mut nettoyages = 0;
     let mut modele = Modele { cles: Etats::new(), instantanes: BTreeMap::new() };
     let toutes: Vec<Vec<u8>> = (0..40).map(|k| std::format!("cle{k}").into_bytes()).collect();
     let mut coupures = 0;
@@ -406,16 +415,18 @@ fn coupures(graine: u64, blocs: usize, tours: usize) {
                 modele = apres;
                 if coupe {
                     // Pas de coupure finalement (l'opération a tenu dans les blocs restants) : on la fait quand même.
+                    nettoyages += m.etat().nettoyages;
                     let d = m.fermer().couper(&mut h);
-                    m = Magasin::ouvrir(d).unwrap();
+                    m = regler(Magasin::ouvrir(d).unwrap());
                     coupures += 1;
                     verifier(&mut m, &modele);
                 }
             }
             Err(Erreur::Support) => {
                 assert!(coupe);
+                nettoyages += m.etat().nettoyages;
                 let d = m.fermer().couper(&mut h);
-                m = Magasin::ouvrir(d).expect("le magasin doit s'ouvrir après une coupure");
+                m = regler(Magasin::ouvrir(d).expect("le magasin doit s'ouvrir après une coupure"));
                 coupures += 1;
                 let vu = etat_du_magasin(&mut m, &toutes);
                 if vu == apres {
@@ -438,27 +449,234 @@ fn coupures(graine: u64, blocs: usize, tours: usize) {
         }
     }
     assert!(coupures > tours / 60, "{coupures} coupures");
-    // Le journal a fait plusieurs fois le tour (le compteur de nettoyages repart à zéro à chaque coupure).
-    assert!(m.debut > 3 * m.l, "début {} pour {} blocs", m.debut, m.l);
+    // Le journal a fait plusieurs fois le tour, ou n'a pas eu besoin de grossir.
+    match reglage {
+        None => assert!(m.debut > 3 * m.l, "début {} pour {} blocs", m.debut, m.l),
+        Some(_) => assert!(nettoyages > tours as u64 / 30, "{nettoyages} nettoyages"),
+    }
 }
 
 #[test]
 fn coupures_petit_disque() {
     for graine in 1..=6 {
-        coupures(graine * 7919, 96, 1500);
+        coupures(graine * 7919, 96, 1500, None);
     }
 }
 
 #[test]
 fn coupures_grand_disque() {
-    coupures(424242, 400, 3000);
+    coupures(424242, 400, 3000, None);
+}
+
+/// Le nettoyage par petits pas, sur un disque où la place ne manque pas (et sur un où elle manque).
+#[test]
+fn coupures_par_petits_pas() {
+    for (graine, blocs, plancher, pas) in [(1, 3000, 30, 1), (2, 3000, 60, 4), (3, 3000, 10, 20), (4, 120, 20, 2), (5, 200, 40, 3)] {
+        coupures(graine * 6151, blocs, 1500, Some((plancher, pas)));
+    }
+}
+
+/// Sur un grand disque, le journal reste à la mesure de ce qui est vivant, et chaque écriture reste courte.
+#[test]
+fn journal_court_sur_un_grand_disque() {
+    let mut m = Magasin::formater(Disque::new(20_000), [3; 16], 0).unwrap();
+    (m.plancher, m.pas) = (100, 8);
+    let mut h = Hasard(5);
+    let mut modele = Etats::new();
+    // De quoi garder environ 300 blocs vivants, dont beaucoup de petites valeurs jamais réécrites.
+    for k in 0..2000u32 {
+        let (c, v) = (std::format!("fixe{k}").into_bytes(), std::vec![k as u8; 200]);
+        m.ecrire(&[Op::Poser(&c, &v)], 0).unwrap();
+        modele.insert(c, v);
+    }
+    let mut plus_long = 0;
+    let mut plus_gros_pas = 0;
+    for n in 0..12_000u64 {
+        let c = std::format!("mobile{}", h.sous(60)).into_bytes();
+        let v = std::vec![n as u8; h.sous(9000) as usize];
+        let avant = m.s.ecrits;
+        m.ecrire(&[Op::Poser(&c, &v)], n).unwrap();
+        plus_gros_pas = plus_gros_pas.max(m.s.ecrits - avant);
+        modele.insert(c, v);
+        if n > 3000 {
+            plus_long = plus_long.max(m.etat().utilises);
+        }
+    }
+    let vivant = m.vivant();
+    assert!(vivant > 150 && plus_long < 3 * vivant, "journal {plus_long} pour {vivant} vivants");
+    assert!(plus_gros_pas < 40, "{plus_gros_pas} blocs en une écriture");
+    let modele = Modele { cles: modele, instantanes: BTreeMap::new() };
+    verifier(&mut m, &modele);
+    let d = m.fermer();
+    verifier(&mut Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap(), &modele);
+}
+
+/// Un magasin plein le dit (sans tourner en rond), et redevient utilisable quand on supprime.
+#[test]
+fn plein_puis_vide() {
+    for pas in [2, 1024] {
+        let mut m = Magasin::formater(Disque::new(130), [3; 16], 0).unwrap();
+        m.pas = pas;
+        let mut n = 0u32;
+        while m.ecrire(&[Op::Poser(std::format!("k{n}").as_bytes(), &[n as u8; 4000])], 0).is_ok() {
+            n += 1;
+            assert!(n < 130);
+        }
+        assert!(n > 100, "{n}");
+        assert_eq!(m.ecrire(&[Op::Poser(b"x", &[1; 4000])], 0), Err(Erreur::Plein));
+        m.supprimer_beaucoup(n / 2);
+        for i in 0..200u32 {
+            m.ecrire(&[Op::Poser(b"encore", &[i as u8; 4000])], 0).unwrap();
+        }
+        assert_eq!(m.lire(std::format!("k{}", n - 1).as_bytes()).unwrap().as_deref(), Some(&[(n - 1) as u8; 4000][..]));
+    }
+}
+
+impl Magasin<Disque> {
+    fn supprimer_beaucoup(&mut self, n: u32) {
+        let cles: Vec<Vec<u8>> = (0..n).map(|k| std::format!("k{k}").into_bytes()).collect();
+        let ops: Vec<Op> = cles.iter().map(|c| Op::Supprimer(c)).collect();
+        // Plein : la place gardée sert à supprimer.
+        self.ecrire_ops(&ops, 0, true).unwrap();
+    }
+}
+
+/// La copie d'une installation : tout y est (instantanés compris), sur un disque plus grand, pareil ou plus petit.
+#[test]
+fn copier_en_changeant_de_taille() {
+    let mut h = Hasard(31);
+    let mut m = Magasin::formater(Disque::new(300), [8; 16], 77).unwrap();
+    let mut modele = Modele { cles: Etats::new(), instantanes: BTreeMap::new() };
+    for n in 0..900u64 {
+        let k = h.sous(25) as usize;
+        let (c, v) = (std::format!("cle{k}").into_bytes(), valeur(&mut h, k, n));
+        m.ecrire(&[Op::Poser(&c, &v)], n).unwrap();
+        modele.cles.insert(c, v);
+        if n == 850 || n == 880 {
+            modele.instantanes.insert(m.instantane("garde", n).unwrap(), modele.cles.clone());
+        }
+    }
+    verifier(&mut m, &modele);
+    for blocs in [5000, 300, 290] {
+        let mut d = Disque::new(blocs);
+        let ecrits = m.copier(&mut d, [9; 16]).unwrap();
+        assert!(ecrits <= m.etat().utilises + 2);
+        let mut c = Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap();
+        assert_eq!((c.etat().blocs, c.etat().numero, c.date_creation(), c.identifiant()), (blocs as u64, m.etat().numero, 77, [9; 16]));
+        verifier(&mut c, &modele);
+        // La copie vit sa vie.
+        let mut suite = modele.clone();
+        for n in 0..600u64 {
+            let k = h.sous(25) as usize;
+            let (cle, v) = (std::format!("cle{k}").into_bytes(), valeur(&mut h, k, n));
+            match c.ecrire(&[Op::Poser(&cle, &v)], n) {
+                Ok(_) => drop(suite.cles.insert(cle, v)),
+                Err(e) => assert_eq!((e, blocs < 1000), (Erreur::Plein, true)),
+            }
+        }
+        verifier(&mut c, &suite);
+        let d = c.fermer();
+        verifier(&mut Magasin::ouvrir(Disque { vue: d.sur.clone(), ..d }).unwrap(), &suite);
+    }
+    // L'original n'a pas bougé ; trop petit : refusé avant d'écrire.
+    verifier(&mut m, &modele);
+    let mut d = Disque::new(70);
+    assert_eq!((m.copier(&mut d, [9; 16]), d.ecrits), (Err(Erreur::TropPetit), 0));
+}
+
+/// Une nouvelle copie du même monde par-dessus une ancienne, plus avancée : rien de l'ancienne ne revient.
+#[test]
+fn recopier_par_dessus_une_ancienne_copie() {
+    let mut m = Magasin::formater(Disque::new(128), [8; 16], 0).unwrap();
+    m.ecrire(&[Op::Poser(b"a", b"cle USB")], 0).unwrap();
+    let mut d = Disque::new(1000);
+    m.copier(&mut d, [1; 16]).unwrap();
+    let mut c = Magasin::ouvrir(d).unwrap();
+    for i in 0..50u8 {
+        c.ecrire(&[Op::Poser(b"a", &[i])], 0).unwrap();
+    }
+    let mut d = c.fermer();
+    m.copier(&mut d, [2; 16]).unwrap();
+    let mut c = Magasin::ouvrir(d).unwrap();
+    assert_eq!((c.lire(b"a").unwrap().as_deref(), c.etat().numero), (Some(&b"cle USB"[..]), 1));
+}
+
+/// Une copie coupée n'importe où : pas un magasin, ou la copie entière.
+#[test]
+fn copie_coupee() {
+    let mut h = Hasard(12);
+    let mut m = Magasin::formater(Disque::new(200), [8; 16], 0).unwrap();
+    for i in 0..60u32 {
+        m.ecrire(&[Op::Poser(std::format!("k{}", i % 20).as_bytes(), &[i as u8; 5000])], 0).unwrap();
+    }
+    let total = m.etat().utilises + 6;
+    let (mut entieres, mut rien) = (0, 0);
+    for reste in 0..total {
+        // Sur un disque où une ancienne copie traîne.
+        let mut d = Disque::new(400);
+        m.copier(&mut d, [1; 16]).unwrap();
+        d.reste = Some(reste);
+        let fini = m.copier(&mut d, [2; 16]).is_ok();
+        match Magasin::ouvrir(d.couper(&mut h)) {
+            Ok(mut c) => {
+                assert_eq!(c.cles(b"").len(), 20);
+                assert_eq!(c.lire(b"k19").unwrap().as_deref(), Some(&[59u8; 5000][..]));
+                entieres += 1;
+            }
+            Err(e) => {
+                assert!(!fini && matches!(e, Erreur::PasUnMagasin | Erreur::Corrompu), "{e:?}");
+                rien += 1;
+            }
+        }
+    }
+    assert!(entieres > 0 && rien > total as u32 / 2, "{entieres} {rien}");
+}
+
+/// Effacer le passé ne parcourt pas un disque immense où le journal n'est jamais allé.
+#[test]
+fn effacer_sur_un_grand_disque() {
+    let blocs = TRAINE as usize + 20_000;
+    let mut m = Magasin::formater(Disque::new(blocs), [8; 16], 0).unwrap();
+    m.ecrire(&[Op::Poser(b"a", b"SECRET-EN-CLAIR")], 0).unwrap();
+    m.ecrire(&[Op::Poser(b"a", b"scelle")], 0).unwrap();
+    let n = m.effacer_passe(0).unwrap();
+    assert!(n > TRAINE && n < TRAINE + 100, "{n}");
+    let d = m.fermer();
+    assert!(!d.sur[..100].iter().any(|b| b.windows(15).any(|w| w == b"SECRET-EN-CLAIR")));
+}
+
+/// Essaie toutes les graines, sur six cœurs.
+fn toutes_les_graines(n: u64, essai: impl Fn(u64) + Sync) {
+    let suivante = std::sync::atomic::AtomicU64::new(1);
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                loop {
+                    let graine = suivante.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if graine > n {
+                        break;
+                    }
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| essai(graine))).is_err() {
+                        panic!("graine {graine}");
+                    }
+                }
+            });
+        }
+    });
 }
 
 /// Longue chasse aux cas rares (`cargo test -- --ignored`).
 #[test]
 #[ignore]
 fn coupures_nombreuses() {
-    for graine in 1..=300u64 {
-        coupures(graine * 104729 + 17, 64 + (graine as usize % 5) * 60, 1500);
-    }
+    toutes_les_graines(300, |graine| coupures(graine * 104729 + 17, 64 + (graine as usize % 5) * 60, 1500, None));
+}
+
+#[test]
+#[ignore]
+fn coupures_nombreuses_par_petits_pas() {
+    toutes_les_graines(300, |graine| {
+        let blocs = [100, 180, 400, 2000][graine as usize % 4];
+        coupures(graine * 86969 + 5, blocs, 1500, Some((10 + graine % 90, 1 + graine % 13)));
+    });
 }
