@@ -493,12 +493,11 @@ impl Habitants {
 /// Au démarrage du monde : la session, les accès des coffres et des machines, le journal de sécurité.
 pub fn ouvrir(e: &mut Etat, session: Option<Session>) {
     let liste = surete::cles(comptes::PREFIXE_ACCES).unwrap_or_default();
-    for cle in sauvegarde::lire_cles(&liste) {
-        let Some(p) = monde::documents::decoder_position(cle, comptes::PREFIXE_ACCES) else { continue };
-        if let Some(a) = surete::lire(cle).ok().flatten().and_then(|v| Acces::decoder(&v)) {
+    surete::lire_liste(&liste, |cle, v| {
+        if let (Some(p), Some(a)) = (monde::documents::decoder_position(cle, comptes::PREFIXE_ACCES), Acces::decoder(&v)) {
             e.h.acces.insert(p, a);
         }
-    }
+    });
     let Some(session) = session else { return };
     e.h.journal = surete::lire(comptes::CLE_JOURNAL).ok().flatten().map(|v| comptes::decoder_journal(&v)).unwrap_or_default();
     for ev in session.evenements {

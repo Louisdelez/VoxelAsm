@@ -169,6 +169,7 @@ pub fn lancer(infos: &InfosDemarrage, volume: Option<&Arc<Volume>>) -> bool {
         dossier_creer: s_dossier_creer,
         supprimer: s_supprimer,
         maison: s_maison,
+        magasin_lire_liste: s_magasin_lire_liste,
     }));
     journal!("Monde : MONDE.ELF charge ({} Kio), entree {:#x}\n", d.len() / 1024, entree);
     ACTIF.store(true, Ordering::Release);
@@ -350,6 +351,18 @@ extern "sysv64" fn s_magasin_cles(prefixe: *const u8, n: usize, tampon: *mut u8,
         d.extend_from_slice(&c);
     }
     rendre(&d, tampon, capacite)
+}
+
+extern "sysv64" fn s_magasin_lire_liste(cles: *const u8, n: usize, f: services::RecevoirValeur, contexte: *mut u8) -> i64 {
+    let mut reste = octets(cles, n);
+    let suite = core::iter::from_fn(|| {
+        let (l, d) = reste.split_first_chunk::<2>()?;
+        let (cle, d) = d.split_at_checked(usize::from(u16::from_le_bytes(*l)))?;
+        reste = d;
+        Some(cle)
+    });
+    crate::magasin::avec(|m| m.lire_liste(suite, &mut |c, v| f(contexte, c.as_ptr(), c.len(), v.as_ptr(), v.len())))
+        .map_or(services::SANS_MAGASIN, |n| n as i64)
 }
 
 extern "sysv64" fn s_magasin_instantane(nom: *const u8, n: usize, garder: u32) -> i64 {

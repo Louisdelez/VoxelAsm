@@ -42,7 +42,7 @@ pub struct Reprise {
 }
 
 // Tout passe par le magasin chiffré.
-use crate::surete::{cles, ecrire, lire};
+use crate::surete::{cles, ecrire, lire, lire_liste};
 
 fn noter_etat() {
     let mut e = EtatMagasin::default();
@@ -98,22 +98,20 @@ pub fn reprendre(habitant: Option<&str>, nouvelle: impl FnOnce() -> (u32, Partie
     let mut colonnes = Vec::new();
     let liste = cles(sauvegarde::PREFIXE_COLONNES).unwrap_or_default();
     let mut blocs = 0;
-    for cle in sauvegarde::lire_cles(&liste) {
-        let (Some(c), Ok(Some(v))) = (sauvegarde::decoder_cle_colonne(cle), lire(cle)) else { continue };
-        if let Some(m) = sauvegarde::decoder_colonne(&v) {
+    lire_liste(&liste, |cle, v| {
+        if let (Some(c), Some(m)) = (sauvegarde::decoder_cle_colonne(cle), sauvegarde::decoder_colonne(&v)) {
             blocs += m.len();
             colonnes.push((c, m));
         }
-    }
+    });
     let joueur = lire(&cle("joueur", sauvegarde::CLE_JOUEUR)).ok().flatten().as_deref().and_then(EtatJoueur::decoder);
     let mut coffres = Vec::new();
     let liste = cles(sauvegarde::PREFIXE_COFFRES).unwrap_or_default();
-    for cle in sauvegarde::lire_cles(&liste) {
-        let (Some(p), Ok(Some(v))) = (sauvegarde::decoder_cle_coffre(cle), lire(cle)) else { continue };
-        if let Some(inv) = Inventaire::relire(&v) {
+    lire_liste(&liste, |cle, v| {
+        if let (Some(p), Some(inv)) = (sauvegarde::decoder_cle_coffre(cle), Inventaire::relire(&v)) {
             coffres.push((p, inv));
         }
-    }
+    });
     let bureau = reprendre_bureau();
     // Un instantané à chaque démarrage (les 8 derniers restent) : on peut revenir à une partie d'avant.
     let instantane = (s().magasin_instantane)(b"demarrage".as_ptr(), 9, 8);

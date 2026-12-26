@@ -285,6 +285,8 @@ fn sceller(t: &mut [u8]) {
     e32(t, 56, somme);
 }
 
+/// Deux valeurs séparées d'au plus tant de blocs sont lues ensemble ([`Magasin::lire_liste`]).
+const TROU: u64 = 16;
 /// Blocs lus d'un coup pendant la relecture du journal.
 const AVANCE: u64 = 256;
 
@@ -485,6 +487,52 @@ impl<S: Support> Magasin<S> {
     pub fn lire(&mut self, cle: &[u8]) -> Resultat<Option<Vec<u8>>> {
         let version = self.index.get(cle).and_then(|e| e.versions.last().copied());
         self.lire_version(version)
+    }
+
+    /// Donne à `f` la valeur de chacune de ces clés (celles qui existent), dans l'ordre du disque et non de la liste :
+    /// les valeurs voisines sont lues d'un coup, ce qui évite un accès au disque par clé. Une valeur illisible est
+    /// passée. Rend le nombre de valeurs données.
+    pub fn lire_liste<'a>(&mut self, cles: impl Iterator<Item = &'a [u8]>, f: &mut dyn FnMut(&[u8], &[u8])) -> usize {
+        let mut lieux: Vec<(Lieu, &[u8])> = cles
+            .filter_map(|c| self.index.get(c).and_then(|e| e.versions.last()).filter(|v| !v.supprime).map(|v| (v.lieu, c)))
+            .collect();
+        lieux.sort_unstable_by_key(|(l, _)| (l.v, l.octet));
+        // Les blocs d'une valeur : [premier, fin[.
+        let place = |l: &Lieu| {
+            let premier = l.v + u64::from(l.octet) / BLOC as u64;
+            (premier, (l.v + (u64::from(l.octet) + u64::from(l.longueur)).div_ceil(BLOC as u64)).max(premier + 1))
+        };
+        let mut donnees = 0;
+        let mut t: Vec<u8> = Vec::new();
+        let mut i = 0;
+        while i < lieux.len() {
+            let (debut, mut fin) = place(&lieux[i].0);
+            let mut j = i + 1;
+            while j < lieux.len() {
+                let (a, b) = place(&lieux[j].0);
+                if a > fin + TROU || b.max(fin) - debut > AVANCE {
+                    break;
+                }
+                fin = fin.max(b);
+                j += 1;
+            }
+            t.resize((fin - debut) as usize * BLOC, 0);
+            let lu = self.lire_v(debut, &mut t).is_ok();
+            for (l, cle) in &lieux[i..j] {
+                if lu {
+                    let o = (l.v * BLOC as u64 + u64::from(l.octet) - debut * BLOC as u64) as usize;
+                    f(cle, &t[o..o + l.longueur as usize]);
+                } else if let Ok(v) = self.lire_lieu(*l) {
+                    // Un secteur abîmé ne fait pas perdre les valeurs voisines.
+                    f(cle, &v);
+                } else {
+                    continue;
+                }
+                donnees += 1;
+            }
+            i = j;
+        }
+        donnees
     }
 
     /// La valeur d'une clé dans un instantané.

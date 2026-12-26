@@ -29,11 +29,14 @@ struct Disque {
     reste: Option<u64>,
     coupe: bool,
     ecrits: u64,
+    lectures: u64,
+    /// Bloc illisible.
+    abime: Option<u64>,
 }
 
 impl Disque {
     fn new(blocs: usize) -> Disque {
-        Disque { sur: vec![[0; BLOC]; blocs], vue: vec![[0; BLOC]; blocs], attente: Vec::new(), reste: None, coupe: false, ecrits: 0 }
+        Disque { sur: vec![[0; BLOC]; blocs], vue: vec![[0; BLOC]; blocs], attente: Vec::new(), reste: None, coupe: false, ecrits: 0, lectures: 0, abime: None }
     }
 
     /// La coupure : un disque neuf avec ce qui est sûr, plus une partie de ce qui attendait.
@@ -53,7 +56,7 @@ impl Disque {
                 _ => {}
             }
         }
-        Disque { vue: sur.clone(), sur, attente: Vec::new(), reste: None, coupe: false, ecrits: self.ecrits }
+        Disque { vue: sur.clone(), sur, attente: Vec::new(), reste: None, coupe: false, ecrits: self.ecrits, lectures: 0, abime: None }
     }
 }
 
@@ -62,6 +65,10 @@ impl Support for Disque {
         self.sur.len() as u64
     }
     fn lire(&mut self, bloc: u64, t: &mut [u8]) -> bool {
+        self.lectures += 1;
+        if self.abime.is_some_and(|b| (bloc..bloc + (t.len() / BLOC) as u64).contains(&b)) {
+            return false;
+        }
         for (k, morceau) in t.chunks_mut(BLOC).enumerate() {
             morceau.copy_from_slice(&self.vue[bloc as usize + k]);
         }
@@ -582,6 +589,45 @@ fn copier_en_changeant_de_taille() {
     verifier(&mut m, &modele);
     let mut d = Disque::new(70);
     assert_eq!((m.copier(&mut d, [9; 16]), d.ecrits), (Err(Erreur::TropPetit), 0));
+}
+
+/// Une liste de clés lue d'un coup donne les mêmes valeurs qu'une par une, en bien moins de lectures ; un bloc
+/// illisible ne fait perdre que les valeurs qui y sont.
+#[test]
+fn lire_une_liste() {
+    let mut h = Hasard(8);
+    let mut m = Magasin::formater(Disque::new(700), [8; 16], 0).unwrap();
+    let mut modele = Etats::new();
+    // Assez pour que le journal fasse le tour.
+    for n in 0..2500u64 {
+        let k = h.sous(300) as usize;
+        let c = std::format!("cle{k}").into_bytes();
+        if h.sous(9) == 0 {
+            m.ecrire(&[Op::Supprimer(&c)], n).unwrap();
+            modele.remove(&c);
+        } else {
+            let v = valeur(&mut h, k, n);
+            m.ecrire(&[Op::Poser(&c, &v)], n).unwrap();
+            modele.insert(c, v);
+        }
+    }
+    assert!(m.fin > m.l, "le journal n'a pas fait le tour");
+    let toutes: Vec<Vec<u8>> = (0..310).map(|k| std::format!("cle{k}").into_bytes()).collect();
+    let mut lire = |m: &mut Magasin<Disque>| {
+        let mut vu = Etats::new();
+        let n = m.lire_liste(toutes.iter().map(Vec::as_slice), &mut |c, v| assert!(vu.insert(c.to_vec(), v.to_vec()).is_none()));
+        assert_eq!(n, vu.len());
+        vu
+    };
+    m.s.lectures = 0;
+    assert_eq!(lire(&mut m), modele);
+    assert!(m.s.lectures * 10 < modele.len() as u64, "{} lectures", m.s.lectures);
+    // Le bloc d'une valeur abîmé.
+    let lieu = m.index[modele.iter().find(|(_, v)| v.len() > 10).unwrap().0].versions.last().unwrap().lieu;
+    m.s.abime = Some(m.reel(lieu.v + u64::from(lieu.octet) / BLOC as u64));
+    let vu = lire(&mut m);
+    assert!(vu.len() < modele.len() && vu.len() > modele.len() - 30, "{} sur {}", vu.len(), modele.len());
+    assert!(vu.iter().all(|(c, v)| modele[c] == *v));
 }
 
 /// Une nouvelle copie du même monde par-dessus une ancienne, plus avancée : rien de l'ancienne ne revient.

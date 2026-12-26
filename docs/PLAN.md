@@ -742,6 +742,14 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   de 23 s à 3,3 s et l'installation de 81 s à 16 s. Une clé USB reste vers 30 Mo/s dans QEMU.
   Le test complet : 572/572.
 
+  **Entrer vite dans un monde très construit (fait).** Mesuré avec des villes fabriquées (maisons à deux étages,
+  coffres, circuits) : le jeu n'en souffre pas (57 images/s au milieu de 25 600 zones et 21 millions de blocs
+  changés), mais l'entrée lisait chaque zone, coffre et accès un par un. Ils sont maintenant lus dans l'ordre du
+  disque, les voisins d'un coup (`Magasin::lire_liste`, service `magasin_lire_liste`). Avec le processeur du Mac :
+  25 600 zones et 6 399 coffres, 8,3 s → 2,6 s ; 4 096 zones, 3,3 s → 1,7 s. Sans instructions AES (le processeur par
+  défaut de QEMU), déchiffrer domine : 5,6 s au lieu de 12 pour la grande ville. Le test
+  complet : 572/572.
+
   Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger
   un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;

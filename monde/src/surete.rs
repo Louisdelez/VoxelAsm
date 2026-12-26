@@ -84,22 +84,40 @@ pub fn lire_brut(cle: &[u8]) -> Result<Option<Vec<u8>>, i64> {
 
 /// Une valeur, ouverte ; une valeur qui n'est pas du monde (non scellée, abîmée, d'une autre clé) est absente.
 pub fn lire(cle: &[u8]) -> Result<Option<Vec<u8>>, i64> {
-    let Some(v) = lire_brut(cle)? else { return Ok(None) };
-    if comptes::en_clair(cle) {
-        return Ok(Some(v));
+    Ok(lire_brut(cle)?.and_then(|v| desceller(cle, &v)))
+}
+
+/// La valeur de chacune de ces clés (comme les rend [`cles`]), ouverte et donnée à `f` dans l'ordre du disque : bien
+/// plus rapide qu'une par une. Celles que [`lire`] dirait absentes sont passées. `f` ne se sert pas du magasin.
+pub fn lire_liste<F: FnMut(&[u8], Vec<u8>)>(liste: &[u8], mut f: F) {
+    extern "sysv64" fn recevoir<F: FnMut(&[u8], Vec<u8>)>(f: *mut u8, cle: *const u8, n: usize, valeur: *const u8, taille: usize) {
+        // SAFETY: `f` est la fermeture passée plus bas, vivante et à nous seuls pendant l'appel ; le noyau donne des
+        // tranches valables jusqu'au retour.
+        let (f, cle, v) = unsafe { (&mut *f.cast::<F>(), core::slice::from_raw_parts(cle, n), core::slice::from_raw_parts(valeur, taille)) };
+        if let Some(o) = desceller(cle, v) {
+            f(cle, o);
+        }
     }
-    if let Some(o) = sceau().and_then(|s| s.ouvrir(cle, &v)) {
-        return Ok(Some(o));
+    (s().magasin_lire_liste)(liste.as_ptr(), liste.len(), recevoir::<F>, (&raw mut f).cast());
+}
+
+/// Ouvre une valeur lue du magasin.
+fn desceller(cle: &[u8], v: &[u8]) -> Option<Vec<u8>> {
+    if comptes::en_clair(cle) {
+        return Some(v.to_vec());
+    }
+    if let Some(o) = sceau().and_then(|s| s.ouvrir(cle, v)) {
+        return Some(o);
     }
     if MIGRATION.load(Ordering::Relaxed) || !ouvert() {
         // Un monde qui n'est pas encore (ou pas encore tout) chiffré.
-        return Ok((!ouvert() || !comptes::scellee(&v)).then_some(v));
+        return (!ouvert() || !comptes::scellee(v)).then(|| v.to_vec());
     }
     if REFUSEES.fetch_add(1, Ordering::Relaxed) < 8 {
-        journal!("Surete : valeur refusee ({}) : {}\n", if comptes::scellee(&v) { "sceau faux" } else { "pas scellee" }, crate::jeu::ascii(&alloc::string::String::from_utf8_lossy(cle)));
+        journal!("Surete : valeur refusee ({}) : {}\n", if comptes::scellee(v) { "sceau faux" } else { "pas scellee" }, crate::jeu::ascii(&alloc::string::String::from_utf8_lossy(cle)));
         crate::habitants::alerte(alloc::format!("valeur refusée dans le magasin : {}", alloc::string::String::from_utf8_lossy(cle)));
     }
-    Ok(None)
+    None
 }
 
 /// Les clés de ce préfixe (longueur u16, octets, à la suite).

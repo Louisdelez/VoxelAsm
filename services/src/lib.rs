@@ -8,7 +8,7 @@
 #![no_std]
 
 /// Marque en tête de [`Services`] : change quand la structure change.
-pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMONDA");
+pub const MAGIE: u64 = u64::from_le_bytes(*b"VOXMONDB");
 /// L'anneau de sortie du son (trames de 48 kHz) : [`Services::son_place`] rend ce qui y est libre.
 pub const SON_ANNEAU: usize = 12_288;
 
@@ -260,7 +260,14 @@ pub struct Services {
     /// Les maisons des habitants (voir le module `maison`) : `nom` est celui de l'habitant ; rend 0 ou plus, ou
     /// une erreur négative ([`ABSENT`], [`ERREUR`], [`PLEIN`]).
     pub maison: extern "sysv64" fn(op: u32, nom: *const u8, longueur: usize, k: u64, tampon: *mut u8, taille: usize) -> i64,
+    /// Les valeurs de plusieurs clés (`cles` : comme les rend `magasin_cles`), lues dans l'ordre du disque et
+    /// données une à une à `f` (qui reçoit `contexte`, et ne doit pas se servir du magasin). Celles qui manquent
+    /// ou sont illisibles sont passées. Rend le nombre de valeurs données, ou [`SANS_MAGASIN`].
+    pub magasin_lire_liste: extern "sysv64" fn(cles: *const u8, longueur: usize, f: RecevoirValeur, contexte: *mut u8) -> i64,
 }
+
+/// Reçoit une valeur du magasin : contexte, clé, valeur.
+pub type RecevoirValeur = extern "sysv64" fn(contexte: *mut u8, cle: *const u8, longueur: usize, valeur: *const u8, taille: usize);
 
 /// Les opérations du service `maison` : le dossier personnel d'un habitant est un volume que le noyau tient en
 /// mémoire, et que le monde remplit et range par morceaux de [`maison::MORCEAU`] octets.
