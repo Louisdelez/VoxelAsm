@@ -141,7 +141,8 @@ fin_seule() {
     arreter
 }
 
-# lancer NOM IMAGE MACHINE MÉMOIRE [ARGUMENTS QEMU…] : démarre QEMU en arrière-plan
+# lancer NOM IMAGE MACHINE MÉMOIRE [ARGUMENTS QEMU…] : démarre QEMU en arrière-plan (PAR_USB=1 : l'image est une clé
+# USB derrière un concentrateur, comme sur une vraie machine, au lieu d'un disque SATA)
 lancer() {
     nom=$1; img=$2; machine=$3; memoire=$4; shift 4
     rm -f "$SOCK"
@@ -149,9 +150,11 @@ lancer() {
     [ "$nom" = redemarrage ] && reboot=-no-reboot
     instantane=,snapshot=on
     [ "${PERSISTANT:-}" = 1 ] && instantane=
+    systeme="-drive format=raw,file=$OUT/$img.img$instantane"
+    [ "${PAR_USB:-}" = 1 ] && systeme="-device qemu-xhci,id=hote -device usb-hub,bus=hote.0,port=1
+        -drive if=none,id=sys,format=raw,file=$OUT/$img.img$instantane -device usb-storage,bus=hote.0,port=1.2,drive=sys,bootindex=0"
     "$QEMU" -machine "$machine" -accel "$ACCEL" -smp "$SMP" -m "$memoire" -net none -display none $reboot \
-        -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" \
-        -drive format=raw,file="$OUT/$img.img$instantane" \
+        -drive if=pflash,format=raw,readonly=on,file="$FIRMWARE" $systeme \
         -serial file:"$OUT/$nom.log" \
         -monitor unix:"$SOCK",server,nowait "$@" &
     QEMU_PID=$!
@@ -595,6 +598,19 @@ gpt -r show "$OUT/installe-a-cote.img" >> "$OUT/installe-a-cote2.log" 2>&1 || tr
 
 # (« VAR=x fonction » garde VAR ensuite dans le sh de macOS : ce qu'ont laissé les sections d'avant est oublié.)
 unset PREP GARDER PERSISTANT
+# Démarré depuis une clé USB, derrière un concentrateur (elle n'est reconnue qu'après le démarrage du noyau) : le
+# monde l'attend, y est enregistré, et repris au démarrage suivant ; les programmes y sont trouvés. Le second
+# démarrage a aussi un disque interne avec un autre monde : c'est celui de la clé qui compte.
+image usb ""
+PAR_USB=1; PERSISTANT=1
+lancer usb1 usb q35 512
+attendre "$OUT/usb1.log" "Monde : [0-9]+ images/s"
+attendre "$OUT/usb1.log" "\[bonjour\] /SYSTEME contient"
+arreter
+lancer usb2 usb q35 512 -drive format=raw,file="$OUT/ancien.img",snapshot=on
+attendre "$OUT/usb2.log" "Monde : [0-9]+ images/s"
+arreter
+unset PAR_USB PERSISTANT
 # Le terminal posé dans le monde, de vraies touches : ls, vi (Ctrl + Échap : Échap pour lui), cat, puis Échap.
 image terminal "test-terminal sans-programmes"
 PERSISTANT=1 lancer terminal terminal q35 512
@@ -1126,6 +1142,12 @@ for mode in entier entier4k a-cote; do
     verifier installe-${mode}2 "ETAT.TXT : actif A" "installation $mode : emplacement A actif"
     verifier installe-${mode}2 "Volume EFI : fsck_msdos sans erreur" "installation $mode : volume EFI vérifié par fsck_msdos"
 done
+verifier usb1 "Disque de demarrage : arrive apres [0-9]+ ms" "clé USB : le noyau attend le disque de démarrage"
+verifier usb1 "Volume de demarrage : VOXELASM" "clé USB : volume de démarrage retrouvé"
+verifier usb1 "\[bonjour\] /SYSTEME contient" "clé USB : programmes lancés depuis la clé"
+verifier usb1 "Monde : nouvelle partie, enregistree dans le magasin" "clé USB : le monde est enregistré sur la clé"
+verifier usb2 "Monde : partie reprise" "clé USB : monde repris au démarrage suivant"
+verifier usb2 "Securite : essai : entree" "clé USB : son habitant y entre"
 for mode in entier entier4k; do
     verifier installe-${mode}1 "Magasin : prepare \(neuf\), disque 1 partition 2, [0-9,]+ Mo" "installation $mode : le monde de la clé est petit"
     verifier installe-${mode}2 "Magasin : ouvert, disque 0 partition 2, 9,7 Go" "installation $mode : le monde copié prend tout le disque"

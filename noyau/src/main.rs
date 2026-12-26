@@ -401,12 +401,22 @@ fn sommeil(_: usize) {
     journal!("Sommeil : 500 ms demandees, {} ms mesurees\n", mesure);
 }
 
+/// Le temps laissé à une clé USB de démarrage pour se faire connaître.
+const ATTENTE_DEMARRAGE_MS: u64 = 15_000;
+
 /// Partitions et volumes FAT32 des disques trouvés au démarrage ; rend le volume de démarrage s'il est retrouvé.
 fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
     for d in disques::liste() {
         if d.partition.is_none() {
             stockage::brancher(&d);
         }
+    }
+    // Démarré depuis une clé USB : sans elle, ni monde enregistré, ni programmes, ni mises à jour.
+    let debut = horloge::ms();
+    if !stockage::attendre_demarrage(0) && xhci::nombre() > 0 {
+        afficher!("En attente du disque de démarrage (USB)…\n");
+        let venu = stockage::attendre_demarrage(ATTENTE_DEMARRAGE_MS);
+        journal!("Disque de demarrage : {} apres {} ms\n", if venu { "arrive" } else { "absent" }, horloge::ms() - debut);
     }
     let demarrage = stockage::chercher_demarrage(&infos.volume);
     for (v, disque) in stockage::volumes() {
@@ -423,7 +433,10 @@ fn volumes(infos: &InfosDemarrage) -> Option<alloc::sync::Arc<fat::Volume>> {
     }
     match &demarrage {
         Some(v) => journal!("Volume de demarrage : {}\n", v.nom),
-        None => afficher!("Volume de démarrage introuvable\n"),
+        None => {
+            afficher!("Volume de démarrage introuvable\n");
+            journal!("Volume de demarrage introuvable\n");
+        }
     }
     demarrage
 }

@@ -750,6 +750,14 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   défaut de QEMU), déchiffrer domine : 5,6 s au lieu de 12 pour la grande ville. Le test
   complet : 572/572.
 
+  **Démarrer depuis une clé USB (corrigé).** En préparant le premier essai sur une vraie machine, la clé démarrée comme
+  telle (QEMU, port USB 3) a montré un défaut que les disques SATA et NVMe des essais cachaient : une clé n'est
+  reconnue qu'un moment après le départ du noyau, qui ne l'attendait pas. Le monde partait sans magasin (rien
+  d'enregistré), sans programmes ni mises à jour. Le noyau attend maintenant le disque de démarrage (15 s au plus) ;
+  sans disque, le monde le dit. Un disque n'est plus jamais exploré deux fois. Deux démarrages depuis une clé derrière
+  un concentrateur sont dans le test complet : 578/578. Vérifié aussi : deux disques internes d'un autre système restent
+  identiques à l'octet près.
+
   Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger
   un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;

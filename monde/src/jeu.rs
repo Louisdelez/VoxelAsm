@@ -466,6 +466,9 @@ pub fn jouer() -> ! {
     if e.h.actif && enregistreur::present() {
         crate::maisons::lancer();
     }
+    if !enregistreur::present() {
+        e.message = Some((String::from("Attention : aucun disque pour ce monde, rien ne sera enregistré"), 15.0));
+    }
     bureau::preparer(&mut e);
     crate::courant::charger(&mut e);
     bureau::bruler_vieux(&mut e);

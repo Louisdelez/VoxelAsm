@@ -247,7 +247,8 @@ moteur abîmé, panique pendant l'essai), installation (disque NVMe vide, à sec
 disque démarre seul par son entrée UEFI, variables du firmware dans une mémoire flash qu'on écrit), habitants (écran d'accueil au clavier, mauvais
 mot de passe, essai des comptes, rien de lisible dans le magasin, ancien monde chiffré), programmes d'essai (Rust et C : fils, fautes isolées, fichiers, canaux, mémoire
 partagée, signaux, droits ; option `sans-programmes` pour ne pas les lancer), bouton d'alimentation qui éteint
-la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, extinction, redémarrage et écran
+la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`, démarrage depuis une clé USB
+derrière un concentrateur (`PAR_USB=1`), extinction, redémarrage et écran
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
 Ses démarrages se font en trois séries à la fois (`serie_a`, `serie_b`, `serie_c` ; `SERIES=1` : l'une après
 l'autre), chacune avec son moniteur, ses ports et son dossier de travail ; les vérifications viennent après, sur les

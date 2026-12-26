@@ -6,12 +6,14 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use demarrage::VolumeDemarrage;
 
 use crate::disques::{self, Disque};
 use crate::fat::{self, Volume};
 use crate::partitions::{self, Partition};
+use crate::taches::Signal;
 use crate::verrou::{UneFois, Verrou};
 
 struct Monte {
@@ -23,6 +25,11 @@ static MONTES: Verrou<Vec<Monte>> = Verrou::new(Vec::new());
 static DEMARRAGE: UneFois<Arc<Volume>> = UneFois::new();
 /// Le chemin UEFI du volume de démarrage, connu avant que les disques arrivent.
 static CHEMIN_DEMARRAGE: UneFois<VolumeDemarrage> = UneFois::new();
+/// Les disques déjà explorés (ou en train de l'être) : une clé USB arrive toute seule, par sa propre tâche.
+static EXPLORES: Verrou<Vec<u32>> = Verrou::new(Vec::new());
+/// Le disque de démarrage est exploré jusqu'au bout : volume monté, et magasin ouvert s'il en a un.
+static DEMARRAGE_PRET: AtomicBool = AtomicBool::new(false);
+static ARRIVEE: Signal = Signal::new();
 
 pub fn regler_demarrage(vd: &VolumeDemarrage) {
     CHEMIN_DEMARRAGE.poser(*vd);
@@ -35,9 +42,16 @@ fn est_demarrage(p: &Partition, vd: &VolumeDemarrage) -> bool {
         && (vd.genre_signature == 2 || p.debut == vd.debut)
 }
 
-/// Un disque entier vient d'arriver : partitions, volumes. Rend les volumes montés.
+/// Un disque entier vient d'arriver : partitions, volumes. Rend les volumes montés (aucun s'il est déjà exploré).
 pub fn brancher(d: &Arc<Disque>) -> Vec<Arc<Volume>> {
     let mut v = Vec::new();
+    {
+        let mut e = EXPLORES.prendre();
+        if e.contains(&d.numero) {
+            return v;
+        }
+        e.push(d.numero);
+    }
     let liste = partitions::explorer(d);
     // Le disque d'où le système a démarré : son magasin passe avant celui d'une clé restée branchée.
     let demarrage = CHEMIN_DEMARRAGE.lire().is_some_and(|vd| liste.iter().any(|p| est_demarrage(p, vd)));
@@ -63,12 +77,24 @@ pub fn brancher(d: &Arc<Disque>) -> Vec<Arc<Volume>> {
         MONTES.prendre().push(Monte { partition: p, volume: vol.clone() });
         v.push(vol);
     }
+    if demarrage {
+        DEMARRAGE_PRET.store(true, Ordering::Release);
+        ARRIVEE.signaler();
+    }
     v
+}
+
+/// Attend le disque de démarrage, au plus `delai_ms` : une clé USB n'est reconnue qu'un moment après le démarrage
+/// (concentrateurs, clés lentes). Rend faux s'il n'est pas venu, ou si le chargeur n'a pas su dire lequel c'est.
+pub fn attendre_demarrage(delai_ms: u64) -> bool {
+    CHEMIN_DEMARRAGE.lire().is_some_and(|vd| vd.genre_signature != 0)
+        && ARRIVEE.attendre_que(delai_ms, || DEMARRAGE_PRET.load(Ordering::Acquire))
 }
 
 /// Un disque est parti : ses volumes sont oubliés.
 pub fn retirer(numero: u32) {
     crate::magasin::retirer(numero);
+    EXPLORES.prendre().retain(|&n| n != numero);
     let mut m = MONTES.prendre();
     for x in m.iter().filter(|x| x.partition.disque.partition.is_some_and(|p| p.0 == numero) || x.partition.disque.numero == numero) {
         crate::journal!("Volume {} retiré\n", x.volume.nom);
@@ -113,6 +139,7 @@ pub fn reexplorer(numero: u32) -> Vec<Arc<Volume>> {
     }
     fat::oublier(numero);
     disques::retirer_partitions(numero);
+    EXPLORES.prendre().retain(|&n| n != numero);
     crate::journal!("Disque {} : table des partitions relue\n", numero);
     brancher(&d)
 }

@@ -41,6 +41,24 @@ d'écriture d'images : table MBR, partition 1 FAT32 de 1 Gio (le système, ses m
 `SYSTEME_MIO=…` pour une autre taille), partition 2 de 256 Mio (type 0x7F) pour le magasin du monde, préparé au premier démarrage (`make image MAGASIN_MIO=1024` pour 1 Gio). Il faut donc une clé de 2 Go au moins. Le monde y est
 enregistré en continu, il n'y a rien à « sauvegarder » : une coupure de courant perd au plus la dernière seconde.
 
+Pour écrire l'image depuis un Mac (**tout le contenu de la clé est effacé** ; se tromper de numéro efface un autre
+disque) : brancher la clé, relever son numéro avec `diskutil list external` (`/dev/disk4` par exemple : vérifier le nom
+et la taille), puis, en remplaçant `N` par ce numéro :
+
+    diskutil unmountDisk /dev/diskN
+    sudo dd if=build/voxelasm.img of=/dev/rdiskN bs=4m
+    diskutil eject /dev/diskN
+
+### Ce qu'il faut à la machine (le système)
+
+- La clé dans un port piloté par un contrôleur **USB 3** (xHCI : presque tous les ordinateurs depuis 2012 ; ses ports
+  USB 2 conviennent aussi). Un ordinateur plus ancien (USB 2 seul) démarre, mais le système n'y retrouve pas la clé :
+  au bout de 15 secondes le monde s'ouvre quand même, dit « rien ne sera enregistré », et n'a pas de programmes.
+- Un clavier et une souris USB, ou PS/2 (beaucoup de portables). Sur un Mac à puce T2, le clavier et le pavé tactile
+  intégrés ne sont pas pilotés : brancher un clavier et une souris USB.
+- Rien n'est écrit sur les disques internes, sauf si l'on y installe VoxelAsm depuis le monde, ou s'ils ont déjà une
+  partition de VoxelAsm.
+
 ## Démarrer
 
 - **PC** : brancher la clé, allumer, ouvrir le menu de démarrage (souvent F12, F11, F8 ou Échap selon

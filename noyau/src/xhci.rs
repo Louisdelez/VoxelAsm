@@ -660,6 +660,11 @@ pub fn init(f: &Fonction) -> bool {
     true
 }
 
+/// Nombre de contrôleurs USB en marche.
+pub fn nombre() -> usize {
+    CONTROLEURS.prendre().len()
+}
+
 pub fn controleur(i: usize) -> Arc<Xhci> {
     CONTROLEURS.prendre()[i].clone()
 }
