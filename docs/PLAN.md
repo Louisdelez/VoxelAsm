@@ -733,8 +733,14 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   (192 Mio au moins), par pas de 4 Mio à chaque écriture. Essais sur le Mac : 600 suites d'opérations et de coupures
   au hasard (`MAGASIN_LONG=1`), copies vers plus grand, pareil et plus petit, copies coupées à chaque bloc. Dans QEMU :
   un monde de 34 Mo devient un monde de 9,7 Go sur des disques à secteurs de 512 et de 4096 octets, et l'habitant y
-  entre. Le test complet : 572/572 (12 de plus). Le monde copié y est tout petit : un gros monde n'a été recopié que
-  sur le disque simulé du Mac.
+  entre. Le test complet : 572/572 (12 de plus).
+  Essayé à la main avec de gros mondes (130 et 800 Mio de données factices ajoutées au magasin d'une clé, avec un
+  instantané), installés sur des disques à secteurs de 512 et de 4096 octets : chaque valeur est identique à
+  l'arrivée, et après être entré dans le monde installé.
+  Cet essai a montré que toute attente d'un disque durait jusqu'au tic suivant (1 ms), même sur un cœur qui dormait :
+  la tâche repart maintenant dès l'interruption. Avec 800 Mio de données, l'ouverture du monde sur un disque NVMe passe
+  de 23 s à 3,3 s et l'installation de 81 s à 16 s. Une clé USB reste vers 30 Mo/s dans QEMU.
+  Le test complet : 572/572.
 
   Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger

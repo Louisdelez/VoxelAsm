@@ -107,7 +107,8 @@ unsafe impl Send for P {}
 static FILE: Verrou<VecDeque<P>> = Verrou::new(VecDeque::new());
 static PROCHAIN_ID: AtomicU64 = AtomicU64::new(1);
 static VIVANTES: AtomicU64 = AtomicU64::new(0);
-/// Un signal a été donné : au prochain tic, les cœurs regardent si une tâche qui attendait peut repartir.
+/// Un signal a été donné : un cœur qui dort et que l'interruption réveille, ou au prochain tic les autres, regardent
+/// si une tâche qui attendait peut repartir.
 static REVEIL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn nouvelle(nom: &'static str, pile: Option<(u64, u64)>, entree: Option<(fn(usize), usize)>) -> *mut Tache {
@@ -451,10 +452,19 @@ fn prete(t: &Tache, maintenant: u64) -> bool {
     !s.is_null() && unsafe { (*s).load(Ordering::Acquire) } != t.signal_vu.load(Ordering::Relaxed)
 }
 
-/// Tâche d'attente : arrête le cœur jusqu'à la prochaine interruption.
+/// Tâche d'attente : arrête le cœur jusqu'à la prochaine interruption. Si elle a donné un signal (un disque ou une
+/// carte réseau a fini), la tâche qui l'attendait repart tout de suite, sans attendre le tic suivant.
 pub fn attendre() -> ! {
     loop {
-        unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
+        // Interruptions coupées entre ce regard et l'arrêt (`sti` ne les permet qu'après `hlt`) : un signal donné
+        // entre les deux réveille le cœur.
+        cpu::couper_interruptions();
+        if REVEIL.load(Ordering::Relaxed) && REVEIL.swap(false, Ordering::Acquire) {
+            planifier();
+            cpu::permettre_interruptions();
+        } else {
+            unsafe { core::arch::asm!("sti", "hlt", options(nomem, nostack)) };
+        }
     }
 }
 

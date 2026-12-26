@@ -286,7 +286,7 @@ fn sceller(t: &mut [u8]) {
 }
 
 /// Blocs lus d'un coup pendant la relecture du journal.
-const AVANCE: u64 = 64;
+const AVANCE: u64 = 256;
 
 impl<S: Support> Magasin<S> {
     /// Crée un magasin vide sur le support (tout ce qui y était est perdu). `id` : identifiant au hasard.
@@ -678,8 +678,12 @@ impl<S: Support> Magasin<S> {
         if let Some((debut, mut d)) = self.avance.take() {
             let dans = |debut: u64, d: &Vec<u8>| v >= debut && v + n <= debut + (d.len() / BLOC) as u64;
             if !dans(debut, &d) {
-                d.resize(n.max(AVANCE).min(self.l) as usize * BLOC, 0);
-                if let Err(e) = self.lire_disque(v, &mut d) {
+                // La fin de ce qui est déjà lu resservira.
+                let lus = (d.len() / BLOC) as u64;
+                let garde = if v >= debut && v < debut + lus { debut + lus - v } else { 0 };
+                d.drain(..(lus - garde) as usize * BLOC);
+                d.resize(n.max(AVANCE).min(self.l).max(garde) as usize * BLOC, 0);
+                if let Err(e) = self.lire_disque(v + garde, &mut d[garde as usize * BLOC..]) {
                     self.avance = Some((0, Vec::new()));
                     return Err(e);
                 }
