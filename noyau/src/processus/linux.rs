@@ -1877,7 +1877,7 @@ fn executer(n: u64, a: [u64; 6], cadre: &Cadre, p: &Arc<Processus>) -> Result<i6
         110 => Ok(p.parent.load(Ordering::Relaxed) as i64),
         102 | 104 | 107 | 108 => Ok(0),
         // setuid, setgid… : il n'y a qu'un utilisateur, aucun droit n'en dépend.
-        105 | 106 | 113 | 114 | 115 | 116 | 117 | 119 => Ok(0),
+        105 | 106 | 113 | 114 | 115 | 116 | 117 | 119 | 122 | 123 => Ok(0),
         118 | 120 => {
             for x in &a[..3] {
                 ecrire(&e, *x, &[0; 4])?;

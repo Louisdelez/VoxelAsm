@@ -711,7 +711,9 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   signature et paquet abîmé refusés ; serveur `epoll` à un fil pour vingt clients. Le test complet : 560/560 (17 de plus).
   Il a montré un autre vieux défaut, corrigé : l'écran d'erreur n'attendait pas l'arrêt des autres cœurs, dont une
   ligne du journal pouvait couper son message.
-  Aucun vrai paquet des serveurs d'Alpine n'a encore été installé ainsi. Place : la partition du système
+  Essayé à la main avec un vrai paquet : `apk add nano` tapé sur un écran du monde prend `nano` et ses deux
+  dépendances sur le serveur d'Alpine (HTTPS), il écrit un fichier en plein écran et il est encore là, sans réseau,
+  au démarrage suivant. Place : la partition du système
   (128 Mio) a 87 Mo libres, mais une mise à jour y copie tout le système (41 Mo) avec les paquets ; au-delà d'une
   vingtaine de Mo de paquets, elle n'aurait plus la place. Assez pour de petits outils, pas pour un compilateur.
 
