@@ -124,12 +124,13 @@ $(BUILD)/programmes-c/%.o: programmes/c/%.c $(LIBC_H)
 
 # Image disque brute (MBR + partition FAT32), prête à copier sur une clé USB.
 # Table MBR : partition 1 = volume FAT32 de démarrage, partition 2 = magasin du monde (type 0x7F, vide : le
-# noyau le prépare au premier démarrage), de MAGASIN_MIO Mio.
+# noyau le prépare au premier démarrage), de MAGASIN_MIO Mio. Le système a SYSTEME_MIO Mio : ses deux emplacements,
+# les logiciels d'Alpine installés (recopiés par une mise à jour) ; sur le Mac, la place vide n'est pas occupée.
 MAGASIN_MIO ?= 256
+SYSTEME_MIO ?= 1024
 image: systeme
 	rm -f $(IMAGE) $(BUILD)/voxelasm.cdr
-	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
-		-layout NONE -size 128m -format UDTO $(BUILD)/voxelasm
+	/usr/bin/python3 -I tools/fat32.py $(ESP) $(BUILD)/voxelasm.cdr $(SYSTEME_MIO) VOXELASM
 	/usr/bin/python3 -I tools/image.py $(IMAGE) $(BUILD)/voxelasm.cdr $(MAGASIN_MIO)
 	rm -f $(BUILD)/voxelasm.cdr
 	@echo "Image prête : $(IMAGE)"
@@ -144,8 +145,7 @@ SMP ?= 4
 qemu: systeme
 	@test -x $(QEMU) || { echo "QEMU absent : lancez 'make qemu-deps'."; exit 1; }
 	rm -f $(BUILD)/qemu-fat.cdr $(if $(QEMU_NEUF),$(BUILD)/qemu.img)
-	hdiutil create -quiet -srcfolder $(ESP) -volname VOXELASM -fs "MS-DOS FAT32" \
-		-layout NONE -size 128m -format UDTO $(BUILD)/qemu-fat
+	/usr/bin/python3 -I tools/fat32.py $(ESP) $(BUILD)/qemu-fat.cdr $(SYSTEME_MIO) VOXELASM
 	/usr/bin/python3 -I tools/image.py $(BUILD)/qemu.img $(BUILD)/qemu-fat.cdr $(MAGASIN_MIO) garder
 	rm -f $(BUILD)/qemu-fat.cdr
 	$(QEMU) -machine q35 -accel $(ACCEL) -smp $(SMP) -m 256 -net none -display cocoa -serial stdio \

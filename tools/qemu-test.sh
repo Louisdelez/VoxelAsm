@@ -56,7 +56,8 @@ volume() {
 # image NOM [OPTIONS] [manuel] : clé de démarrage avec le système de build/esp, et ce texte dans
 # \VOXELASM\OPTIONS.TXT. Sauf « manuel », un habitant d'essai entre sans clavier (option test-compte=). Avec
 # GARDER=1, le magasin d'une image déjà là est gardé (seules les options et le système changent). PREP : des
-# commandes lancées dans l'arborescence de la partition avant de la créer (emplacement B, ETAT.TXT…).
+# commandes lancées dans l'arborescence de la partition avant de la créer (emplacement B, ETAT.TXT…). MIO : la
+# taille de la partition du système (128, celle des premières clés, plus vite prête ; 1024 : celle de « make image »).
 image() {
     rm -rf "$TRAVAIL/esp"
     cp -R build/esp "$TRAVAIL/esp"
@@ -66,12 +67,11 @@ image() {
     [ "${3:-}" != manuel ] && [ "${opt#*test-compte=}" = "$opt" ] && opt="$opt test-compte=essai:mot-de-passe-essai"
     [ -n "$opt" ] && printf '%s\n' "$opt" > "$TRAVAIL/esp/VOXELASM/OPTIONS.TXT"
     [ -n "${PREP:-}" ] && (cd "$TRAVAIL/esp" && eval "$PREP")
-    # La première partition est faite par macOS, comme celle de « make image » ; les autres, bien plus vite, par
-    # tools/fat32.py.
+    # La première partition est faite par macOS ; les autres, bien plus vite, par tools/fat32.py, comme « make image ».
     if [ "$1" = normal ]; then
         hdiutil create -quiet -srcfolder "$TRAVAIL/esp" -volname VOXELASM -fs "MS-DOS FAT32" -layout NONE -size 128m -format UDTO "$TRAVAIL/fat"
     else
-        /usr/bin/python3 -I tools/fat32.py "$TRAVAIL/esp" "$TRAVAIL/fat.cdr" 128 VOXELASM
+        /usr/bin/python3 -I tools/fat32.py "$TRAVAIL/esp" "$TRAVAIL/fat.cdr" "${MIO:-128}" VOXELASM
     fi
     /usr/bin/python3 -I tools/image.py "$OUT/$1.img" "$TRAVAIL/fat.cdr" 32 ${GARDER:+garder}
     rm -rf "$TRAVAIL/esp" "$TRAVAIL/fat.cdr"
@@ -370,7 +370,7 @@ arreter
 if /usr/bin/python3 -I tools/fat-lire.py "$OUT/cleb.img" "/essai du bureau.txt" | grep -q "Bonjour du monde"; then
     echo "carnet copie sur la cle" >> "$OUT/bureau2.log"
 fi
-/usr/bin/python3 -I -c 'import struct, sys; d = open(sys.argv[1], "rb").read(); a, n = struct.unpack("<II", d[454:462]); open(sys.argv[2], "wb").write(d[a * 512:(a + n) * 512])' "$OUT/cleb.img" "$OUT/cleb-partition.img"
+/usr/bin/python3 -I tools/partition.py "$OUT/cleb.img" 1 "$OUT/cleb-partition.img"
 if fsck_msdos -n "$OUT/cleb-partition.img" > "$OUT/fsck-cleb.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-cleb.log"; fi
 rm -f "$OUT/cleb-partition.img"
 
@@ -418,7 +418,8 @@ cp build/esp/VOXELASM/A/PROGRAMMES/BONJOUR.ELF "$OUT/maj-source/PROGRAMMES/BONJO
 SERVEURS="$SERVEURS $!"
 OPT_RESEAU="dns=10.0.2.2:$((BASE + 53)) ntp=10.0.2.2:$((BASE + 123)) test-reseau=10.0.2.2:$BASE"
 URL=http://10.0.2.2:$((BASE + 80))/fichier
-image reseau "$OPT_RESEAU sans-programmes test-antenne=~6;miseajour_$URL/fausse;miseajour_$URL/maj;telecharger_http://monde.essai:$((BASE + 80))/bonjour;~4;!voir"
+MIO=1024 image reseau "$OPT_RESEAU sans-programmes test-antenne=~6;miseajour_$URL/fausse;miseajour_$URL/maj;telecharger_http://monde.essai:$((BASE + 80))/bonjour;~4;!voir"
+unset MIO
 image reseau-intel "$OPT_RESEAU sans-programmes sans-monde"
 for carte in virtio-net-pci e1000 e1000e; do
     nom=reseau-$carte; img=reseau-intel
@@ -552,7 +553,7 @@ printf 'un autre systeme\n' > "$OUT/autre/AUTRE.TXT"
 volume autre-fat AUTRE NONE 100m "$OUT/autre"
 /usr/bin/python3 -I tools/autre-systeme.py creer "$OUT/installe-a-cote.img" "$OUT/autre-fat.img"
 rm -f "$OUT/autre-fat.img"
-mkfile -n 512m "$OUT/installe-entier.img"
+mkfile -n 10g "$OUT/installe-entier.img"
 for mode in entier a-cote; do
     image installeur-$mode "test-compte=ada:soleillune test-installer=$mode"
     cp "$VARS" "$OUT/vars-$mode.fd"
@@ -577,7 +578,7 @@ for mode in entier a-cote; do
         arreter
     done
     /usr/bin/python3 -I tools/fat-lire.py "$OUT/installe-$mode.img" /VOXELASM/ETAT.TXT | sed 's/^/ETAT.TXT : /' >> "$OUT/installe-${mode}2.log" || true
-    dd if="$OUT/installe-$mode.img" of="$OUT/efi-$mode.img" bs=512 skip=2048 count=204800 2>/dev/null
+    /usr/bin/python3 -I tools/partition.py "$OUT/installe-$mode.img" 1 "$OUT/efi-$mode.img"
     fsck_msdos -n "$OUT/efi-$mode.img" >> "$OUT/installe-${mode}2.log" 2>&1 && echo "Volume EFI : fsck_msdos sans erreur" >> "$OUT/installe-${mode}2.log"
     rm -f "$OUT/efi-$mode.img"
 done
@@ -602,7 +603,8 @@ attendre "$OUT/terminal.log" "Monde : ecran lache"
 arreter
 # Son historique, gardé dans la machine : retrouvé au démarrage suivant (flèche en haut), effacé avec l'écran.
 clair "$OUT/terminal.img" machine/ "vi t" >> "$OUT/terminal.log"
-GARDER=1 image terminal "test-terminal sans-programmes"
+# (La partition du système grandit : le monde, déplacé sur le disque, doit être le même.)
+MIO=1024 GARDER=1 image terminal "test-terminal sans-programmes"
 PERSISTANT=1 lancer terminal2 terminal q35 512
 attendre "$OUT/terminal2.log" "Monde : ecran pris en main .terminal"
 monitor "sendkey up"; monitor "sendkey ret"
@@ -613,6 +615,7 @@ lancer terminal3 terminal q35 512
 attendre "$OUT/terminal3.log" "terminal : coquille lancee"
 arreter
 
+unset MIO
 # Le dossier personnel (/maison, rangé dans le monde) : écrit, puis le courant est coupé pendant qu'un programme y
 # écrit sans cesse (chaque fichier porte le nom de sa somme) ; ensuite tout est entier, même l'écran cassé ; plein,
 # l'erreur se voit ; l'écran devenu « partagé » n'y mène plus.
@@ -683,16 +686,17 @@ else
 fi
 SH
 servir /usr/bin/python3 -I tools/reseau-essai.py $BASE > "$OUT/paquets-serveur.txt"
-PREP="cp '$ROOT/$TRAVAIL/PAQUETS.SH' VOXELASM/A/" image paquets "test-script=/SYSTEME/PAQUETS.SH sans-programmes sans-monde"
+PREP="cp '$ROOT/$TRAVAIL/PAQUETS.SH' VOXELASM/A/" MIO=1024 image paquets "test-script=/SYSTEME/PAQUETS.SH sans-programmes sans-monde"
 for n in 1 2; do
     PERSISTANT=1 lancer paquets$n paquets q35 512 -netdev user,id=n -device virtio-net-pci,netdev=n
     attendre "$OUT/paquets$n.log" "Programme Linux d'essai .* : code"
     arreter
 done
 fin_serveurs
-/usr/bin/python3 -I -c 'import struct, sys; d = open(sys.argv[1], "rb").read(); a, n = struct.unpack_from("<II", d, 454); open(sys.argv[2], "wb").write(d[a * 512:(a + n) * 512])' "$OUT/paquets.img" "$TRAVAIL/partition.img"
+/usr/bin/python3 -I tools/partition.py "$OUT/paquets.img" 1 "$TRAVAIL/partition.img"
 if fsck_msdos -n "$TRAVAIL/partition.img" > "$OUT/fsck-paquets.log" 2>&1; then echo "fsck sans erreur" >> "$OUT/fsck-paquets.log"; fi
 rm -f "$TRAVAIL/partition.img"
+unset PREP MIO
 }
 
 # Troisième série : le caisson.
@@ -1115,7 +1119,7 @@ for mode in entier a-cote; do
     verifier installe-${mode}2 "Volume EFI : fsck_msdos sans erreur" "installation $mode : volume EFI vérifié par fsck_msdos"
 done
 verifier installe-entier1 "Installation : table GPT ecrite \(2 partitions\)" "installation entier : table GPT (EFI et monde)"
-verifier installe-entier1 "Installation : volume EFI prepare \(FAT32" "installation entier : volume EFI formaté"
+verifier installe-entier1 "Installation : volume EFI prepare \(FAT32, 26[0-9]{4} clusters" "installation entier : volume EFI de 1 Gio formaté"
 verifier installe-a-cote1 "Installation : table GPT ecrite \(3 partitions\)" "installation à côté : partition du monde ajoutée dans la place libre"
 verifier installe-a-cote2 "partition de donnees intacte" "installation à côté : données de l'autre système intactes"
 verifier installe-a-cote2 "AUTRE.TXT : un autre systeme" "installation à côté : fichiers de l'autre système intacts"

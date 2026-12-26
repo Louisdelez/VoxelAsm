@@ -1,7 +1,7 @@
 //! Où va quoi sur le disque choisi.
 //!
-//! - **Disque entier** : tout ce qu'il contenait est perdu. Table GPT neuve : une partition EFI de 128 Mio (le
-//!   système, ses deux emplacements, le chargeur) puis le magasin du monde sur tout le reste.
+//! - **Disque entier** : tout ce qu'il contenait est perdu. Table GPT neuve : une partition EFI de 1 Gio (le
+//!   système, ses deux emplacements, les logiciels installés, le chargeur ; moins sur un petit disque) puis le magasin du monde sur tout le reste.
 //! - **À côté d'un autre système** : le disque a déjà une table GPT et une partition EFI (Windows, Linux…). Rien
 //!   n'est déplacé ni effacé : le système va dans la partition EFI (dossiers `\EFI\VOXELASM` et `\VOXELASM`), le
 //!   magasin dans la plus grande place libre (au moins 64 Mio ; il faut parfois d'abord réduire l'autre système
@@ -13,8 +13,9 @@ use crate::gpt::{Entree, TYPE_EFI, TYPE_MAGASIN, Table};
 use crate::{Erreur, guid_aleatoire};
 
 pub const MIO: u64 = 1 << 20;
-/// La partition EFI d'un disque entier.
-pub const EFI_OCTETS: u64 = 128 * MIO;
+/// La partition EFI d'un disque entier, au plus et au moins.
+pub const EFI_MAX: u64 = 1024 * MIO;
+pub const EFI_MIN: u64 = 128 * MIO;
 /// Le plus petit magasin accepté.
 pub const MAGASIN_MIN: u64 = 64 * MIO;
 
@@ -39,13 +40,20 @@ pub struct Plan {
     pub magasin_neuf: bool,
 }
 
+/// La taille de la partition EFI d'un disque entier : 1 Gio, ou un huitième d'un disque de moins de 8 Gio. Avec des
+/// secteurs de 4096 octets (un par cluster au moins), FAT32 demande au moins 256 Mio et ses tables.
+pub fn efi_octets(secteurs: u64, ts: u64) -> u64 {
+    let min = if ts > 512 { 264 * MIO } else { EFI_MIN };
+    (secteurs * ts / 8 / MIO * MIO).clamp(min, EFI_MAX)
+}
+
 /// Tout le disque. `hasard` : 48 octets aléatoires (identifiants du disque et des partitions).
 pub fn disque_entier(secteurs: u64, ts: u64, hasard: [u8; 48]) -> Result<Plan, Erreur> {
     let a = MIO / ts;
     let id = |i: usize| guid_aleatoire(hasard[16 * i..16 * (i + 1)].try_into().unwrap());
     let mut table = Table::vide(id(0), secteurs, ts as usize);
     let premier = table.premier_utilisable.div_ceil(a) * a;
-    let fin_efi = premier + EFI_OCTETS / ts - 1;
+    let fin_efi = premier + efi_octets(secteurs, ts) / ts - 1;
     let dernier = (table.dernier_utilisable + 1) / a * a - 1;
     if dernier <= fin_efi || (dernier - fin_efi) * ts < MAGASIN_MIN {
         return Err(Erreur::TropPetit);

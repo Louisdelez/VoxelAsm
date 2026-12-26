@@ -2,6 +2,7 @@
 """fat-lire.py IMAGE CHEMIN : écrit sur la sortie le fichier CHEMIN (« /dossier/nom.txt », noms longs compris)
 de la première partition FAT32 (table MBR ou GPT) de l'image IMAGE, sans la monter. Code 1 si le fichier est absent."""
 
+import mmap
 import struct
 import sys
 
@@ -9,7 +10,7 @@ import sys
 def main():
     image, chemin = sys.argv[1], sys.argv[2]
     with open(image, "rb") as f:
-        d = f.read()
+        d = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)  # l'image peut être grande : rien n'est lu d'avance
     # Première partition de la table MBR (sinon : pas de table, le volume commence au secteur 0).
     debut = 0
     if d[510:512] == b"\x55\xaa" and d[446 + 4] != 0 and d[3:11] != b"MSDOS5.0":
@@ -18,7 +19,11 @@ def main():
         if d[446 + 4] == 0xEE and d[512:520] == b"EFI PART":
             entrees = struct.unpack_from("<Q", d, 512 + 72)[0] * 512
             debut = struct.unpack_from("<Q", d, entrees + 32)[0] * 512
-    v = d[debut:]
+    if debut % mmap.ALLOCATIONGRANULARITY == 0:
+        with open(image, "rb") as f:
+            v = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ, offset=debut)
+    else:
+        v = d[debut:]
     octets_secteur, secteurs_amas, reserves, fats = struct.unpack_from("<HBHB", v, 11)
     taille_fat = struct.unpack_from("<I", v, 36)[0]
     racine = struct.unpack_from("<I", v, 44)[0]

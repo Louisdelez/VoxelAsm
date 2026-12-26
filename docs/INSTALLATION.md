@@ -40,11 +40,14 @@ Les Mac Intel plus anciens (sans T2) n'ont rien à régler. Les Mac Apple Silico
 2. **Échap** (pause), puis **I : installer**. La liste montre les disques de la machine, leur taille et ce
    qu'ils contiennent ; le disque de la clé et celui du monde ouvert ne peuvent pas être choisis.
 3. Choisir le disque (flèches, Entrée), puis :
-   - **1 : disque entier** — une table GPT neuve : partition EFI de 128 Mio (FAT32), le reste pour le monde ;
+   - **1 : disque entier** — une table GPT neuve : partition EFI de 1 Gio (FAT32 ; un
+     huitième du disque s'il fait moins de 8 Gio), le reste pour le monde ;
    - **2 : à côté de l'autre système** — le disque doit avoir une table GPT et une partition EFI (c'est le cas de
      tout système installé en mode UEFI). Le monde prend la plus grande place libre du disque (64 Mio au moins) :
      pour lui en faire, réduire d'abord une partition de l'autre système avec ses propres outils (Gestion des
-     disques de Windows, GParted, Utilitaire de disque). Une installation précédente est remplacée.
+     disques de Windows, GParted, Utilitaire de disque). Une installation précédente est remplacée. La partition
+     EFI de l'autre système garde sa taille (souvent 100 à 500 Mo) : la place pour les logiciels et les mises à
+     jour y est plus petite.
 4. Confirmer (**O**). L'installation écrit la table des partitions, prépare le volume EFI (disque entier),
    copie le chargeur dans `\EFI\VOXELASM\BOOTX64.EFI` (et `\EFI\BOOT\BOOTX64.EFI` pour un disque entier), le
    système dans `\VOXELASM\A\`, les options de la clé (sans celles des essais), puis le monde, et ajoute une

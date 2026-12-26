@@ -233,7 +233,8 @@ personnel de l'habitant, gardé dans le monde ; sur une machine partagée, `HOME
 aussi le réseau : `socket` et la suite en IPv4 (TCP, UDP, `ping`), `127.0.0.1` compris, noms par
 `/etc/resolv.conf` ; `wget`, `nc`, `nslookup` et `ping` marchent sur un écran. `epoll`, `eventfd` et les verrous de fichiers (`flock`,
 `fcntl`) y sont aussi. `apk add NOM` installe un logiciel d'Alpine dans `/SYSTEME/LINUX` (droits « fichiers » et
-« réseau » ; une vingtaine de Mo au plus, pour laisser la place d'une mise à jour). Pas encore : IPv6,
+« réseau » ; la moitié de la place du système au plus, pour laisser celle d'une mise à jour : environ 450 Mo avec la
+partition de 1 Gio, une vingtaine avec une ancienne de 128 Mio). Pas encore : IPv6,
 l'écran (un programme Linux n'a pas l'image d'une machine). Exemple : `caisson/linuxessai`, du Rust ordinaire compilé pour
 `x86_64-unknown-linux-musl` (`make` le copie en `LINUXESSAI.ELF`).
 

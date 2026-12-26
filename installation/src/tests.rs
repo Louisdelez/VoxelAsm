@@ -115,7 +115,7 @@ fn disque_entier() {
     assert_eq!(p.mode, Mode::DisqueEntier);
     assert_eq!((p.efi.0, p.magasin.0), (1, 2));
     assert_eq!(p.efi.1.premier, 2048, "alignée sur 1 Mio");
-    assert_eq!(p.efi.1.secteurs() * 512, plan::EFI_OCTETS);
+    assert_eq!(p.efi.1.secteurs() * 512, plan::efi_octets(d.secteurs(), 512));
     assert_eq!(p.magasin.1.premier, p.efi.1.dernier + 1);
     assert_eq!((p.magasin.1.dernier + 1) % 2048, 0);
     gpt::ecrire(&mut d, &p.table).unwrap();
@@ -227,7 +227,7 @@ fn ce_qui_ne_va_pas() {
 
 #[test]
 fn secteurs_de_4096_octets() {
-    let mut d = Memoire::new(256 * MIO, 4096);
+    let mut d = Memoire::new(400 * MIO, 4096);
     let p = plan::disque_entier(d.secteurs(), 4096, hasard(3)).unwrap();
     assert_eq!(p.efi.1.premier, 256);
     gpt::ecrire(&mut d, &p.table).unwrap();
@@ -237,9 +237,28 @@ fn secteurs_de_4096_octets() {
     assert_eq!(gpt_python(&image, 4096).lines().count(), 2);
     std::fs::remove_file(&image).unwrap();
     // 128 Mio en secteurs de 4096 : un cluster par secteur, 32 768 clusters seulement : trop peu pour du FAT32.
-    assert_eq!(fat32::formater(&mut d, p.efi.1.premier, p.efi.1.secteurs(), "VOXELASM", 1).unwrap_err(), Erreur::TropPetit);
+    assert_eq!(fat32::calculer(128 * 256, 4096).unwrap_err(), Erreur::TropPetit);
+    // La partition prévue convient, même sur un petit disque.
+    assert!(fat32::formater(&mut d, p.efi.1.premier, p.efi.1.secteurs(), "VOXELASM", 1).is_ok());
+    // Un disque trop petit est refusé avant qu'on y touche.
+    assert_eq!(plan::disque_entier(256 * 256, 4096, hasard(3)).unwrap_err(), Erreur::TropPetit);
     let v = fat32::calculer(1024 * 256, 4096).unwrap();
     assert!(v.clusters >= 65_525);
+}
+
+#[test]
+fn taille_de_la_partition_efi() {
+    const GIO: u64 = 1024 * MIO;
+    let mio = |octets: u64, ts: u64| plan::efi_octets(octets / ts, ts) / MIO;
+    assert_eq!([mio(512 * MIO, 512), mio(4 * GIO, 512), mio(8 * GIO, 512), mio(2000 * GIO, 512)], [128, 512, 1024, 1024]);
+    assert_eq!([mio(512 * MIO, 4096), mio(2000 * GIO, 4096)], [264, 1024]);
+    // Toutes se formatent, de 200 Mio à 16 Gio.
+    for (ts, premier) in [(512, 200), (4096, 340)] {
+        for octets in (premier..16 * 1024).step_by(37).map(|m| m * MIO) {
+            let p = plan::disque_entier(octets / ts, ts, hasard(4)).unwrap();
+            assert!(fat32::calculer(p.efi.1.secteurs(), ts).is_ok(), "{octets} {ts}");
+        }
+    }
 }
 
 #[test]

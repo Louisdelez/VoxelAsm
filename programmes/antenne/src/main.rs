@@ -367,8 +367,10 @@ impl Antenne {
         let Ok(tcp) = e.accepter(0) else { return };
         let code = code.clone();
         let r = (|| -> Result<(String, String, usize), String> {
-            let mut l = Lien::accueillir(tcp, &code, 5000).map_err(|x| format!("{}", x))?;
-            let entete = l.recevoir(5000).map_err(|x| if x.0 == -voxel::contrat::EDROIT { String::from("mauvais code") } else { format!("{}", x) })?;
+            // Un mauvais code se voit au premier message, qui peut arriver avec le bonjour.
+            let dire = |x: voxel::Erreur| if x.0 == -voxel::contrat::EDROIT { String::from("mauvais code") } else { format!("{}", x) };
+            let mut l = Lien::accueillir(tcp, &code, 5000).map_err(dire)?;
+            let entete = l.recevoir(5000).map_err(dire)?;
             let mut i = 1;
             let (Some(1), Some(de), Some(nom)) = (entete.first().copied(), lire16(&entete, &mut i), lire16(&entete, &mut i)) else {
                 return Err(String::from("lettre illisible"));

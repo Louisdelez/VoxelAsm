@@ -713,9 +713,16 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   ligne du journal pouvait couper son message.
   Essayé à la main avec un vrai paquet : `apk add nano` tapé sur un écran du monde prend `nano` et ses deux
   dépendances sur le serveur d'Alpine (HTTPS), il écrit un fichier en plein écran et il est encore là, sans réseau,
-  au démarrage suivant. Place : la partition du système
-  (128 Mio) a 87 Mo libres, mais une mise à jour y copie tout le système (41 Mo) avec les paquets ; au-delà d'une
-  vingtaine de Mo de paquets, elle n'aurait plus la place. Assez pour de petits outils, pas pour un compilateur.
+  au démarrage suivant.
+
+  **Plus de place pour les logiciels (fait).** La partition du système passe de 128 Mio à 1 Gio (clés USB et
+  installations sur un disque entier ; un huitième du disque sous 8 Gio) : une mise à jour y copie tout le système
+  (41 Mo) avec les paquets, il reste donc environ 450 Mo pour eux au lieu d'une vingtaine. Ce qui est déjà installé
+  garde sa taille ; à côté d'un autre système, c'est celle de sa partition EFI. `make qemu` garde le monde même quand
+  la partition du système grandit. Corrigé au passage : l'installation sur un disque entier à secteurs de 4096 octets
+  échouait après avoir réécrit sa table (128 Mio y sont trop peu pour du FAT32). Le test
+  complet : 560/560, avec une mise à jour, des paquets, un monde gardé et une installation sur la nouvelle taille. Corrigé
+  aussi : l'antenne donnait parfois le mauvais motif en refusant une lettre au mauvais code.
 
   Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger

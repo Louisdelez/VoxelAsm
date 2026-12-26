@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Un volume FAT32 (sans table) fait du contenu d'un dossier, sans hdiutil : une à deux secondes au lieu d'une quinzaine.
-Pour les images des essais (tools/qemu-test.sh) ; celle de « make image » reste faite par macOS. Même géométrie que
-hdiutil : secteurs de 512 octets, un secteur par cluster, 32 réservés, deux tables.
+Pour « make image », « make qemu » et les essais (tools/qemu-test.sh). Secteurs de 512 octets, 32 réservés, deux
+tables ; un secteur par cluster comme hdiutil, 4 Kio par cluster à partir de 260 Mio (comme l'installation,
+installation/src/fat32.rs). La place vide n'est pas écrite : le fichier a des trous.
 
     tools/fat32.py DOSSIER SORTIE MIO ETIQUETTE
 """
@@ -74,16 +75,26 @@ def main():
     dossier, sortie, mio, etiquette = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
     total = mio * 2048
     res, nfat = 32, 2
+    spc = 1 if mio < 260 else 8
+    cs = spc * TS
     fatsz = 1
     while True:
-        clusters = total - res - nfat * fatsz
+        clusters = (total - res - nfat * fatsz) // spc
         besoin = -(-(clusters + 2) * 4 // TS)
         if besoin <= fatsz:
             break
         fatsz = besoin
     debut = res + nfat * fatsz
-    nclusters = total - debut
-    img = bytearray(total * TS)
+    nclusters = (total - debut) // spc
+    if nclusters < 65525:
+        raise SystemExit("trop petit pour du FAT32")
+    img = open(sortie, "wb")
+    img.truncate(total * TS)
+
+    def ecrire(o, donnees):
+        img.seek(o)
+        img.write(donnees)
+
     fat = [0] * (nclusters + 2)
     fat[0], fat[1] = 0x0FFFFFF8, 0x0FFFFFFF
     prochain = [2]
@@ -100,8 +111,7 @@ def main():
         return p
 
     def poser(c, donnees):
-        o = (debut + c - 2) * TS
-        img[o : o + len(donnees)] = donnees
+        ecrire((debut + (c - 2) * spc) * TS, donnees)
 
     now = time.time()
 
@@ -118,7 +128,7 @@ def main():
             p = os.path.join(chemin, n)
             enfants.append((n, c, p, os.path.isdir(p), os.stat(p).st_mtime))
         long = (32 if racine else 64) + sum(len(entrees(n, c, 0, 0, 0, m)) for n, c, _, _, m in enfants) + 32
-        cluster = allouer(-(-long // TS))
+        cluster = allouer(-(-long // cs))
         if racine:
             t = etiquette.upper().encode().ljust(11)[:11] + bytes([0x08]) + bytes(20)
         else:
@@ -130,10 +140,10 @@ def main():
                 d = open(p, "rb").read()
                 k = 0
                 if d:
-                    k = allouer(-(-len(d) // TS))
+                    k = allouer(-(-len(d) // cs))
                     poser(k, d)
                 t += entrees(n, c, 0x20, k, len(d), m)
-        assert len(t) + 32 <= -(-long // TS) * TS
+        assert len(t) + 32 <= -(-long // cs) * cs
         poser(cluster, t)
         return cluster
 
@@ -141,15 +151,14 @@ def main():
     racine = faire(dossier, 0, True)
     assert racine == 2
     # Tables
-    octets = b"".join(struct.pack("<I", v) for v in fat)
+    octets = b"".join(struct.pack("<I", v) for v in fat[: prochain[0]])
     for k in range(nfat):
-        o = (res + k * fatsz) * TS
-        img[o : o + len(octets)] = octets
-    libres = sum(1 for v in fat[2:] if v == 0)
+        ecrire((res + k * fatsz) * TS, octets)
+    libres = nclusters + 2 - prochain[0]
     bs = bytearray(TS)
     bs[0:3] = b"\xeb\x58\x90"
     bs[3:11] = b"VOXELASM"
-    struct.pack_into("<HBHBHHBHHHII", bs, 11, TS, 1, res, nfat, 0, 0, 0xF8, 0, 32, 32, 0, total)
+    struct.pack_into("<HBHBHHBHHHII", bs, 11, TS, spc, res, nfat, 0, 0, 0xF8, 0, 32, 32, 0, total)
     struct.pack_into("<IHHIHH", bs, 36, fatsz, 0, 0, racine, 1, 6)
     bs[64], bs[66] = 0x80, 0x29
     struct.pack_into("<I", bs, 67, int(now) & 0xFFFFFFFF)
@@ -161,10 +170,9 @@ def main():
     struct.pack_into("<III", fi, 484, 0x61417272, libres, prochain[0])
     struct.pack_into("<I", fi, 508, 0xAA550000)
     for base in (0, 6):
-        img[base * TS : (base + 1) * TS] = bs
-        img[(base + 1) * TS : (base + 2) * TS] = fi
-        img[(base + 2) * TS + 510 : (base + 2) * TS + 512] = b"\x55\xaa"
-    open(sortie, "wb").write(img)
+        ecrire(base * TS, bs + fi)
+        ecrire((base + 2) * TS + 510, b"\x55\xaa")
+    img.close()
 
 
 main()

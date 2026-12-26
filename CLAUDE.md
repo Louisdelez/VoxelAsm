@@ -71,7 +71,7 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
     (`VOXMONDA`) à changer quand elle change ;
   - `installation/` — l'installation (bibliothèque `no_std`, utilisée par le moteur du monde, testée sur le Mac
     par `make installation-test`) : table GPT (lue, écrite, sauvegarde d'abord), formatage FAT32, entrée de
-    démarrage UEFI (`Boot####`, chemin du disque, `BootOrder`), plans « disque entier » (EFI 128 Mio, monde sur
+    démarrage UEFI (`Boot####`, chemin du disque, `BootOrder`), plans « disque entier » (EFI 1 Gio, un huitième du disque sous 8 Gio, monde sur
     le reste) et « à côté » (EFI partagée, monde dans la plus grande place libre) ;
   - `reseau/` — la pile TCP/IP (bibliothèque `no_std` sans entrées-sorties, utilisée par le noyau, testée sur le
     Mac par `make reseau-test`) : Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, NTP ; les pilotes de cartes
@@ -250,7 +250,7 @@ la machine, fichiers écrits sur trois disques puis vérifiés par `fsck_msdos`,
 d'erreur (options `test-…` dans `OPTIONS.TXT`, voir `noyau/src/main.rs`). Captures et journaux dans `build/qemu/`. C'est le test à faire avant chaque commit.
 Ses démarrages se font en trois séries à la fois (`serie_a`, `serie_b`, `serie_c` ; `SERIES=1` : l'une après
 l'autre), chacune avec son moniteur, ses ports et son dossier de travail ; les vérifications viennent après, sur les
-journaux. Ses images FAT32 sont faites par `tools/fat32.py` (la première par macOS, comme `make image`).
+journaux. Ses images FAT32 sont faites par `tools/fat32.py` (comme celle de `make image` ; la première par macOS), de 128 Mio, ou de 1 Gio avec `MIO=1024`.
 Il coupe aussi le courant (QEMU tué net) pendant que le magasin écrit, et vérifie au démarrage suivant que rien
 de validé n'est perdu et que la partie est reprise (option `test-coupure`).
 `make qemu` démarre l'image dans une fenêtre, journal du noyau dans le terminal ; son disque (`build/qemu.img`)
@@ -284,8 +284,8 @@ banc d'essai. Un test sur vraie machine reste nécessaire à chaque étape impor
 
 - `make rust-deps` — installe Rust dans `tools/rust/` (une seule fois)
 - `make` — construit le chargeur, le noyau et les programmes, et `build/esp/`
-- `make image` — crée `build/voxelasm.img` (`tools/image.py`) : table MBR, partition 1 FAT32 (le système),
-  partition 2 magasin du monde (`MAGASIN_MIO`, 256 par défaut), prête à écrire sur une clé USB
+- `make image` — crée `build/voxelasm.img` (`tools/image.py`) : table MBR, partition 1 FAT32 (le système,
+  `SYSTEME_MIO`, 1024 par défaut), partition 2 magasin du monde (`MAGASIN_MIO`, 256 par défaut), prête à écrire sur une clé USB
 - `make qemu-deps` — compile QEMU + OVMF dans `tools/qemu/` (une seule fois, ~20 min) ; `make racines-deps` —
   télécharge les racines de confiance de Mozilla dans `tools/racines/` (fait par `make` s'il le faut) ;
   `make linux-deps` — télécharge le noyau Linux du caisson dans `tools/linux/` (fait par `make qemu-test`)

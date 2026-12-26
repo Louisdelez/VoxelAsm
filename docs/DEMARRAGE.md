@@ -37,8 +37,8 @@ La machine virtuelle a 4 cœurs ; `make qemu SMP=1` la limite à un seul.
 Avec cette méthode, la clé n'a pas de magasin : le monde tourne mais rien n'est enregistré.
 
 `make image` produit `build/voxelasm.img`, une image brute à écrire telle quelle sur une clé avec un outil
-d'écriture d'images : table MBR, partition 1 FAT32 de 64 Mo (le système), partition 2 de 256 Mo (type 0x7F) pour
-le magasin du monde, préparé au premier démarrage (`make image MAGASIN_MIO=1024` pour 1 Gio). Le monde y est
+d'écriture d'images : table MBR, partition 1 FAT32 de 1 Gio (le système, ses mises à jour et les logiciels installés ;
+`SYSTEME_MIO=…` pour une autre taille), partition 2 de 256 Mio (type 0x7F) pour le magasin du monde, préparé au premier démarrage (`make image MAGASIN_MIO=1024` pour 1 Gio). Il faut donc une clé de 2 Go au moins. Le monde y est
 enregistré en continu, il n'y a rien à « sauvegarder » : une coupure de courant perd au plus la dernière seconde.
 
 ## Démarrer
