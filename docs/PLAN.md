@@ -758,7 +758,15 @@ Pas encore : la souris et une carte graphique accélérée (virtio-gpu, phase Q)
   un concentrateur sont dans le test complet : 578/578. Vérifié aussi : deux disques internes d'un autre système restent
   identiques à l'octet près.
 
-  Pas encore : IPv6, les prises `AF_UNIX` nommées, les cartes vues par `ifconfig` et `ip`, les droits et
+  **Prises locales (`AF_UNIX`).** Les logiciels de Linux d'une même machine peuvent se parler sans réseau (un serveur et
+  ses clients, comme `tmux` ou une base de données) : flot, datagrammes, paquets ; par un nom dans un dossier, un nom
+  abstrait ou `socketpair` ; un programme peut confier un fichier ou un tube ouvert à un autre (`SCM_RIGHTS`) et savoir
+  à qui il parle. Un nom est un petit fichier que `ls` montre comme une prise ; `/tmp` et les noms abstraits restent
+  propres à chaque lancement : les programmes d'une autre machine du monde ne s'y relient pas. Essayé avec un
+  programme d'essai seulement (huit clients à la fois, deux processus, deux programmes), pas encore avec un vrai
+  logiciel d'Alpine qui s'en sert. Test complet : 585/585.
+
+  Pas encore : IPv6, les prises locales dans `/dev` (`/dev/log`, le journal de `syslogd`), les cartes vues par `ifconfig` et `ip`, les droits et
   propriétaires des fichiers (FAT32). Sans carte réseau, pas de boucle locale non plus. Charger
   un programme prend encore quelques millisecondes (ses pages allouées et remplies d'un coup, la pile entière ;
   `fork` recopie tout) : des pages données au premier accès et partagées jusqu'à la première écriture feraient

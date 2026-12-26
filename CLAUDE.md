@@ -119,8 +119,9 @@ sons et interface sont créés pour ce projet. Aucun asset ni nom repris d'un je
   en mémoire, propre à chaque lancement, par `tmp.rs` ; `/maison` (`HOME`, et
   `/MAISON/…` pour les autres programmes) : le dossier personnel de l'habitant, par `maison.rs`, voir plus bas ;
   réseau : `linux/prises.rs`, `socket`… sur la pile du noyau avec `DROIT_RESEAU`, IPv4 (TCP, UDP, échos), boucle
-  locale, `socketpair` ; `linux/alarmes.rs`, `alarm` et `setitimer` ; `/etc/resolv.conf` fait par `proc.rs` ; pas
-  encore IPv6 ni `AF_UNIX` nommées ; `linux/epoll.rs` : `epoll`, `eventfd` ; `linux/verrous.rs` : `flock`, verrous de
+  locale ; `linux/locales.rs`, prises `AF_UNIX` sans droit particulier (flot, datagrammes, paquets, objets confiés par
+  `SCM_RIGHTS` ; un nom est un petit fichier `!<voxprise>NUMÉRO`) ; `linux/alarmes.rs`, `alarm` et `setitimer` ;
+  `/etc/resolv.conf` fait par `proc.rs` ; pas encore IPv6 ; `linux/epoll.rs` : `epoll`, `eventfd` ; `linux/verrous.rs` : `flock`, verrous de
   `fcntl`). Racine de Linux : `/SYSTEME/LINUX` (tout
   chemin absolu hors `/SYSTEME`, `/RELEVE`, `NOM:/`), où `make` copie busybox, musl, OpenSSL (`ssl_client`, pour HTTPS) et `apk` (installe d'autres paquets dans cette racine) d'Alpine
   (`tools/racine-linux.py`) ; liens symboliques émulés (petit fichier `!<voxlien>cible` : FAT32 n'en a pas).

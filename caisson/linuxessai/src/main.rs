@@ -3,9 +3,11 @@
 //! un programme a besoin : arguments et environnement, sortie, mémoire (petite et grosse), fils, verrou et
 //! canal, temps, fichiers et dossiers ; chaque étape écrit une ligne, la dernière « fini ». Avec l'argument
 //! `reseau`, il essaie seulement les prises (`reseau.rs`) et `epoll` (`epoll.rs`) ;
-//! avec `verrous`, seulement les verrous de `fcntl` (`verrous.rs`).
+//! avec `verrous`, seulement les verrous de `fcntl` (`verrous.rs`) ; avec `locales`, seulement les prises `AF_UNIX`
+//! (`locales.rs` ; `locales-serveur NOM` et `locales-client NOM TEXTE` : entre deux programmes).
 
 mod epoll;
+mod locales;
 mod reseau;
 mod verrous;
 
@@ -24,6 +26,12 @@ fn main() {
     }
     if args.get(1).is_some_and(|a| a == "verrous") {
         return verrous::essai().unwrap();
+    }
+    match args.get(1).map(String::as_str) {
+        Some("locales") => return locales::essai().unwrap(),
+        Some("locales-serveur") => return locales::serveur(&args[2]).unwrap(),
+        Some("locales-client") => return locales::client(&args[2], &args[3]).unwrap(),
+        _ => {}
     }
     println!("linuxessai : bonjour, je suis un programme Linux ; arguments {:?}", &args[1..]);
     println!("linuxessai : HOME={}", std::env::var("HOME").unwrap_or_default());

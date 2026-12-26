@@ -699,7 +699,12 @@ if [ ! -f $C ]; then
   voxel-lien; cat /usr/share/voxel/apres
   (flock 9; echo premier; sleep 1; echo second) 9> /tmp/v & sleep 0.3
   flock -n /tmp/v true; echo "verrou tenu : $?"; flock /tmp/v echo troisieme; wait
-  /SYSTEME/PROGRAMMES/LINUXESSAI.ELF verrous
+  L=/SYSTEME/PROGRAMMES/LINUXESSAI.ELF
+  $L verrous
+  $L locales; echo "locales : code $?"
+  $L locales-serveur /tmp/s & sleep 0.5
+  echo "nom : $(ls -l /tmp/s | cut -c1-10)"
+  $L locales-client /tmp/s bonjour; cd /tmp; $L locales-client s encore; wait %1; cd /
   echo premier passage fini
 else
   echo "apres redemarrage : $(apk info 2> /dev/null | grep -c voxel) paquets, $(voxel-essai)"
@@ -1200,6 +1205,13 @@ verifier paquets1 "\[busybox\] paquet lance : 02e373f4e618801d1beebcac3443c93c" 
 verifier paquets1 "\[busybox\] script d'apres installation, version 1.0-r0" "paquets : script d'après installation lancé"
 verifier paquets1 "\[busybox\] verrou tenu : 1" "Linux : flock refuse un verrou tenu"
 verifier paquets1 "linuxessai : verrous de fcntl justes" "Linux : verrous de fcntl entre deux processus"
+verifier paquets1 "linuxessai : locales : 8 clients par un nom, 2400000 octets justes" "Linux : prises AF_UNIX par un nom, huit clients à la fois"
+verifier paquets1 "linuxessai : locales : nom abstrait, deux objets confies par un autre processus" "Linux : prises AF_UNIX : objets confiés (SCM_RIGHTS), qui parle"
+verifier paquets1 "linuxessai : locales : datagrammes justes" "Linux : prises AF_UNIX à datagrammes"
+verifier paquets1 "\[busybox\] locales : code 0" "Linux : prises AF_UNIX : paquets, refus, fin"
+verifier paquets1 "\[busybox\] nom : srwxrwxrwx" "Linux : le nom d'une prise AF_UNIX vu par ls"
+verifier paquets1 "linuxessai : locales : reponse BONJOUR" "Linux : prise AF_UNIX entre deux programmes"
+verifier paquets1 "linuxessai : locales : reponse ENCORE" "Linux : prise AF_UNIX par un chemin relatif"
 verifier paquets2 "\[busybox\] apres redemarrage : 2 paquets, paquet lance : 02e373f4e618801d1beebcac3443c93c" "paquets : toujours là au démarrage suivant"
 verifier paquets2 "\[busybox\] retire : 0 0 0" "paquets : retirés"
 verifier fsck-paquets "fsck sans erreur" "paquets : fsck_msdos sur le volume du système"

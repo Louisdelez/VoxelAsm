@@ -28,7 +28,8 @@
 //! reprend, `wait4` le dit (`WUNTRACED`, `WCONTINUED`) ; un appel interrompu est refait (`SA_RESTART`, ou pas
 //! de gestionnaire).
 //!
-//! Réseau : les prises (`socket`…) sont dans `linux/prises.rs`, les réveils (`alarm`) dans `linux/alarmes.rs`,
+//! Réseau : les prises (`socket`…) sont dans `linux/prises.rs`, celles de la machine (`AF_UNIX`) dans
+//! `linux/locales.rs`, les réveils (`alarm`) dans `linux/alarmes.rs`,
 //! les verrous de fichiers (`flock`, `fcntl`) dans `linux/verrous.rs`, `epoll` et `eventfd` dans `linux/epoll.rs`.
 //!
 //! `/proc` et `/dev` sont faits par `proc.rs`, `/tmp` est en mémoire (`tmp.rs`), `/maison` est le dossier personnel
@@ -37,6 +38,7 @@
 
 mod alarmes;
 pub mod epoll;
+pub mod locales;
 pub mod prises;
 pub mod verrous;
 
@@ -803,8 +805,11 @@ fn decrire(p: &Processus, c: &str) -> Result<Fiche, i64> {
         return Ok(Fiche { mode: S_IFDIR, taille: 4096, lieu, date: 0 });
     }
     let x = volume.decrire(&c).map_err(erreur_fat)?;
+    let prise = !x.dossier && locales::numero(&volume, &c, u64::from(x.taille)).is_some();
     let date = date_fat(x.modifie);
-    Ok(if x.dossier { Fiche { mode: S_IFDIR, taille: 4096, lieu, date } } else { Fiche { mode: S_IFREG, taille: u64::from(x.taille), lieu, date } })
+    Ok(if prise {
+        Fiche { mode: S_IFSOCK, taille: 0, lieu, date }
+    } else if x.dossier { Fiche { mode: S_IFDIR, taille: 4096, lieu, date } } else { Fiche { mode: S_IFREG, taille: u64::from(x.taille), lieu, date } })
 }
 
 /// `Some(taille)` un fichier, `None` un dossier.
@@ -2116,8 +2121,10 @@ fn ouvrir(p: &Processus, c: &str, drapeaux: u64) -> Result<i64, i64> {
     const O_EXCL: u64 = 0x80;
     const O_DIRECTORY: u64 = 0x1_0000;
     let acces = drapeaux & 3;
-    let existe = match nature(p, c) {
-        Ok(x) => Some(x),
+    let existe = match decrire(p, c) {
+        // On se relie à une prise, on ne l'ouvre pas.
+        Ok(f) if f.mode == S_IFSOCK => return Err(if drapeaux & O_EXCL != 0 { -EEXIST } else { -ENXIO }),
+        Ok(f) => Some((!f.dossier()).then_some(f.taille)),
         Err(x) if x == -appels::EINTROUVABLE => None,
         Err(x) => return Err(errno(x)),
     };
@@ -2302,7 +2309,7 @@ fn lire_lx(p: &Processus, e: &Espace, o: Objet, adresse: u64, n: usize) -> Resul
 fn ecrire_lx(p: &Processus, o: Objet, octets: Vec<u8>) -> Result<i64, i64> {
     let r = match o {
         Objet::Tube(b) => tube_ecrire(p, &b, &octets, b.non_bloquant.load(Ordering::Relaxed)),
-        Objet::PriseLx(x) => prises::envoyer(p, &x, &octets, None, 0),
+        Objet::PriseLx(x) => prises::ecrire_prise(p, &x, &octets),
         Objet::Evenement(x) => match octets.first_chunk::<8>() {
             Some(v) => x.ecrire(p, u64::from_le_bytes(*v)).map(|_| 8),
             None => Err(-EINVAL),

@@ -2,22 +2,27 @@
 //! système a le sien, partagé avec ses descendants (une « famille ») : les programmes des autres machines du
 //! monde ne le voient pas. Il disparaît avec le dernier.
 
-use alloc::sync::Arc;
+use alloc::collections::BTreeMap;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 
 use appels::EMEMOIRE;
 
-use super::Exclusif;
+use super::linux::locales::Locale;
+use super::{Exclusif, Verrou};
 use super::vif::{self, Memoire};
 use crate::fat::Volume;
 
 /// Ce que partagent un programme Linux lancé par le système et ses descendants.
 pub struct Famille {
     tmp: Exclusif<Option<(Arc<Volume>, Arc<Memoire>)>>,
+    /// Les prises locales aux noms abstraits (voir `linux/locales.rs`).
+    pub(super) abstraites: Verrou<BTreeMap<Vec<u8>, Weak<Locale>>>,
 }
 
 impl Famille {
     pub fn new() -> Famille {
-        Famille { tmp: Exclusif::new(None) }
+        Famille { tmp: Exclusif::new(None), abstraites: Verrou::new(BTreeMap::new()) }
     }
 
     /// Son `/tmp`, préparé la première fois.

@@ -1,6 +1,6 @@
 //! Les prises des programmes Linux (`socket`, `connect`, `sendto`…) sur la pile du système (`reseau`), pour les
 //! processus qui ont `DROIT_RESEAU` : TCP, UDP et échos (`ping`, prise `SOCK_DGRAM` ICMP) en IPv4, boucle locale
-//! comprise ; `socketpair` (deux tubes) sans droit particulier. Pas d'IPv6 ni de prises `AF_UNIX` nommées
+//! comprise. Les prises locales (`AF_UNIX`), sans droit particulier, sont dans `locales.rs`. Pas d'IPv6
 //! (`EAFNOSUPPORT`), pas de prises brutes (`EPERM`).
 //!
 //! Une prise de Linux existe avant d'être reliée : celle de la pile ([`Prise`]) n'est ouverte qu'à `connect`,
@@ -9,53 +9,57 @@
 //! Les programmes demandent leurs noms eux-mêmes au serveur de `/etc/resolv.conf` (fait par `proc.rs`), au port
 //! 53 ; si le système est réglé sur un autre port (option `dns=`), leurs demandes y vont.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use ::reseau::tcp::Etat as EtatTcp;
 use ::reseau::{Id, Ip, LOCALE, Pile, TOUTES};
 use appels::DROIT_RESEAU;
 
+use super::locales::{self, Locale, Tenue};
 use super::{
-    BoutTube, EACCES, EAGAIN, EFAULT, EINVAL, EPERM, EPIPE, ETIMEDOUT, O_CLOEXEC, Objet, Processus, Signal, Tube, Verrou, ajouter_depuis,
-    attendre_sur, ecrire, exiger, ici, lire_u64, objet, sigpipe, tube_ecrire, tube_prendre,
+    EACCES, EAGAIN, EFAULT, EINVAL, EPERM, EPIPE, ETIMEDOUT, O_CLOEXEC, Objet, Processus, Verrou, ajouter_depuis, attendre_sur, ecrire, exiger, ici,
+    lire_u64, objet, sigpipe,
 };
 use crate::espace::Espace;
 use crate::reseau::{CHANGE, GenrePrise, Prise, avec};
 
 const ENOTSOCK: i64 = 88;
 const EDESTADDRREQ: i64 = 89;
-const EMSGSIZE: i64 = 90;
+pub(super) const EMSGSIZE: i64 = 90;
 const ENOPROTOOPT: i64 = 92;
-const EPROTONOSUPPORT: i64 = 93;
-const ESOCKTNOSUPPORT: i64 = 94;
-const EOPNOTSUPP: i64 = 95;
+pub(super) const EPROTONOSUPPORT: i64 = 93;
+pub(super) const ESOCKTNOSUPPORT: i64 = 94;
+pub(super) const EOPNOTSUPP: i64 = 95;
 const EAFNOSUPPORT: i64 = 97;
-const EADDRINUSE: i64 = 98;
+pub(super) const EADDRINUSE: i64 = 98;
 const EADDRNOTAVAIL: i64 = 99;
+const ENOBUFS: i64 = 105;
 const ENETUNREACH: i64 = 101;
-const ECONNRESET: i64 = 104;
-const EISCONN: i64 = 106;
-const ENOTCONN: i64 = 107;
-const ECONNREFUSED: i64 = 111;
+pub(super) const ECONNRESET: i64 = 104;
+pub(super) const EISCONN: i64 = 106;
+pub(super) const ENOTCONN: i64 = 107;
+pub(super) const ECONNREFUSED: i64 = 111;
 const EHOSTUNREACH: i64 = 113;
 const EALREADY: i64 = 114;
 const EINPROGRESS: i64 = 115;
 
-const AF_UNIX: u64 = 1;
+pub(super) const AF_UNIX: u64 = 1;
 const AF_INET: u64 = 2;
 /// `O_NONBLOCK`, et `SOCK_NONBLOCK`.
 pub const O_NONBLOCK: u64 = 0x800;
 
-const MSG_PEEK: u64 = 2;
+pub(super) const MSG_PEEK: u64 = 2;
+const MSG_CTRUNC: u64 = 8;
 const MSG_TRUNC: u64 = 0x20;
 const MSG_DONTWAIT: u64 = 0x40;
-const MSG_WAITALL: u64 = 0x100;
+pub(super) const MSG_WAITALL: u64 = 0x100;
 const MSG_NOSIGNAL: u64 = 0x4000;
 const MSG_FASTOPEN: u64 = 0x2000_0000;
+const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 
 /// Le plus gros datagramme (une trame Ethernet, sans fragments).
 const DATAGRAMME_MAX: usize = 1472;
@@ -69,7 +73,8 @@ enum Genre {
     Tcp,
     Udp,
     Echos,
-    Paire,
+    /// Voir `locales.rs`.
+    Locale,
 }
 
 #[derive(Clone)]
@@ -80,8 +85,6 @@ enum Forme {
     Tcp { prise: Arc<Prise>, en_cours: bool },
     Ecoute(Arc<Prise>),
     Datagrammes(Arc<Prise>),
-    /// Un bout de `socketpair` : le tube qu'il lit, celui où il écrit.
-    Paire(Option<Arc<BoutTube>>, Option<Arc<BoutTube>>),
 }
 
 struct Etat {
@@ -107,6 +110,8 @@ pub struct PriseLx {
     /// `O_NONBLOCK`.
     pub non_bloquante: AtomicBool,
     pub(super) butees: super::epoll::Butees,
+    /// La prise locale (`AF_UNIX`), fermée avec elle.
+    pub(super) locale: Option<Tenue>,
     etat: Verrou<Etat>,
 }
 
@@ -118,6 +123,7 @@ impl PriseLx {
             numero: NUMERO.fetch_add(1, Ordering::Relaxed),
             non_bloquante: AtomicBool::new(non_bloquante),
             butees: super::epoll::Butees::default(),
+            locale: None,
             etat: Verrou::new(Etat {
                 forme,
                 locale: (TOUTES, 0),
@@ -130,11 +136,26 @@ impl PriseLx {
         }
     }
 
+    pub(super) fn locale(l: Tenue, non_bloquante: bool) -> PriseLx {
+        PriseLx { locale: Some(l), ..PriseLx::new(Genre::Locale, Forme::Neuve, non_bloquante) }
+    }
+
+    /// Son délai (`SO_RCVTIMEO` : 0, `SO_SNDTIMEO` : 1), en millisecondes.
+    pub(super) fn delai(&self, sens: usize) -> u64 {
+        self.etat.prendre().delais[sens]
+    }
+
+    /// Ce qui a été dit d'elle à `epoll` ne vaut plus.
+    pub(super) fn toucher(&self) {
+        self.butees.lecture();
+        self.butees.ecriture();
+    }
+
     fn forme(&self) -> Forme {
         self.etat.prendre().forme.clone()
     }
 
-    fn sans_attendre(&self, drapeaux: u64) -> bool {
+    pub(super) fn sans_attendre(&self, drapeaux: u64) -> bool {
         drapeaux & MSG_DONTWAIT != 0 || self.non_bloquante.load(Ordering::Relaxed)
     }
 
@@ -167,6 +188,9 @@ impl PriseLx {
     pub fn pret(&self, voulu: i16) -> i16 {
         const LIRE: i16 = 0x41;
         const ECRIRE: i16 = 0x104;
+        if let Some(l) = &self.locale {
+            return l.pret() & (voulu | 0x18);
+        }
         let (forme, muette, sourde) = {
             let t = self.etat.prendre();
             (t.forme.clone(), t.muette, t.sourde)
@@ -190,27 +214,18 @@ impl PriseLx {
             Forme::Datagrammes(x) => {
                 ECRIRE | avec(|r| if if self.genre == Genre::Echos { r.icmp_attend(x.id) } else { r.udp_attend(x.id) } { LIRE } else { 0 }).unwrap_or(0)
             }
-            Forme::Paire(l, e) => {
-                let fin = l.as_ref().is_none_or(|b| b.tube.ecrivains.load(Ordering::Acquire) == 0);
-                let lire = if fin || l.is_some_and(|b| !b.tube.octets.prendre().is_empty()) { LIRE } else { 0 };
-                let ecrire = match &e {
-                    None => ECRIRE,
-                    Some(b) if b.tube.lecteurs.load(Ordering::Acquire) == 0 => ECRIRE | 8,
-                    Some(b) if b.tube.octets.prendre().len() < super::TUBE_MAX => ECRIRE,
-                    _ => 0,
-                };
-                lire | ecrire | if fin { 0x2010 } else { 0 }
-            }
         };
         permis & (voulu | 0x18)
     }
 
     /// Combien d'octets la prochaine lecture peut donner (`FIONREAD`).
     pub fn a_lire(&self) -> usize {
+        if let Some(l) = &self.locale {
+            return l.a_lire();
+        }
         match self.forme() {
             Forme::Tcp { prise, .. } => avec(|r| r.tcp_recus(prise.id)).unwrap_or(0),
             Forme::Datagrammes(x) if self.genre == Genre::Udp => avec(|r| r.udp_regarder(x.id).ok().flatten().map_or(0, |d| d.2.len())).unwrap_or(0),
-            Forme::Paire(Some(b), _) => b.tube.octets.prendre().len(),
             _ => 0,
         }
     }
@@ -294,7 +309,7 @@ fn octets_adresse(d: Adresse) -> [u8; 16] {
 }
 
 /// Rend une adresse là où le programme la veut (rien si `a` est nul), coupée à la place qu'il a.
-fn rendre_adresse(e: &Espace, a: u64, taille: u64, octets: &[u8]) -> Result<(), i64> {
+pub(super) fn rendre_adresse(e: &Espace, a: u64, taille: u64, octets: &[u8]) -> Result<(), i64> {
     if a == 0 {
         return Ok(());
     }
@@ -307,8 +322,31 @@ fn rendre_adresse(e: &Espace, a: u64, taille: u64, octets: &[u8]) -> Result<(), 
     ecrire(e, taille, &(octets.len() as u32).to_le_bytes())
 }
 
+/// Où envoyer, dit par le programme.
+enum Cible {
+    Reseau(Adresse),
+    Locale(Arc<Locale>),
+}
+
+/// La `struct sockaddr` d'un envoi (`None` : au correspondant).
+fn cible(p: &Processus, e: &Espace, x: &PriseLx, a: u64, n: u64) -> Result<Option<Cible>, i64> {
+    if a == 0 || n == 0 {
+        return Ok(None);
+    }
+    if x.locale.is_some() {
+        return Ok(Some(Cible::Locale(locales::trouver(p, e, a, n)?.ok_or(-EINVAL)?)));
+    }
+    Ok(lire_adresse(e, a, n)?.map(Cible::Reseau))
+}
+
 /// Les appels de Linux 41 à 55 et 288.
 pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64> {
+    if matches!(n, 42 | 43 | 48..=52 | 288) {
+        let x = prise(p, a[0])?;
+        if let Some(l) = &x.locale {
+            return locales::appel(n, a, p, e, &x, l);
+        }
+    }
     match n {
         41 => ouvrir(p, a),
         42 => connecter(p, &*prise(p, a[0])?, lire_adresse(e, a[1], a[2])?),
@@ -319,23 +357,20 @@ pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64>
             if !e.lire(a[1], &mut d) {
                 return Err(-EFAULT);
             }
-            let vers = if a[4] != 0 { lire_adresse(e, a[4], a[5])? } else { None };
-            envoyer_signaler(p, &x, &d, vers, a[3])
+            let vers = cible(p, e, &x, a[4], a[5])?;
+            envoyer_signaler(p, &x, &d, vers, &[], a[3])
         }
         45 => {
             let x = prise(p, a[0])?;
             let r = recevoir(p, &x, (a[2] as usize).min(APPEL_MAX), a[3])?;
             ecrire(e, a[1], &r.octets)?;
-            rendre_adresse(e, a[4], a[5], r.de.map(octets_adresse).as_ref().map_or(&[], |b| &b[..]))?;
+            rendre_adresse(e, a[4], a[5], &r.de)?;
             Ok(if a[3] & MSG_TRUNC != 0 { r.longueur } else { r.octets.len() } as i64)
         }
         46 => {
             let x = prise(p, a[0])?;
             let m = Message::lire(e, a[1])?;
-            // Des objets confiés à l'autre bout (`SCM_RIGHTS`) seraient perdus.
-            if m.controle != 0 && x.genre == Genre::Paire {
-                return Err(-EOPNOTSUPP);
-            }
+            let objets = if x.locale.is_some() { m.objets_confies(p, e)? } else { Vec::new() };
             let mut d = Vec::new();
             for (base, longueur) in &m.morceaux {
                 let debut = d.len();
@@ -344,8 +379,8 @@ pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64>
                     return Err(-EFAULT);
                 }
             }
-            let vers = if m.nom != 0 && m.taille_nom != 0 { lire_adresse(e, m.nom, m.taille_nom)? } else { None };
-            envoyer_signaler(p, &x, &d, vers, a[2])
+            let vers = cible(p, e, &x, m.nom, m.taille_nom)?;
+            envoyer_signaler(p, &x, &d, vers, &objets, a[2])
         }
         47 => {
             let x = prise(p, a[0])?;
@@ -358,14 +393,14 @@ pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64>
                 ecrire(e, *base, &r.octets[fait..fait + k])?;
                 fait += k;
             }
-            let nom = r.de.map(octets_adresse);
-            let nom = nom.as_ref().map_or(&[][..], |b| &b[..]);
+            let nom = &r.de;
             if m.nom != 0 {
                 ecrire(e, m.nom, &nom[..nom.len().min(m.taille_nom as usize)])?;
             }
             ecrire(e, a[1] + 8, &(nom.len() as u32).to_le_bytes())?;
-            ecrire(e, a[1] + 40, &0u64.to_le_bytes())?;
-            ecrire(e, a[1] + 48, &(if r.longueur > fait { MSG_TRUNC as u32 } else { 0 }).to_le_bytes())?;
+            let (controle, coupe) = m.rendre_controle(p, e, &x, &r, a[2] & MSG_CMSG_CLOEXEC != 0)?;
+            ecrire(e, a[1] + 40, &controle.to_le_bytes())?;
+            ecrire(e, a[1] + 48, &((if r.longueur > fait { MSG_TRUNC } else { 0 } | if coupe { MSG_CTRUNC } else { 0 }) as u32).to_le_bytes())?;
             Ok(if a[2] & MSG_TRUNC != 0 { r.longueur } else { fait } as i64)
         }
         48 => fermer_sens(&*prise(p, a[0])?, a[1]),
@@ -373,9 +408,6 @@ pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64>
         50 => ecouter(&*prise(p, a[0])?),
         51 => {
             let x = prise(p, a[0])?;
-            if x.genre == Genre::Paire {
-                return rendre_adresse(e, a[1], a[2], &(AF_UNIX as u16).to_le_bytes()).map(|_| 0);
-            }
             rendre_adresse(e, a[1], a[2], &octets_adresse(adresse_locale(&x))).map(|_| 0)
         }
         52 => {
@@ -385,13 +417,13 @@ pub fn appel(n: u64, a: [u64; 6], p: &Processus, e: &Espace) -> Result<i64, i64>
                 (t.forme.clone(), t.distant)
             };
             let d = match forme {
-                Forme::Paire(..) => return rendre_adresse(e, a[1], a[2], &(AF_UNIX as u16).to_le_bytes()).map(|_| 0),
                 Forme::Tcp { prise, .. } => avec(|r| if en_route(r, prise.id) { None } else { r.tcp_distant(prise.id) }).flatten(),
                 _ => distant,
             };
             rendre_adresse(e, a[1], a[2], &octets_adresse(d.ok_or(-ENOTCONN)?)).map(|_| 0)
         }
-        53 => paire(p, e, a),
+        53 if a[0] == AF_UNIX => locales::paire(p, e, a),
+        53 => Err(if a[0] == AF_INET { -EOPNOTSUPP } else { -EAFNOSUPPORT }),
         54 => regler(&*prise(p, a[0])?, e, a),
         55 => reglage(&*prise(p, a[0])?, e, a),
         _ => Err(-EINVAL),
@@ -403,7 +435,8 @@ struct Message {
     nom: u64,
     taille_nom: u64,
     morceaux: Vec<(u64, usize)>,
-    controle: u64,
+    /// Ce qui accompagne les octets : où, combien de place.
+    controle: (u64, u64),
 }
 
 impl Message {
@@ -419,19 +452,106 @@ impl Message {
         let morceaux = (0..v(24))
             .map(|i| Ok((lire_u64(e, v(16) + 16 * i)?, usize::try_from(lire_u64(e, v(16) + 16 * i + 8)?).unwrap_or(usize::MAX))))
             .collect::<Result<Vec<_>, i64>>()?;
-        Ok(Message { nom: v(0), taille_nom: v(8) & 0xFFFF_FFFF, morceaux, controle: v(40) })
+        Ok(Message { nom: v(0), taille_nom: v(8) & 0xFFFF_FFFF, morceaux, controle: (v(32), v(40)) })
+    }
+
+    /// Les objets que confie un envoi (`SCM_RIGHTS`).
+    fn objets_confies(&self, p: &Processus, e: &Espace) -> Result<Vec<Objet>, i64> {
+        let (a, n) = self.controle;
+        if n > 1 << 16 {
+            return Err(-ENOBUFS);
+        }
+        let mut b = vec![0u8; n as usize];
+        if !e.lire(a, &mut b) {
+            return Err(-EFAULT);
+        }
+        let mut objets = Vec::new();
+        let mut i = 0;
+        while i + 16 <= b.len() {
+            let l = super::u64_(&b, i);
+            if l < 16 || l > (b.len() - i) as u64 {
+                return Err(-EINVAL);
+            }
+            let d = &b[i + 16..i + l as usize];
+            match (super::u32_(&b, i + 8), super::u32_(&b, i + 12)) {
+                (SOL_SOCKET, SCM_RIGHTS) => {
+                    for fd in d.chunks_exact(4) {
+                        objets.push(objet(p, super::u32_(fd, 0))?);
+                    }
+                }
+                // Il dit qui il est : seulement la vérité.
+                (SOL_SOCKET, SCM_CREDENTIALS) if d.len() == 12 => {
+                    if super::u32_(d, 0) != p.pid {
+                        return Err(-EPERM);
+                    }
+                }
+                _ => return Err(-EINVAL),
+            }
+            i += (l as usize).next_multiple_of(8);
+        }
+        // Comme Linux.
+        if objets.len() > 253 { Err(-EINVAL) } else { Ok(objets) }
+    }
+
+    /// Rend ce qui accompagne les octets reçus : qui parle (`SO_PASSCRED`), les objets confiés, qui deviennent ceux du
+    /// processus. Rend la place prise, et si quelque chose n'a pas tenu (ces objets-là sont lâchés).
+    fn rendre_controle(&self, p: &Processus, e: &Espace, x: &PriseLx, r: &Recu, fermer_exec: bool) -> Result<(u64, bool), i64> {
+        let place = if self.controle.0 == 0 { 0 } else { self.controle.1.min(1 << 16) as usize };
+        let mut b: Vec<u8> = Vec::new();
+        let mut coupe = false;
+        let entete = |b: &mut Vec<u8>, genre: u64, n: usize| {
+            b.extend_from_slice(&(16 + n as u64).to_le_bytes());
+            b.extend_from_slice(&(SOL_SOCKET as u32).to_le_bytes());
+            b.extend_from_slice(&(genre as u32).to_le_bytes());
+        };
+        if r.pid != 0 && x.etat.prendre().reglages.get(&(SOL_SOCKET, SO_PASSCRED)).is_some_and(|&v| v != 0) {
+            if place >= 28 {
+                entete(&mut b, SCM_CREDENTIALS, 12);
+                b.extend_from_slice(&qui(r.pid));
+            } else {
+                coupe = true;
+            }
+        }
+        if !r.objets.is_empty() {
+            let debut = b.len().next_multiple_of(8);
+            let mut fds = Vec::new();
+            for o in r.objets.iter().take(place.saturating_sub(debut + 16) / 4) {
+                let Ok(fd) = ajouter_depuis(p, o.clone(), 0) else { break };
+                p.linux.as_ref().unwrap().marquer(fd, fermer_exec);
+                fds.extend_from_slice(&(fd as u32).to_le_bytes());
+            }
+            coupe |= fds.len() < 4 * r.objets.len();
+            if !fds.is_empty() {
+                b.resize(debut, 0);
+                entete(&mut b, SCM_RIGHTS, fds.len());
+                b.extend_from_slice(&fds);
+            }
+        }
+        let n = b.len().next_multiple_of(8).min(place);
+        b.resize(n, 0);
+        ecrire(e, self.controle.0, &b)?;
+        Ok((n as u64, coupe))
     }
 }
 
-fn donner(p: &Processus, x: PriseLx, drapeaux: u64) -> Result<i64, i64> {
+/// `struct ucred` : le processus, et l'utilisateur (tous sont 0, voir `getuid`).
+fn qui(pid: u64) -> [u8; 12] {
+    let mut b = [0; 12];
+    b[..4].copy_from_slice(&(pid as u32).to_le_bytes());
+    b
+}
+
+pub(super) fn donner(p: &Processus, x: PriseLx, drapeaux: u64) -> Result<i64, i64> {
     let fd = ajouter_depuis(p, Objet::PriseLx(Arc::new(x)), 0)?;
     p.linux.as_ref().unwrap().marquer(fd, drapeaux & O_CLOEXEC != 0);
     Ok(fd)
 }
 
 fn ouvrir(p: &Processus, a: [u64; 6]) -> Result<i64, i64> {
-    if a[0] != AF_INET {
-        return Err(-EAFNOSUPPORT);
+    match a[0] {
+        AF_INET => {}
+        AF_UNIX => return locales::ouvrir(p, a[1], a[2]),
+        _ => return Err(-EAFNOSUPPORT),
     }
     exiger(p, DROIT_RESEAU).map_err(|_| -EACCES)?;
     let genre = match (a[1] & 0xF, a[2]) {
@@ -445,37 +565,13 @@ fn ouvrir(p: &Processus, a: [u64; 6]) -> Result<i64, i64> {
     donner(p, PriseLx::new(genre, Forme::Neuve, a[1] & O_NONBLOCK != 0), a[1])
 }
 
-/// `socketpair` : deux bouts reliés par deux tubes.
-fn paire(p: &Processus, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
-    if a[0] != AF_UNIX {
-        return Err(if a[0] == AF_INET { -EOPNOTSUPP } else { -EAFNOSUPPORT });
-    }
-    // Les limites des messages (`SOCK_DGRAM`, `SOCK_SEQPACKET`) seraient perdues.
-    if a[1] & 0xF != 1 {
-        return Err(-ESOCKTNOSUPPORT);
-    }
-    let tube = || {
-        let t = Arc::new(Tube { octets: Verrou::new(VecDeque::new()), lecteurs: AtomicU32::new(1), ecrivains: AtomicU32::new(1), signal: Signal::new() });
-        (Some(Arc::new(BoutTube::new(t.clone(), false, false))), Some(Arc::new(BoutTube::new(t, true, false))))
-    };
-    let ((l1, e1), (l2, e2)) = (tube(), tube());
-    let bout = |l, e| PriseLx::new(Genre::Paire, Forme::Paire(l, e), a[1] & O_NONBLOCK != 0);
-    let x = donner(p, bout(l1, e2), a[1])?;
-    let y = donner(p, bout(l2, e1), a[1]).inspect_err(|_| p.objets.prendre()[x as usize] = None)?;
-    let mut b = [0u8; 8];
-    b[..4].copy_from_slice(&(x as u32).to_le_bytes());
-    b[4..].copy_from_slice(&(y as u32).to_le_bytes());
-    ecrire(e, a[3], &b).map(|_| 0)
-}
-
 fn connecter(p: &Processus, x: &PriseLx, d: Option<Adresse>) -> Result<i64, i64> {
     // Ce qui a été dit d'une prise encore neuve ne vaut plus.
-    x.butees.lecture();
-    x.butees.ecriture();
+    x.toucher();
     // 0.0.0.0 : cette machine.
     let d = d.map(|d| if d.0 == TOUTES { (LOCALE, d.1) } else { d });
     match x.genre {
-        Genre::Paire => return Err(-EISCONN),
+        Genre::Locale => return Err(-EINVAL),
         Genre::Udp | Genre::Echos => {
             let prise = x.datagrammes()?;
             faire(|r| {
@@ -542,9 +638,6 @@ fn etablir(p: &Processus, x: &PriseLx, prise: &Arc<Prise>, sans_attendre: bool, 
 }
 
 fn lier(x: &PriseLx, (ip, port): Adresse) -> Result<i64, i64> {
-    if x.genre == Genre::Paire {
-        return Err(-EINVAL);
-    }
     {
         let mut t = x.etat.prendre();
         if !matches!(t.forme, Forme::Neuve) || t.locale.1 != 0 {
@@ -649,14 +742,6 @@ fn fermer_sens(x: &PriseLx, sens: u64) -> Result<i64, i64> {
             }
             return Ok(0);
         }
-        Forme::Paire(l, e) => {
-            if lire {
-                *l = None;
-            }
-            if ecrire {
-                *e = None;
-            }
-        }
         Forme::Datagrammes(_) if relie => {}
         _ => return Err(-ENOTCONN),
     }
@@ -667,17 +752,28 @@ fn fermer_sens(x: &PriseLx, sens: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-fn envoyer_signaler(p: &Processus, x: &PriseLx, d: &[u8], vers: Option<Adresse>, drapeaux: u64) -> Result<i64, i64> {
-    envoyer(p, x, d, vers, drapeaux).inspect_err(|&x| {
+fn envoyer_signaler(p: &Processus, x: &PriseLx, d: &[u8], vers: Option<Cible>, objets: &[Objet], drapeaux: u64) -> Result<i64, i64> {
+    envoyer(p, x, d, vers, objets, drapeaux).inspect_err(|&x| {
         if drapeaux & MSG_NOSIGNAL == 0 {
             sigpipe(p, x);
         }
     })
 }
 
-/// Envoie `d` (tout, sauf si l'on n'attend pas) ; à `destination` pour un datagramme, sinon au correspondant.
-pub fn envoyer(p: &Processus, x: &PriseLx, d: &[u8], destination: Option<Adresse>, drapeaux: u64) -> Result<i64, i64> {
-    let r = envoyer_ce_qui_tient(p, x, d, destination, drapeaux);
+/// `write` : au correspondant.
+pub fn ecrire_prise(p: &Processus, x: &PriseLx, d: &[u8]) -> Result<i64, i64> {
+    envoyer(p, x, d, None, &[], 0)
+}
+
+/// Envoie `d` (tout, sauf si l'on n'attend pas) ; à `vers` pour un datagramme, sinon au correspondant. `objets` :
+/// confiés avec (prises locales).
+fn envoyer(p: &Processus, x: &PriseLx, d: &[u8], vers: Option<Cible>, objets: &[Objet], drapeaux: u64) -> Result<i64, i64> {
+    let r = match (&x.locale, vers) {
+        (Some(l), Some(Cible::Locale(c))) => locales::envoyer(p, x, l, d, Some(c), objets, x.sans_attendre(drapeaux)),
+        (Some(l), _) => locales::envoyer(p, x, l, d, None, objets, x.sans_attendre(drapeaux)),
+        (None, Some(Cible::Reseau(a))) => envoyer_ce_qui_tient(p, x, d, Some(a), drapeaux),
+        (None, _) => envoyer_ce_qui_tient(p, x, d, None, drapeaux),
+    };
     if r == Err(-EAGAIN) || r.is_ok_and(|k| (k as usize) < d.len()) {
         x.butees.ecriture();
     }
@@ -697,7 +793,6 @@ fn envoyer_ce_qui_tient(p: &Processus, x: &PriseLx, d: &[u8], destination: Optio
         return Err(-EPIPE);
     }
     let prise = match (x.genre, forme) {
-        (Genre::Paire, Forme::Paire(_, Some(b))) => return tube_ecrire(p, &b, d, sans_attendre),
         (Genre::Udp | Genre::Echos, _) => {
             let (ip, port) = destination.or(distant).ok_or(-EDESTADDRREQ)?;
             let ip = if ip == TOUTES { LOCALE } else { ip };
@@ -745,18 +840,25 @@ fn envoyer_ce_qui_tient(p: &Processus, x: &PriseLx, d: &[u8], destination: Optio
 /// l'expéditeur (datagrammes).
 pub struct Recu {
     pub octets: Vec<u8>,
-    longueur: usize,
-    de: Option<Adresse>,
+    pub(super) longueur: usize,
+    /// Une `struct sockaddr`, vide si l'expéditeur n'a pas de nom.
+    pub(super) de: Vec<u8>,
+    /// Prises locales : les objets confiés, et le processus qui a parlé.
+    pub(super) objets: Vec<Objet>,
+    pub(super) pid: u64,
 }
 
 pub fn recevoir(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) -> Result<Recu, i64> {
-    let r = recevoir_ce_qui_vient(p, x, n, drapeaux);
+    let r = match &x.locale {
+        Some(l) => locales::recevoir(p, x, l, n, drapeaux, x.sans_attendre(drapeaux)),
+        None => recevoir_ce_qui_vient(p, x, n, drapeaux),
+    };
     x.butees.lecture();
     r
 }
 
 fn recevoir_ce_qui_vient(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) -> Result<Recu, i64> {
-    let flot = |octets: Vec<u8>| Recu { longueur: octets.len(), octets, de: None };
+    let flot = |octets: Vec<u8>| Recu { longueur: octets.len(), octets, de: Vec::new(), objets: Vec::new(), pid: 0 };
     let sans_attendre = x.sans_attendre(drapeaux);
     let garder = drapeaux & MSG_PEEK != 0;
     let (forme, delai, sourde) = {
@@ -764,8 +866,6 @@ fn recevoir_ce_qui_vient(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) ->
         (t.forme.clone(), t.delais[0], t.sourde)
     };
     let prise = match (x.genre, forme) {
-        (Genre::Paire, Forme::Paire(Some(b), _)) => return tube_prendre(p, &b, n, sans_attendre, garder).map(flot),
-        (Genre::Paire, _) => return Ok(flot(Vec::new())),
         (Genre::Udp | Genre::Echos, _) => {
             let prise = x.datagrammes()?;
             let id = prise.id;
@@ -785,7 +885,7 @@ fn recevoir_ce_qui_vient(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) ->
             };
             let longueur = octets.len();
             octets.truncate(n);
-            return Ok(Recu { octets, longueur, de: Some(de) });
+            return Ok(Recu { octets, longueur, de: octets_adresse(de).to_vec(), objets: Vec::new(), pid: 0 });
         }
         (_, Forme::Tcp { prise, en_cours }) => {
             if en_cours {
@@ -832,6 +932,9 @@ fn recevoir_ce_qui_vient(p: &Processus, x: &PriseLx, n: usize, drapeaux: u64) ->
 
 const SOL_SOCKET: u64 = 1;
 const TCP: u64 = 6;
+const SO_PASSCRED: u64 = 16;
+const SCM_RIGHTS: u64 = 1;
+const SCM_CREDENTIALS: u64 = 2;
 
 /// `setsockopt` : les délais comptent ; les autres réglages connus sont acceptés, sans effet.
 fn regler(x: &PriseLx, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
@@ -848,10 +951,11 @@ fn regler(x: &PriseLx, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
     match (niveau, nom) {
         // SO_REUSEADDR, DONTROUTE, BROADCAST, SNDBUF, RCVBUF, KEEPALIVE, PRIORITY, LINGER, REUSEPORT.
         (SOL_SOCKET, 2 | 5..=9 | 12 | 13 | 15) => {}
+        (SOL_SOCKET, SO_PASSCRED) if x.genre == Genre::Locale => {}
         // TCP_NODELAY, CORK, KEEPIDLE, KEEPINTVL, KEEPCNT, SYNCNT, DEFER_ACCEPT, QUICKACK, USER_TIMEOUT.
         (TCP, 1 | 3..=7 | 9 | 12 | 18) if x.genre == Genre::Tcp => {}
         // IP_TOS, TTL, RETOPTS, MTU_DISCOVER, RECVERR, RECVTTL, MULTICAST_TTL, MULTICAST_LOOP.
-        (0, 1 | 2 | 7 | 10..=12 | 33 | 34) if x.genre != Genre::Paire => {}
+        (0, 1 | 2 | 7 | 10..=12 | 33 | 34) if x.genre != Genre::Locale => {}
         _ => return Err(-ENOPROTOOPT),
     }
     let mut b = [0u8; 4];
@@ -867,15 +971,25 @@ fn reglage(x: &PriseLx, e: &Espace, a: [u64; 6]) -> Result<i64, i64> {
     let mut t = x.etat.prendre();
     let v: u32 = match (niveau, nom) {
         // SO_TYPE, PROTOCOL, DOMAIN, ACCEPTCONN
-        (SOL_SOCKET, 3) => if matches!(x.genre, Genre::Tcp | Genre::Paire) { 1 } else { 2 },
+        (SOL_SOCKET, 3) => x.locale.as_ref().map_or(if x.genre == Genre::Tcp { 1 } else { 2 }, |l| l.sorte.numero()),
         (SOL_SOCKET, 38) => match x.genre {
             Genre::Tcp => 6,
             Genre::Udp => 17,
             Genre::Echos => 1,
-            Genre::Paire => 0,
+            Genre::Locale => 0,
         },
-        (SOL_SOCKET, 39) => (if x.genre == Genre::Paire { AF_UNIX } else { AF_INET }) as u32,
-        (SOL_SOCKET, 30) => u32::from(matches!(t.forme, Forme::Ecoute(_))),
+        (SOL_SOCKET, 39) => (if x.genre == Genre::Locale { AF_UNIX } else { AF_INET }) as u32,
+        (SOL_SOCKET, 30) => u32::from(matches!(t.forme, Forme::Ecoute(_)) || x.locale.as_ref().is_some_and(|l| l.ecoute())),
+        // SO_PEERCRED : qui est au bout.
+        (SOL_SOCKET, 17) if let Some(l) = &x.locale => {
+            drop(t);
+            let mut b = qui(l.correspondant().unwrap_or(0));
+            if l.correspondant().is_none() {
+                b[4..].fill(0xFF);
+            }
+            return rendre_adresse(e, a[3], a[4], &b).map(|_| 0);
+        }
+        (SOL_SOCKET, SO_PASSCRED) => t.reglages.get(&(niveau, nom)).copied().unwrap_or(0),
         // SO_ERROR : comment a fini `connect` ; dite une fois, la prise redevient neuve.
         (SOL_SOCKET, 4) => {
             let err = match &t.forme {
